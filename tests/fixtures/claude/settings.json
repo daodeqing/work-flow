@@ -1,0 +1,6 @@
+{
+  "env": {
+    "ANTHROPIC_AUTH_TOKEN": "DUMMY_TOKEN_DO_NOT_USE",
+    "ANTHROPIC_BASE_URL": "http://127.0.0.1:19999"
+  }
+}

@@ -1,0 +1,448 @@
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+use chrono::Utc;
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::dto::common::ProjectStatus;
+use crate::dto::github::{
+    GitHubAccountStatusDto, GitHubAutoMatchItemDto, GitHubAutoMatchResponse, GitHubRepoItemDto,
+    GitHubRepoSnapshotDto,
+};
+use crate::error::{WpError, WpResult};
+use crate::git::configure_background_command;
+use crate::projects::list_projects;
+
+pub fn validate_github_repo_slug(raw: &str) -> WpResult<String> {
+    let trimmed = raw.trim().trim_end_matches(".git").trim_matches('/');
+    let mut parts = trimmed.split('/');
+    let Some(owner) = parts.next() else {
+        return Err(WpError::Validation(
+            "github_repo must be formatted as owner/repo".to_string(),
+        ));
+    };
+    let Some(repo) = parts.next() else {
+        return Err(WpError::Validation(
+            "github_repo must be formatted as owner/repo".to_string(),
+        ));
+    };
+    if parts.next().is_some() {
+        return Err(WpError::Validation(
+            "github_repo must be formatted as owner/repo".to_string(),
+        ));
+    }
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && p.len() <= 100
+            && !p.contains("..")
+            && p.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    };
+    if !valid_part(owner) || !valid_part(repo) {
+        return Err(WpError::Validation(
+            "github_repo contains invalid characters".to_string(),
+        ));
+    }
+    Ok(format!("{owner}/{repo}"))
+}
+
+fn mask_token(token: &str) -> Option<String> {
+    let t = token.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = t.chars().collect();
+    if chars.len() <= 8 {
+        return Some("••••••••".to_string());
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 4).collect();
+    Some(format!("{prefix}••••{suffix}"))
+}
+
+pub fn get_github_account_status(conn: &Connection) -> WpResult<GitHubAccountStatusDto> {
+    let row: Option<(String, Option<String>, String, Option<String>)> = conn
+        .query_row(
+            "SELECT token, username, repos_json, repos_fetched_at
+             FROM github_account WHERE id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+
+    let Some((token, username, repos_json, repos_fetched_at)) = row else {
+        return Ok(GitHubAccountStatusDto {
+            connected: false,
+            username: None,
+            token_masked: None,
+            cached_repos_count: 0,
+            repos_fetched_at: None,
+        });
+    };
+
+    let connected = !token.trim().is_empty();
+    let repos: Vec<GitHubRepoItemDto> = serde_json::from_str(&repos_json).unwrap_or_default();
+    Ok(GitHubAccountStatusDto {
+        connected,
+        username: if connected { username } else { None },
+        token_masked: if connected { mask_token(&token) } else { None },
+        cached_repos_count: repos.len(),
+        repos_fetched_at,
+    })
+}
+
+pub fn get_github_token_internal(conn: &Connection) -> WpResult<Option<String>> {
+    let token: Option<String> = conn
+        .query_row("SELECT token FROM github_account WHERE id = 1", [], |r| r.get(0))
+        .optional()?;
+    Ok(token
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty()))
+}
+
+pub fn save_github_account(
+    conn: &Connection,
+    token: &str,
+    username: &str,
+) -> WpResult<GitHubAccountStatusDto> {
+    let clean_token = token.trim();
+    if clean_token.is_empty() {
+        return Err(WpError::Validation("GitHub token cannot be empty".to_string()));
+    }
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "INSERT INTO github_account (id, token, username, repos_json, repos_fetched_at, updated_at)
+         VALUES (1, ?1, ?2, '[]', NULL, ?3)
+         ON CONFLICT(id) DO UPDATE SET
+           token = excluded.token,
+           username = excluded.username,
+           updated_at = excluded.updated_at",
+        params![clean_token, username.trim(), now],
+    )?;
+    get_github_account_status(conn)
+}
+
+pub fn clear_github_account(conn: &Connection) -> WpResult<GitHubAccountStatusDto> {
+    conn.execute("DELETE FROM github_account WHERE id = 1", [])?;
+    get_github_account_status(conn)
+}
+
+pub fn save_github_repos_catalog(
+    conn: &Connection,
+    repos: &[GitHubRepoItemDto],
+) -> WpResult<GitHubAccountStatusDto> {
+    let now = Utc::now().to_rfc3339();
+    let json = serde_json::to_string(repos)?;
+    let updated = conn.execute(
+        "UPDATE github_account SET repos_json = ?1, repos_fetched_at = ?2, updated_at = ?2 WHERE id = 1",
+        params![json, now],
+    )?;
+    if updated == 0 {
+        conn.execute(
+            "INSERT INTO github_account (id, token, username, repos_json, repos_fetched_at, updated_at)
+             VALUES (1, '', NULL, ?1, ?2, ?2)",
+            params![json, now],
+        )?;
+    }
+    get_github_account_status(conn)
+}
+
+pub fn list_cached_github_repos(conn: &Connection) -> WpResult<Vec<GitHubRepoItemDto>> {
+    let json: Option<String> = conn
+        .query_row("SELECT repos_json FROM github_account WHERE id = 1", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(json
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default())
+}
+
+pub fn save_github_repo_snapshot(
+    conn: &Connection,
+    snapshot: &GitHubRepoSnapshotDto,
+) -> WpResult<()> {
+    let key = snapshot.repo.full_name.trim().to_ascii_lowercase();
+    let json = serde_json::to_string(snapshot)?;
+    conn.execute(
+        "INSERT INTO github_repo_cache (repo_full_name, snapshot_json, fetched_at)
+         VALUES (?1, ?2, ?3)
+         ON CONFLICT(repo_full_name) DO UPDATE SET
+           snapshot_json = excluded.snapshot_json,
+           fetched_at = excluded.fetched_at",
+        params![key, json, snapshot.fetched_at],
+    )?;
+    Ok(())
+}
+
+pub fn get_cached_github_repo_snapshot(
+    conn: &Connection,
+    owner_repo: &str,
+) -> WpResult<Option<GitHubRepoSnapshotDto>> {
+    let key = owner_repo.trim().to_ascii_lowercase();
+    if key.is_empty() {
+        return Ok(None);
+    }
+    let json: Option<String> = conn
+        .query_row(
+            "SELECT snapshot_json FROM github_repo_cache WHERE repo_full_name = ?1",
+            [&key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(json.and_then(|s| serde_json::from_str(&s).ok()))
+}
+
+pub fn normalize_match_key(raw: &str) -> String {
+    let mut s = raw.trim().to_ascii_lowercase();
+    for suffix in ["-main", "-master", "_main", "_master"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            if !stripped.is_empty() {
+                s = stripped.to_string();
+                break;
+            }
+        }
+    }
+    s.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+fn inspect_local_github_origin(local_path: &str) -> Option<String> {
+    let dir = Path::new(local_path.trim());
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut cmd = std::process::Command::new("git");
+    configure_background_command(&mut cmd);
+    cmd.arg("-C")
+        .arg(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .args(["remote", "get-url", "origin"]);
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let url = String::from_utf8_lossy(&out.stdout);
+    crate::progress::parse_github_owner_repo(&url)
+}
+
+pub fn auto_match_projects_to_github(
+    conn: &Connection,
+    stale_threshold_days: u32,
+    repos: &[GitHubRepoItemDto],
+) -> WpResult<GitHubAutoMatchResponse> {
+    let projects = list_projects(conn, stale_threshold_days, Default::default())?;
+
+    let mut by_full_lower: HashMap<String, &GitHubRepoItemDto> = HashMap::new();
+    let mut by_exact_name: HashMap<String, Vec<&GitHubRepoItemDto>> = HashMap::new();
+    let mut by_norm_key: HashMap<String, Vec<&GitHubRepoItemDto>> = HashMap::new();
+
+    for r in repos {
+        by_full_lower.insert(r.full_name.to_ascii_lowercase(), r);
+        by_exact_name
+            .entry(r.name.to_ascii_lowercase())
+            .or_default()
+            .push(r);
+        let nk = normalize_match_key(&r.name);
+        if !nk.is_empty() {
+            by_norm_key.entry(nk).or_default().push(r);
+        }
+    }
+
+    let mut used_repos: HashSet<String> = HashSet::new();
+    let mut already_linked = 0usize;
+    for p in &projects {
+        if p.status == ProjectStatus::Archived {
+            continue;
+        }
+        if let Some(ref bound) = p.github_repo {
+            already_linked += 1;
+            used_repos.insert(bound.to_ascii_lowercase());
+        }
+    }
+
+    let pick_unique = |cands: Option<&Vec<&GitHubRepoItemDto>>,
+                       used: &HashSet<String>|
+     -> Option<String> {
+        let list = cands?;
+        let available: Vec<&&GitHubRepoItemDto> = list
+            .iter()
+            .filter(|r| !used.contains(&r.full_name.to_ascii_lowercase()))
+            .collect();
+        if available.len() == 1 {
+            Some(available[0].full_name.clone())
+        } else {
+            None
+        }
+    };
+
+    let now = Utc::now().to_rfc3339();
+    let mut matched = Vec::new();
+    let mut unmatched = 0usize;
+
+    for p in &projects {
+        if p.status == ProjectStatus::Archived || p.github_repo.is_some() {
+            continue;
+        }
+
+        let mut candidate: Option<(String, &'static str)> = None;
+
+        // 1. Local .git origin remote match
+        if let Some(ref lp) = p.local_path {
+            if let Some(remote_slug) = inspect_local_github_origin(lp) {
+                if let Some(repo) = by_full_lower.get(&remote_slug.to_ascii_lowercase()) {
+                    candidate = Some((repo.full_name.clone(), "git_remote"));
+                } else {
+                    candidate = Some((remote_slug, "git_remote"));
+                }
+            }
+        }
+
+        // 2. Case-insensitive exact repo name match
+        if candidate.is_none() {
+            if let Some(full) = pick_unique(by_exact_name.get(&p.name.to_ascii_lowercase()), &used_repos)
+            {
+                candidate = Some((full, "exact_name"));
+            }
+        }
+
+        // 3. Normalized project name (strips -main/-master, spaces, hyphens, underscores)
+        if candidate.is_none() {
+            let nk = normalize_match_key(&p.name);
+            if !nk.is_empty() {
+                if let Some(full) = pick_unique(by_norm_key.get(&nk), &used_repos) {
+                    candidate = Some((full, "normalized_name"));
+                }
+            }
+        }
+
+        if let Some((repo_full, reason)) = candidate {
+            used_repos.insert(repo_full.to_ascii_lowercase());
+            conn.execute(
+                "UPDATE projects SET github_repo = ?1, updated_at = ?2 WHERE id = ?3",
+                params![repo_full, now, p.id],
+            )?;
+            matched.push(GitHubAutoMatchItemDto {
+                project_id: p.id.clone(),
+                project_name: p.name.clone(),
+                github_repo: repo_full,
+                reason: reason.to_string(),
+            });
+        } else {
+            unmatched += 1;
+        }
+    }
+
+    Ok(GitHubAutoMatchResponse {
+        matched,
+        already_linked,
+        unmatched,
+        total_repos: repos.len(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_connection;
+    use crate::dto::projects::CreateProjectRequest;
+    use crate::projects::create_project;
+    use tempfile::TempDir;
+
+    fn sample_repo(full_name: &str) -> GitHubRepoItemDto {
+        let (owner, name) = full_name.split_once('/').unwrap();
+        GitHubRepoItemDto {
+            full_name: full_name.to_string(),
+            name: name.to_string(),
+            owner: owner.to_string(),
+            html_url: format!("https://github.com/{full_name}"),
+            description: None,
+            default_branch: "main".to_string(),
+            private: false,
+            stargazers_count: 10,
+            forks_count: 2,
+            open_issues_count: 3,
+            language: Some("Rust".to_string()),
+            pushed_at: None,
+        }
+    }
+
+    #[test]
+    fn normalize_match_key_handles_spaces_hyphens_and_main_suffix() {
+        assert_eq!(normalize_match_key("work platform"), normalize_match_key("work-platform"));
+        assert_eq!(
+            normalize_match_key("EasyCLIProxyAPI-main"),
+            normalize_match_key("EasyCLIProxyAPI")
+        );
+        assert_eq!(
+            normalize_match_key("Arong-Study-IME-main"),
+            normalize_match_key("arong_study_ime")
+        );
+    }
+
+    #[test]
+    fn auto_match_links_exact_normalized_and_git_remote_repos() {
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let conn = open_connection(&data_root.join("hub.db")).unwrap();
+
+        let p1 = create_project(
+            &conn,
+            &data_root,
+            7,
+            CreateProjectRequest {
+                name: "work platform".to_string(),
+                slug: None,
+                description: None,
+                status: Some(ProjectStatus::InProgress),
+                next_action: None,
+                local_path: None,
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+        let p2 = create_project(
+            &conn,
+            &data_root,
+            7,
+            CreateProjectRequest {
+                name: "EasyCLIProxyAPI-main".to_string(),
+                slug: None,
+                description: None,
+                status: Some(ProjectStatus::InProgress),
+                next_action: None,
+                local_path: None,
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+        let _p3 = create_project(
+            &conn,
+            &data_root,
+            7,
+            CreateProjectRequest {
+                name: "unrelated-note".to_string(),
+                slug: None,
+                description: None,
+                status: Some(ProjectStatus::Incubating),
+                next_action: None,
+                local_path: None,
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+
+        let repos = vec![
+            sample_repo("alice/work-platform"),
+            sample_repo("router-for-me/EasyCLIProxyAPI"),
+        ];
+        let res = auto_match_projects_to_github(&conn, 7, &repos).unwrap();
+        assert_eq!(res.matched.len(), 2);
+        assert_eq!(res.unmatched, 1);
+
+        let updated = list_projects(&conn, 7, Default::default()).unwrap();
+        let u1 = updated.iter().find(|p| p.id == p1.id).unwrap();
+        let u2 = updated.iter().find(|p| p.id == p2.id).unwrap();
+        assert_eq!(u1.github_repo.as_deref(), Some("alice/work-platform"));
+        assert_eq!(u2.github_repo.as_deref(), Some("router-for-me/EasyCLIProxyAPI"));
+    }
+}

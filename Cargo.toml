@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/wp-core",
+    "crates/wp-hub",
+    "crates/wp-mcp",
+    "crates/wp-relay",
+    "crates/wp-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.87"
+
+[workspace.dependencies]
+rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+thiserror = "2"
+toml = "0.8"
+toml_edit = "0.22"
+sha2 = "0.10"
+hex = "0.4"
+ruzstd = "0.9"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+similar = "3.2"
+walkdir = "2.5"
+tempfile = "3"
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tower-http = { version = "0.7", features = ["fs", "cors"] }
+clap = { version = "4", features = ["derive", "env"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+rust-embed = { version = "8.14", features = ["debug-embed", "mime-guess"] }
+subtle = "2.6"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client", "http1", "tokio"] }
+tokio-native-tls = "0.3"
+native-tls = "0.2"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

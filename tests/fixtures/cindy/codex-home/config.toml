@@ -1,0 +1,9 @@
+# Cindy synthetic codex-home config
+[plugins."synthetic@cindy"]
+enabled = true
+
+[projects.'D:\synthetic\sample_project']
+trust_level = "trusted"
+
+[mcp_servers.sample-http]
+url = "http://127.0.0.1:19999/mcp"

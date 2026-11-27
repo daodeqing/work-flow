@@ -1,0 +1,29 @@
+# Codex synthetic config (preserving comments and model_providers)
+model = "gpt-synthetic"
+model_catalog_json = "synthetic-catalog.json"
+model_reasoning_effort = "medium"
+service_tier = "standard"
+model_provider = "synthetic-local"
+notify = ["synthetic-notify"]
+
+[model_providers.synthetic-local]
+name = "Synthetic Local Provider"
+base_url = "http://127.0.0.1:19999/v1"
+wire_api = "responses"
+experimental_bearer_token = "DUMMY_TOKEN_DO_NOT_USE"
+requires_openai_auth = false
+
+[plugins."synthetic@local"]
+enabled = true
+
+[projects.'D:\synthetic\sample_project']
+trust_level = "trusted"
+
+[mcp_servers.sample-codex-mcp]
+command = "sample-mcp-bin"
+args = ["--stdio"]
+env_vars = ["SAMPLE_FLAG"]
+startup_timeout_sec = 10
+
+[mcp_servers.sample-codex-mcp.env]
+SAMPLE_MODE = "synthetic"

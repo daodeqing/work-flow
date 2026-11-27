@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "sample-http": {
+      "url": "http://127.0.0.1:19999/mcp"
+    }
+  },
+  "projects": {
+    "D:\\synthetic\\sample_project": {
+      "allowedTools": [],
+      "disabledMcpjsonServers": [],
+      "enabledMcpjsonServers": [],
+      "hasClaudeMdExternalIncludesApproved": false,
+      "hasClaudeMdExternalIncludesWarningShown": false,
+      "hasTrustDialogAccepted": true,
+      "mcpContextUris": []
+    }
+  }
+}

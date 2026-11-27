@@ -1,0 +1,26 @@
+# Caddy v2 reverse-proxy template for wp-relay (matches Caddy v2.11+ on Ubuntu VPS)
+# Replace :80 (or :8443) with your domain name (e.g. relay.example.com) for automatic HTTPS.
+
+:80 {
+    encode zstd gzip
+
+    request_body {
+        max_size 1MB
+    }
+
+    handle /healthz {
+        reverse_proxy 127.0.0.1:18430
+    }
+
+    handle /api/v1/* {
+        reverse_proxy 127.0.0.1:18430 {
+            header_up X-Real-IP {remote_host}
+        }
+    }
+
+    handle {
+        reverse_proxy 127.0.0.1:18430 {
+            header_up X-Real-IP {remote_host}
+        }
+    }
+}

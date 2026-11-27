@@ -1,0 +1,363 @@
+import { useEffect, useRef, useState } from 'react';
+import { Check, ChevronDown, GitPullRequest, Tag } from 'lucide-react';
+import { useI18n } from '../i18n';
+import type { ProjectDto, ProjectProgressSummaryDto, ProjectStatus } from '../types/api';
+import { filterPrimaryProjectSources } from '../utils/projects';
+import {
+  achievementKindMeta,
+  formatAchievementRefBadge,
+} from './AchievementVisuals';
+import { ProjectChatLineChart } from './Charts';
+import { ProjectPortrait } from './ProjectPortrait';
+import {
+  CLIENT_BRAND_THEMES,
+  PROJECT_STATUS_THEMES,
+  StalledBadge,
+  StatusAnimatedIcon,
+} from './StatusBadge';
+
+const ALL_STATUSES: ProjectStatus[] = [
+  'in_progress',
+  'incubating',
+  'completed',
+  'paused',
+  'archived',
+];
+
+export interface ProjectShowcaseCardProps {
+  project: ProjectDto;
+  progress?: ProjectProgressSummaryDto;
+  selected?: boolean;
+  subtitleHint?: string;
+  batchMode?: boolean;
+  batchChecked?: boolean;
+  onToggleBatch?: (project: ProjectDto) => void;
+  testId?: string;
+  onInspect: (project: ProjectDto) => void;
+  onStatusChange: (project: ProjectDto, status: ProjectStatus) => Promise<void>;
+}
+
+/**
+ * Compact, high-density "项目画像卡" (Project Portrait Card).
+ * Displays SVG Portrait + Name + Clickable Animated Status Pill + Client Dots
+ * + Compact Maturity Bar / Latest Shipped Anchor + 7-Day Smooth Chat Line Chart.
+ */
+export function ProjectShowcaseCard({
+  project,
+  progress,
+  selected = false,
+  subtitleHint,
+  batchMode = false,
+  batchChecked = false,
+  onToggleBatch,
+  testId,
+  onInspect,
+  onStatusChange,
+}: ProjectShowcaseCardProps) {
+  const { tx, statusLabel, clientLabel } = useI18n();
+  const [bursting, setBursting] = useState(false);
+  const [switching, setSwitching] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [menuOpen]);
+
+  const theme = PROJECT_STATUS_THEMES[project.status] ?? PROJECT_STATUS_THEMES.incubating;
+
+  const sources = filterPrimaryProjectSources(
+    project.client_sources,
+    project.latest_client_source,
+  );
+
+  const handleSelectStatus = async (next: ProjectStatus) => {
+    setMenuOpen(false);
+    if (next === project.status || switching) return;
+    setSwitching(true);
+    setBursting(true);
+    try {
+      await onStatusChange(project, next);
+    } finally {
+      setSwitching(false);
+      window.setTimeout(() => setBursting(false), 460);
+    }
+  };
+
+  const handleCardClick = () => {
+    if (batchMode && onToggleBatch) {
+      onToggleBatch(project);
+      return;
+    }
+    onInspect(project);
+  };
+
+  return (
+    <article
+      data-testid={testId ?? `project-card-${project.slug}`}
+      onClick={handleCardClick}
+      className={`showcase-card surface-card tactile-card-press relative overflow-visible cursor-pointer rounded-2xl border flex flex-col justify-between ${
+        batchMode && batchChecked
+          ? 'border-[#2563EB] ring-2 ring-[#3B82F6]/30 bg-[#EFF6FF]/35'
+          : selected
+            ? 'border-[#2563EB] ring-2 ring-[#3B82F6]/25 shadow-[0_8px_24px_-10px_rgb(37_99_235/0.22)]'
+            : `${theme.cardBorder} ${theme.cardHoverBorder}`
+      } ${bursting ? 'status-switch-burst' : ''}`}
+    >
+      <div
+        aria-hidden="true"
+        className="absolute inset-x-0 top-0 h-[3px] overflow-hidden rounded-t-2xl pointer-events-none"
+      >
+        <div className={`h-full w-full ${theme.barCls}`} />
+      </div>
+
+      <div className="relative z-10 p-4 pt-4.5 space-y-3 flex-1 flex flex-col">
+        {/* Row 1: SVG Project Portrait + Name + Status Pill */}
+        <div className="flex items-center justify-between gap-2.5 min-w-0">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            {batchMode && (
+              <span
+                aria-hidden="true"
+                className={`inline-flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border ${
+                  batchChecked
+                    ? 'border-[#2563EB] bg-[#2563EB] text-white'
+                    : 'border-[#94A3B8] bg-white text-transparent'
+                }`}
+              >
+                <Check className="h-3 w-3" />
+              </span>
+            )}
+            <ProjectPortrait
+              name={project.name}
+              slug={project.slug}
+              status={project.status}
+              size="sm"
+            />
+            <div className="min-w-0 flex-1">
+              <h3
+                title={project.local_path ? `${project.name} (${project.local_path})` : project.name}
+                className="text-[14.5px] font-semibold tracking-[-0.01em] text-[#0F172A] truncate leading-snug"
+              >
+                {project.name}
+              </h3>
+              {subtitleHint && (
+                <div
+                  title={project.local_path ?? subtitleHint}
+                  className="font-mono text-[11px] text-[#526074] truncate leading-tight"
+                >
+                  {subtitleHint}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div
+            ref={menuRef}
+            className="relative shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              disabled={switching}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              title={tx('切换状态', 'Switch status')}
+              onClick={() => setMenuOpen((v) => !v)}
+              data-status={project.status}
+              className={`tactile-press inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-semibold leading-tight whitespace-nowrap ${theme.badgeCls}`}
+            >
+              <StatusAnimatedIcon status={project.status} size="xs" />
+              <span>{statusLabel(project.status)}</span>
+              <ChevronDown className="h-3 w-3 opacity-75" />
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                className="panel-enter absolute right-0 top-full z-40 mt-1.5 w-34 rounded-xl border border-[#CBD5E1] bg-white p-1 shadow-[0_14px_34px_-8px_rgb(15_23_42/0.2)]"
+              >
+                {ALL_STATUSES.map((st) => {
+                  const stTheme = PROJECT_STATUS_THEMES[st];
+                  const active = st === project.status;
+                  return (
+                    <button
+                      key={st}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => void handleSelectStatus(st)}
+                      className={`tactile-press w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-semibold ${
+                        active
+                          ? 'bg-[#EFF6FF] text-[#1D4ED8]'
+                          : 'text-[#334155] hover:bg-[#F1F4F9]'
+                      }`}
+                    >
+                      <span
+                        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-white"
+                        style={{ backgroundColor: stTheme.hex }}
+                      >
+                        <StatusAnimatedIcon status={st} size="xs" />
+                      </span>
+                      <span className="truncate">{statusLabel(st)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Row 2: Clean Dot-Based Client Indicators + optional Stalled pulse */}
+        <div className="flex items-center justify-between gap-2 min-h-[20px]">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            {sources.slice(0, 3).map((src) => {
+              const cTheme = CLIENT_BRAND_THEMES[src] ?? CLIENT_BRAND_THEMES.manual;
+              return (
+                <span
+                  key={src}
+                  className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#334155] leading-none whitespace-nowrap"
+                >
+                  <span className={`h-2 w-2 rounded-full shrink-0 ${cTheme.dotCls}`} />
+                  <span>{clientLabel(src)}</span>
+                </span>
+              );
+            })}
+            {sources.length > 3 && (
+              <span className="text-[11.5px] font-semibold text-[#526074] tabular-nums">
+                +{sources.length - 3}
+              </span>
+            )}
+          </div>
+
+          {project.stalled && <StalledBadge staleDays={project.stale_days} />}
+        </div>
+
+        {/* Row 2.5: Clean Maturity Progress + Latest Shipped Anchor */}
+        {progress &&
+          (progress.percent !== null ||
+            progress.git.is_git_repo ||
+            progress.github_repo ||
+            progress.latest_achievement) && (
+            <div className="space-y-1.5 pt-0.5">
+              {progress.percent !== null ? (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                    <span className="font-medium text-[#475569] truncate">
+                      {progress.stage_label}
+                    </span>
+                    <span className="shrink-0 font-semibold text-[#0F172A] tabular-nums">
+                      {progress.completed !== null && progress.total !== null
+                        ? `${progress.completed}/${progress.total} · ${progress.percent}%`
+                        : `${progress.percent}%`}
+                    </span>
+                  </div>
+                  <div className="h-[5px] w-full overflow-hidden rounded-full bg-[#EEF2F7]">
+                    <div
+                      className="h-full rounded-full transition-[width] duration-300"
+                      style={{
+                        width: `${Math.max(progress.percent, progress.percent > 0 ? 6 : 0)}%`,
+                        backgroundColor: theme.hex,
+                      }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                progress.git.is_git_repo &&
+                (progress.git.latest_tag ||
+                  progress.git.merged_pr_count > 0 ||
+                  progress.git.commits_14d > 0) && (
+                  <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-medium text-[#526074] tabular-nums">
+                    {progress.git.latest_tag && (
+                      <span className="inline-flex items-center gap-1 text-[#1D4ED8] font-semibold">
+                        <Tag className="h-3 w-3 shrink-0" />
+                        <span>{progress.git.latest_tag}</span>
+                      </span>
+                    )}
+                    {progress.git.merged_pr_count > 0 && (
+                      <span className="inline-flex items-center gap-1 text-[#6D28D9] font-semibold">
+                        <GitPullRequest className="h-3 w-3 shrink-0" />
+                        <span>PR {progress.git.merged_pr_count}</span>
+                      </span>
+                    )}
+                    {progress.git.commits_14d > 0 && (
+                      <span>
+                        {tx(`14天 ${progress.git.commits_14d}提交`, `${progress.git.commits_14d} commits`)}
+                      </span>
+                    )}
+                  </div>
+                )
+              )}
+
+              {(progress.github_repo || (progress.open_prs_count ?? 0) > 0 || progress.ci_conclusion) && (
+                <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium text-[#526074] tabular-nums">
+                  {progress.github_repo && (
+                    <span className="font-mono text-[#334155] truncate max-w-[155px]">
+                      {progress.github_repo}
+                    </span>
+                  )}
+                  {(progress.open_prs_count ?? 0) > 0 && (
+                    <span className="inline-flex items-center gap-1 text-[#6D28D9] font-semibold">
+                      <GitPullRequest className="h-3 w-3 shrink-0" />
+                      <span>{tx(`${progress.open_prs_count} 开 PR`, `${progress.open_prs_count} open PR`)}</span>
+                    </span>
+                  )}
+                  {progress.ci_conclusion && (
+                    <span
+                      className={`inline-flex items-center gap-1 font-semibold ${
+                        progress.ci_conclusion === 'success'
+                          ? 'text-[#059669]'
+                          : progress.ci_conclusion === 'failure'
+                            ? 'text-[#E11D48]'
+                            : 'text-[#D97706]'
+                      }`}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                      <span>CI</span>
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {progress.latest_achievement && (() => {
+                const ach = progress.latest_achievement;
+                const meta = achievementKindMeta(ach.kind);
+                const AchIcon = meta.Icon;
+                const refBadge = formatAchievementRefBadge(ach);
+                return (
+                  <div
+                    className="flex items-center gap-1.5 text-[11.5px] text-[#475569] min-w-0"
+                    title={ach.title}
+                  >
+                    <AchIcon className="h-3 w-3 shrink-0 text-[#526074]" />
+                    {refBadge && (
+                      <span className="shrink-0 font-mono text-[11px] font-semibold text-[#0F172A]">
+                        {refBadge}
+                      </span>
+                    )}
+                    <span className="min-w-0 truncate">{ach.title}</span>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+        {/* Row 3: Borderless 7-Day Chat Line Chart separated cleanly by hairline */}
+        <div className="mt-auto border-t border-[#EEF2F7] pt-3">
+          <ProjectChatLineChart
+            values={project.recent_activity_7d ?? []}
+            dates={project.recent_activity_dates_7d}
+            status={project.status}
+            size="compact"
+            label={`${project.name} ${tx('近7天聊天次数', '7d chat count')}`}
+          />
+        </div>
+      </div>
+    </article>
+  );
+}

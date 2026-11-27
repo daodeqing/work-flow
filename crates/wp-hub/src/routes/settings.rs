@@ -1,0 +1,104 @@
+use axum::extract::State;
+use axum::Json;
+use wp_core::dto::common::HubEvent;
+use wp_core::dto::relay::{AppSettingsDto, RelaySyncResultDto, UpdateSettingsRequest};
+
+use crate::error::{ApiError, AppJson, OptionalJson};
+use crate::state::AppState;
+
+pub async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettingsDto>, ApiError> {
+    let settings = state.run_core(|core| core.get_settings()).await?;
+    Ok(Json(settings))
+}
+
+pub async fn update_settings(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<UpdateSettingsRequest>,
+) -> Result<Json<AppSettingsDto>, ApiError> {
+    let settings = state
+        .run_core(move |core| core.update_settings(req))
+        .await?;
+    state.refresh_relay_configured();
+    Ok(Json(settings))
+}
+
+pub async fn relay_sync_now(
+    State(state): State<AppState>,
+    OptionalJson(_): OptionalJson<serde_json::Value>,
+) -> Result<Json<RelaySyncResultDto>, ApiError> {
+    let result = execute_relay_sync(&state).await?;
+    Ok(Json(result))
+}
+
+pub async fn execute_relay_sync(state: &AppState) -> Result<RelaySyncResultDto, ApiError> {
+    let _guard = state.relay_sync_lock.lock().await;
+
+    let (relay_url_opt, relay_token_opt) = state
+        .run_core(|core| core.effective_relay_credentials())
+        .await?;
+
+    let relay_url = relay_url_opt
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(ApiError::relay_not_configured)?;
+    let relay_token = relay_token_opt
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(ApiError::relay_token_not_configured)?;
+
+    let mut total_pulled_ideas = 0usize;
+    let mut total_pulled_notes = 0usize;
+    let mut all_created_ideas = Vec::new();
+    let mut last_result: Option<RelaySyncResultDto> = None;
+
+    for _batch in 0..500 {
+        let sync_req = state
+            .run_core(|core| core.prepare_relay_sync_request())
+            .await?;
+        let pushed_projects = sync_req.projects_snapshot.len();
+        let pushed_idea_ids: Vec<String> =
+            sync_req.local_ideas.iter().map(|i| i.id.clone()).collect();
+        let batch_count = pushed_idea_ids.len();
+
+        let sync_resp = state
+            .relay_client
+            .post_sync(&relay_url, &relay_token, &sync_req)
+            .await?;
+
+        let (result, created_ideas) = state
+            .run_core(move |core| {
+                core.apply_relay_sync_response_with_pushed(
+                    sync_resp,
+                    pushed_projects,
+                    &pushed_idea_ids,
+                )
+            })
+            .await?;
+
+        total_pulled_ideas += result.pulled_ideas;
+        total_pulled_notes += result.pulled_notes;
+        all_created_ideas.extend(created_ideas);
+        last_result = Some(result);
+
+        if batch_count < wp_core::relay_sync::LOCAL_IDEA_SYNC_BATCH_SIZE {
+            break;
+        }
+    }
+
+    let mut result =
+        last_result.ok_or_else(|| ApiError::internal("relay sync produced no result"))?;
+    result.pulled_ideas = total_pulled_ideas;
+    result.pulled_notes = total_pulled_notes;
+
+    for idea in all_created_ideas {
+        state.emit_event(HubEvent::IdeaCreated {
+            idea_id: idea.id,
+            title: idea.title,
+            source: idea.source,
+        });
+    }
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: vec!["cloud_relay".to_string()],
+        drift_count: 0,
+    });
+
+    Ok(result)
+}

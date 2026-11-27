@@ -1,0 +1,245 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  security-and-fixtures:
+    name: Security, Decoupling & Fixture Integrity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install zstd
+        run: sudo apt-get update && sudo apt-get install -y zstd
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Verify synthetic fixtures
+        run: python tests/fixtures/generate_fixtures.py --check
+
+      - name: Run decoupling & secret scan
+        run: python scripts/check_decoupling.py
+
+      - name: Validate E2E test registry and strict tier quotas
+        run: |
+          python tests/e2e/run_e2e.py --dry-run --strict-tiers
+          python tests/e2e/run_e2e.py --self-check
+
+  web-build:
+    name: Web UI & Mobile PWA Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10"
+
+      - name: Install web dependencies
+        run: pnpm --dir web install --frozen-lockfile
+
+      - name: Typecheck web UI
+        run: pnpm --dir web exec tsc -b --noEmit
+
+      - name: Build desktop and relay PWA bundles
+        run: |
+          pnpm --dir web build
+          pnpm --dir web build:relay
+
+      - name: Upload built web assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: |
+            web/dist
+            web/dist-relay
+          retention-days: 3
+
+  rust-check-and-test:
+    name: Rust Check & Test (${{ matrix.os }})
+    needs: [web-build]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev zstd
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Run clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check wp-core no-default-features
+        run: cargo check -p wp-core --no-default-features
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+  e2e-and-playwright:
+    name: E2E & Playwright UI Smoke
+    needs: [web-build, security-and-fixtures]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev zstd
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p wp-hub -p wp-mcp -p wp-relay
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: "10"
+
+      - name: Install Playwright and Chromium
+        run: |
+          pnpm --dir tests/e2e install --frozen-lockfile
+          pnpm --dir tests/e2e exec playwright install --with-deps chromium
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Verify Playwright smoke CLI
+        run: node tests/e2e/ui_smoke.mjs --help
+
+      - name: Run E2E and Playwright smoke suite
+        run: |
+          python tests/e2e/run_e2e.py \
+            --hub-bin target/release/wp-hub \
+            --mcp-bin target/release/wp-mcp \
+            --relay-bin target/release/wp-relay \
+            --filter "F18|F19|F22|F24|F26|T3-PAIR-28|T3-PAIR-29|T4-SCEN-09|T4-SCEN-10"
+
+  build-relay-musl:
+    name: Build Static Linux Relay (musl)
+    needs: [web-build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web
+
+      - name: Install musl-tools
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Set up Rust toolchain with musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check wp-core no-default-features for musl
+        run: cargo check -p wp-core --no-default-features --target x86_64-unknown-linux-musl
+
+      - name: Build static wp-relay musl binary
+        run: cargo build --release -p wp-relay --target x86_64-unknown-linux-musl
+
+      - name: Upload wp-relay musl binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp-relay-linux-musl
+          path: target/x86_64-unknown-linux-musl/release/wp-relay
+          retention-days: 7
+
+  build-windows-desktop:
+    name: Build Windows Desktop App
+    needs: [web-build]
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build WorkPlatform.exe and wp-mcp.exe
+        run: cargo build --release -p wp-desktop -p wp-mcp
+
+      - name: Upload Windows desktop artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WorkPlatform-windows-x64
+          path: |
+            target/release/WorkPlatform.exe
+            target/release/wp-mcp.exe
+          retention-days: 7

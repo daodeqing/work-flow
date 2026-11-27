@@ -1,0 +1,24 @@
+[package]
+name = "wp-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "WorkPlatform"
+path = "src/main.rs"
+
+[dependencies]
+wp-core = { path = "../wp-core" }
+wp-hub = { path = "../wp-hub" }
+tokio = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+tao = "0.33"
+wry = "0.51"
+tray-icon = "0.20"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

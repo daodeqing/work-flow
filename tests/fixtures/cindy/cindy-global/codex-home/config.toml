@@ -1,0 +1,3 @@
+# CindyGlobal synthetic codex-home config
+[plugins."synthetic@cindy-global"]
+enabled = true

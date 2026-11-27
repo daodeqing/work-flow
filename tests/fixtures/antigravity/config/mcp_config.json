@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "sample-stdio": {
+      "args": [
+        "--mode",
+        "stdio"
+      ],
+      "command": "sample-mcp-bin",
+      "env": {
+        "SAMPLE_ENV": "ok"
+      }
+    }
+  }
+}

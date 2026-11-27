@@ -1,0 +1,141 @@
+{
+  "files": {
+    "agents_hub/skills/shared-skill-alpha/SKILL.md": {
+      "sha256": "d403a26325c96e97dc0e401b7a2e9d0f39de18acd40c5227cc71fb3a53a8839e",
+      "size": 197
+    },
+    "antigravity/antigravity/brain/11111111-1111-1111-1111-111111111111/.metadata.json": {
+      "sha256": "5739452e7927202b60dcba7bfd872a708f52612c3919b73681b3383f5d6a7475",
+      "size": 170
+    },
+    "antigravity/antigravity/brain/11111111-1111-1111-1111-111111111111/implementation_plan.md": {
+      "sha256": "9583f052b37bf1f56cdad9da9b4788a23f0760b841b214ca5c34d82a4616050a",
+      "size": 103
+    },
+    "antigravity/antigravity/brain/11111111-1111-1111-1111-111111111111/task.md": {
+      "sha256": "90b7c7728e3fc37cd740e366f7155754fcf171017bc6323bf6c2503e7dd6d4f6",
+      "size": 102
+    },
+    "antigravity/antigravity/brain/11111111-1111-1111-1111-111111111111/walkthrough.md": {
+      "sha256": "ebebdc60dc114dfcdee21904df178a249a25bf6ad0f8964f4cbc0175f188c454",
+      "size": 88
+    },
+    "antigravity/antigravity/conversation_summaries.db": {
+      "sha256": "474adc7192ed1b89ddb259ab90b35db02e093e586af49ae9b4aa7a591a282560",
+      "size": 49152
+    },
+    "antigravity/config/mcp_config.json": {
+      "sha256": "e0a885de507e4cf9dcd2e8edb275c5f4cf1188c2a66ab2746f4ff8ee00b7967d",
+      "size": 198
+    },
+    "antigravity/config/mcp_config_empty.json": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "antigravity/config/skills/sample-ag-skill/SKILL.md": {
+      "sha256": "d2796a2d8bc32154e6d0f0d430642fa7b1d0c19a7830f740c6d81f9a4f5049fc",
+      "size": 210
+    },
+    "cindy/cindy-global/codex-home/AGENTS.md": {
+      "sha256": "64031ca8d65a2d83dfe6ae9ac0897795848a01f996f39a730ed0b08587d3794e",
+      "size": 9676
+    },
+    "cindy/cindy-global/codex-home/AGENTS.md.xdt-managed": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "cindy/cindy-global/codex-home/config.toml": {
+      "sha256": "0c795211e9012e421d6346aff413720b4febd8db1f42ae49b7b878851b345c1b",
+      "size": 92
+    },
+    "cindy/codex-home/AGENTS.md": {
+      "sha256": "6a88596b4c69ab24da13ca3f5a3a1480f7b565f1fecaeaf11bfe05b8bb1fcd1a",
+      "size": 169
+    },
+    "cindy/codex-home/AGENTS.md.xdt-managed": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "cindy/codex-home/config.toml": {
+      "sha256": "4a1d9040bf63ee319ca8c62fc2443a667bfb46be773ddf179c1a4a2ef4a40ebe",
+      "size": 207
+    },
+    "cindy/codex-home/sessions/2026/11/25/rollout-2026-11-25T10-05-00-00000000-0000-0000-0000-000000000002.jsonl": {
+      "sha256": "8d19b2d3b9571da9f3f8abbe89a8511a9fe66a59d20c8ba6dc22bd16ee8cfbd6",
+      "size": 1682
+    },
+    "cindy/codex-home/skills/cindy-sample/SKILL.md": {
+      "sha256": "07f6fbcb4bf7774b9b6bd5598e4d14f268d544fb82daa16c37c9e904cc67b10f",
+      "size": 145
+    },
+    "claude/.claude.json": {
+      "sha256": "511d60cb950930e61852548c885208f9befdfe655a932b8616919ed366701025",
+      "size": 431
+    },
+    "claude/projects/D--synthetic-proj/session-001.jsonl": {
+      "sha256": "fc9a3b42abcf4fe86840761a4d1f13f0bdaf334ccb2ce853b55daf476d134055",
+      "size": 1446
+    },
+    "claude/settings.json": {
+      "sha256": "d23257de5cdbb416d3f0d363a3c1a1ab2835abf14a6d5ebce19fd601cf7eb8f6",
+      "size": 124
+    },
+    "claude/skills/nested-pack/skills/skill-a/SKILL.md": {
+      "sha256": "f38bfa62fc36a9ce9cf779dd9a35d3089075ddd9de2083afd5caee2c98641eca",
+      "size": 115
+    },
+    "claude/skills/nested-pack/skills/skill-b/SKILL.md": {
+      "sha256": "b87c6686e04de7e602abb3b26a5c6ae746d0e79fb1d6d8ecc899013bbe94c96b",
+      "size": 117
+    },
+    "claude/skills/shared-skill-alpha/SKILL.md": {
+      "sha256": "b64aba62b184afed63e3c744f2f4a8aa5a9808ac9844d353b37cdb493bf4865e",
+      "size": 292
+    },
+    "codex/AGENTS.md": {
+      "sha256": "2d0b3d5289e4a0033ddd741163a26a94bf6f3e293c531795de202a0f275a3b32",
+      "size": 245
+    },
+    "codex/config.toml": {
+      "sha256": "cc44b981cde97f5a8a792d9deaa1cbb9c576c32395a1fc0d853625d0e58410c8",
+      "size": 777
+    },
+    "codex/session_index.jsonl": {
+      "sha256": "b06df23f0d180dd9d1dfef450971759d434abfbdd283b1a22a11beaeda8d3099",
+      "size": 129
+    },
+    "codex/sessions/2026/11/25/rollout-2026-11-25T10-00-00-00000000-0000-0000-0000-000000000001.jsonl.zst": {
+      "sha256": "b8025de52d64651bbdef6b6d12ba7f26f054b231f805afe8d0f2aa52bdbbed3c",
+      "size": 607
+    },
+    "codex/skills/.system/.codex-system-skills.marker": {
+      "sha256": "889e70453893b1d60b08b68a1c0a5d1c95a4acd126d5a59b146151cb3c69f929",
+      "size": 17
+    },
+    "hermes/skills/.gitkeep": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "sample_project/AGENTS.md": {
+      "sha256": "4709835d08b63661f252d0166a54681feca2e08b759de2acb833acb256e0f694",
+      "size": 55
+    },
+    "sample_project/GEMINI.md": {
+      "sha256": "de4471a4ee33182897b785c985925a84d102043bb5262c64073d832b6c0651a5",
+      "size": 55
+    },
+    "sample_project/README.md": {
+      "sha256": "f975185d45dc93b440c8c6cd5df064c6e64264932d663207d620cf391c81e520",
+      "size": 86
+    },
+    "sample_project/src/main.rs": {
+      "sha256": "875fd06ef80db6f07ca9395986c933b9a670518fa3649ba00181b1f2736e1f99",
+      "size": 56
+    },
+    "t3/export_target/.gitkeep": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    }
+  },
+  "schema_version": 1
+}

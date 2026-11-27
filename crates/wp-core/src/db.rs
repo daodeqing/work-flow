@@ -1,0 +1,300 @@
+use std::path::Path;
+
+use chrono::Utc;
+use rusqlite::Connection;
+
+use crate::error::WpResult;
+
+const MIGRATION_0001_SQL: &str = include_str!("../migrations/0001_init.sql");
+const MIGRATION_0002_SQL: &str = include_str!("../migrations/0002_m2.sql");
+const MIGRATION_0003_SQL: &str = include_str!("../migrations/0003_m5.sql");
+const MIGRATION_0004_SQL: &str = include_str!("../migrations/0004_project_discovery.sql");
+const MIGRATION_0005_SQL: &str = include_str!("../migrations/0005_discovery_client_counts.sql");
+const MIGRATION_0006_SQL: &str = include_str!("../migrations/0006_idea_project_and_prompts.sql");
+const MIGRATION_0007_SQL: &str = include_str!("../migrations/0007_daily_client_sessions.sql");
+const MIGRATION_0008_SQL: &str = include_str!("../migrations/0008_sessions_parser_version.sql");
+const MIGRATION_0009_SQL: &str = include_str!("../migrations/0009_project_milestones.sql");
+const MIGRATION_0010_SQL: &str = include_str!("../migrations/0010_github_integration.sql");
+
+pub fn open_connection(db_path: &Path) -> WpResult<Connection> {
+    if let Some(parent) = db_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let conn = Connection::open(db_path)?;
+    configure_pragmas(&conn)?;
+    run_migrations(&conn)?;
+    Ok(conn)
+}
+
+pub(crate) fn is_sqlite_busy(err: &rusqlite::Error) -> bool {
+    matches!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
+
+pub(crate) fn execute_batch_with_retry(conn: &Connection, sql: &str) -> WpResult<()> {
+    for attempt in 0..25 {
+        match conn.execute_batch(sql) {
+            Ok(()) => return Ok(()),
+            Err(err) if is_sqlite_busy(&err) && attempt < 24 => {
+                let backoff_ms = 5 + ((attempt as u64) * 5).min(50);
+                std::thread::sleep(std::time::Duration::from_millis(backoff_ms));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    unreachable!()
+}
+
+pub fn configure_pragmas(conn: &Connection) -> WpResult<()> {
+    conn.execute_batch("PRAGMA busy_timeout = 5000;")?;
+    execute_batch_with_retry(conn, "PRAGMA journal_mode = WAL;")?;
+    conn.execute_batch(
+        "
+        PRAGMA synchronous = NORMAL;
+        PRAGMA foreign_keys = ON;
+        PRAGMA temp_store = MEMORY;
+        ",
+    )?;
+    Ok(())
+}
+
+pub fn run_migrations(conn: &Connection) -> WpResult<()> {
+    execute_batch_with_retry(conn, "BEGIN IMMEDIATE;")?;
+    let res = (|| -> WpResult<()> {
+        conn.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            );
+            ",
+        )?;
+        let applied: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 1",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied == 0 {
+            conn.execute_batch(MIGRATION_0001_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (1, '0001_init', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m2: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m2 == 0 {
+            conn.execute_batch(MIGRATION_0002_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (2, '0002_m2', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m5: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 3",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m5 == 0 {
+            conn.execute_batch(MIGRATION_0003_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (3, '0003_m5', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m6: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 4",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m6 == 0 {
+            conn.execute_batch(MIGRATION_0004_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (4, '0004_project_discovery', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m7: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 5",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m7 == 0 {
+            conn.execute_batch(MIGRATION_0005_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (5, '0005_discovery_client_counts', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m8: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 6",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m8 == 0 {
+            conn.execute_batch(MIGRATION_0006_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (6, '0006_idea_project_and_prompts', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m9: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 7",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m9 == 0 {
+            conn.execute_batch(MIGRATION_0007_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (7, '0007_daily_client_sessions', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m10: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 8",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m10 == 0 {
+            conn.execute_batch(MIGRATION_0008_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (8, '0008_sessions_parser_version', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m11: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 9",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m11 == 0 {
+            conn.execute_batch(MIGRATION_0009_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (9, '0009_project_milestones', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m12: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 10",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m12 == 0 {
+            conn.execute_batch(MIGRATION_0010_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (10, '0010_github_integration', ?1)",
+                [now],
+            )?;
+        }
+        Ok(())
+    })();
+
+    match res {
+        Ok(()) => {
+            conn.execute_batch("COMMIT;")?;
+            Ok(())
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(err)
+        }
+    }
+}
+
+/// Escapes `%`, `_`, and `\` for SQLite `LIKE ... ESCAPE '\'`.
+pub fn escape_like_pattern(term: &str) -> String {
+    let mut out = String::with_capacity(term.len());
+    for ch in term.chars() {
+        match ch {
+            '\\' | '%' | '_' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+pub enum SearchQueryMode {
+    Empty,
+    Fts(String),
+    Like(Vec<String>),
+}
+
+pub const MAX_SEARCH_TERMS: usize = 32;
+
+/// Builds a safe query plan for bilingual (CJK + ASCII) search on `trigram` FTS5 tables.
+/// Uses FTS5 trigram `MATCH` when every whitespace-delimited term has >= 3 chars and contains
+/// no risky FTS5 punctuation edge cases; otherwise falls back to parameterized `LIKE` patterns.
+/// Deduplicates terms and bounds term count to avoid SQLite expression tree depth overflow.
+pub fn build_bilingual_search_plan(raw_query: &str) -> SearchQueryMode {
+    let trimmed = raw_query.trim();
+    if trimmed.is_empty() {
+        return SearchQueryMode::Empty;
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut terms: Vec<&str> = Vec::new();
+    for t in trimmed.split_whitespace() {
+        if seen.insert(t) {
+            terms.push(t);
+            if terms.len() >= MAX_SEARCH_TERMS {
+                break;
+            }
+        }
+    }
+    if terms.is_empty() {
+        return SearchQueryMode::Empty;
+    }
+
+    let can_use_fts = terms.iter().all(|term| {
+        term.chars().count() >= 3
+            && term
+                .chars()
+                .all(|c| c.is_alphanumeric() || c == '_' || is_cjk(c))
+    });
+
+    if can_use_fts {
+        let fts_expr = terms
+            .iter()
+            .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        SearchQueryMode::Fts(fts_expr)
+    } else {
+        let patterns = terms
+            .iter()
+            .map(|t| format!("%{}%", escape_like_pattern(t)))
+            .collect();
+        SearchQueryMode::Like(patterns)
+    }
+}
+
+pub fn is_cjk(ch: char) -> bool {
+    let cp = ch as u32;
+    (0x4E00..=0x9FFF).contains(&cp)
+        || (0x3400..=0x4DBF).contains(&cp)
+        || (0xF900..=0xFAFF).contains(&cp)
+        || (0x3000..=0x303F).contains(&cp)
+        || (0x3040..=0x30FF).contains(&cp)
+        || (0xAC00..=0xD7AF).contains(&cp)
+        || (0xFF00..=0xFFEF).contains(&cp)
+        || (0x20000..=0x2A6DF).contains(&cp)
+}

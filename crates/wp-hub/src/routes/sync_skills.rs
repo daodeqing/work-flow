@@ -1,0 +1,304 @@
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::Json;
+use wp_core::dto::common::{ClientSource, HubEvent};
+use wp_core::dto::sync::{
+    CreatePromptPresetRequest, DiscoverSkillsRequest, DiscoverSkillsResponse, GlobalRulesDto,
+    ImportSkillsRequest, ImportSkillsResponse, McpActionResponse, McpRegisterRequest,
+    PromptPresetDto, SkillSummaryDto, SyncApplyRequest, SyncApplyResponse, SyncPreviewRequest,
+    SyncPreviewResponse, SyncRollbackRequest, SyncRollbackResponse, UpdateGlobalRulesRequest,
+    UpdatePromptPresetRequest,
+};
+use wp_core::dto::workbench::{
+    BatchDeleteSkillsRequest, BatchDeleteSkillsResponse, ClientInstructionDto,
+    DeleteWorkbenchSkillQuery, InstructionsOverviewResponse, ManagedSkillDetailDto,
+    SkillWorkbenchDetailQuery, SkillWorkbenchListQuery, SkillWorkbenchListResponse,
+    SkillWorkbenchMutationResponse, SyncInstructionsRequest, SyncInstructionsResponse,
+    SyncWorkbenchSkillRequest, UpdateClientInstructionRequest, UpsertWorkbenchSkillRequest,
+};
+
+use crate::error::{ApiError, AppJson, AppQuery, OptionalJson};
+use crate::state::AppState;
+
+// --- Unified + Per-Client Skill Workbench ---
+
+pub async fn list_skills_workbench(
+    State(state): State<AppState>,
+    AppQuery(query): AppQuery<SkillWorkbenchListQuery>,
+) -> Result<Json<SkillWorkbenchListResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.list_workbench_skills(query))
+        .await?;
+    Ok(Json(resp))
+}
+
+pub async fn get_skill_workbench_detail(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    AppQuery(query): AppQuery<SkillWorkbenchDetailQuery>,
+) -> Result<Json<ManagedSkillDetailDto>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.get_workbench_skill_detail(&slug, query))
+        .await?;
+    Ok(Json(resp))
+}
+
+pub async fn upsert_skill_workbench(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<UpsertWorkbenchSkillRequest>,
+) -> Result<Json<SkillWorkbenchMutationResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.upsert_workbench_skill(req))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.written_paths.clone(),
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
+pub async fn sync_skill_workbench(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    AppJson(req): AppJson<SyncWorkbenchSkillRequest>,
+) -> Result<Json<SkillWorkbenchMutationResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.sync_workbench_skill(&slug, req))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.written_paths.clone(),
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
+pub async fn delete_skill_workbench(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    AppQuery(query): AppQuery<DeleteWorkbenchSkillQuery>,
+) -> Result<Json<SkillWorkbenchMutationResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.delete_workbench_skill(&slug, query))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.removed_paths.clone(),
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
+pub async fn batch_delete_skills_workbench(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<BatchDeleteSkillsRequest>,
+) -> Result<Json<BatchDeleteSkillsResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.batch_delete_workbench_skills(req))
+        .await?;
+    if !resp.deleted.is_empty() {
+        state.emit_event(HubEvent::SyncCompleted {
+            synced_targets: resp.deleted.clone(),
+            drift_count: 0,
+        });
+    }
+    Ok(Json(resp))
+}
+
+// --- Live Personal Instructions ---
+
+pub async fn get_instructions(
+    State(state): State<AppState>,
+) -> Result<Json<InstructionsOverviewResponse>, ApiError> {
+    let resp = state
+        .run_core(|core| core.get_instructions_overview())
+        .await?;
+    Ok(Json(resp))
+}
+
+pub async fn update_instruction(
+    State(state): State<AppState>,
+    Path(client_raw): Path<String>,
+    AppJson(req): AppJson<UpdateClientInstructionRequest>,
+) -> Result<Json<ClientInstructionDto>, ApiError> {
+    let client = parse_instruction_client_param(&client_raw)?;
+    let dto = state
+        .run_core(move |core| core.update_client_instruction(client, req))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: vec![dto.file_path.clone()],
+        drift_count: 0,
+    });
+    Ok(Json(dto))
+}
+
+pub async fn sync_instructions(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<SyncInstructionsRequest>,
+) -> Result<Json<SyncInstructionsResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.sync_client_instructions(req))
+        .await?;
+    let synced_targets = resp.updated.iter().map(|u| u.file_path.clone()).collect();
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets,
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
+fn parse_instruction_client_param(raw: &str) -> Result<ClientSource, ApiError> {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "antigravity" | "gemini" => Ok(ClientSource::Antigravity),
+        "codex" | "chatgpt" => Ok(ClientSource::Codex),
+        "claude" => Ok(ClientSource::Claude),
+        "t3" => Ok(ClientSource::T3),
+        _ => Err(ApiError::bad_request(format!(
+            "unsupported instruction client '{raw}' (expected antigravity, codex, claude, or t3)"
+        ))),
+    }
+}
+
+// --- Legacy SSOT Skills, Prompts, Rules & Sync ---
+
+pub async fn discover_skills_get(
+    State(state): State<AppState>,
+) -> Result<Json<DiscoverSkillsResponse>, ApiError> {
+    let resp = state
+        .run_core(|core| core.discover_skills(DiscoverSkillsRequest::default()))
+        .await?;
+    Ok(Json(resp))
+}
+
+pub async fn discover_skills(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<DiscoverSkillsRequest>,
+) -> Result<Json<DiscoverSkillsResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.discover_skills(req))
+        .await?;
+    Ok(Json(resp))
+}
+
+pub async fn list_prompts(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<PromptPresetDto>>, ApiError> {
+    let presets = state.run_core(|core| core.list_prompt_presets()).await?;
+    Ok(Json(presets))
+}
+
+pub async fn create_prompt(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<CreatePromptPresetRequest>,
+) -> Result<(StatusCode, Json<PromptPresetDto>), ApiError> {
+    let preset = state
+        .run_core(move |core| core.create_prompt_preset(req))
+        .await?;
+    Ok((StatusCode::CREATED, Json(preset)))
+}
+
+pub async fn update_prompt(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AppJson(req): AppJson<UpdatePromptPresetRequest>,
+) -> Result<Json<PromptPresetDto>, ApiError> {
+    let preset = state
+        .run_core(move |core| core.update_prompt_preset(&id, req))
+        .await?;
+    Ok(Json(preset))
+}
+
+pub async fn delete_prompt(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .run_core(move |core| core.delete_prompt_preset(&id))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn import_skills(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<ImportSkillsRequest>,
+) -> Result<Json<ImportSkillsResponse>, ApiError> {
+    let resp = state.run_core(move |core| core.import_skills(req)).await?;
+    Ok(Json(resp))
+}
+
+pub async fn list_skills(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<SkillSummaryDto>>, ApiError> {
+    let skills = state.run_core(|core| core.list_skills()).await?;
+    Ok(Json(skills))
+}
+
+pub async fn get_rules(State(state): State<AppState>) -> Result<Json<GlobalRulesDto>, ApiError> {
+    let rules = state.run_core(|core| core.get_global_rules()).await?;
+    Ok(Json(rules))
+}
+
+pub async fn update_rules(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<UpdateGlobalRulesRequest>,
+) -> Result<Json<GlobalRulesDto>, ApiError> {
+    let rules = state
+        .run_core(move |core| core.update_global_rules(req))
+        .await?;
+    Ok(Json(rules))
+}
+
+pub async fn sync_preview(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<SyncPreviewRequest>,
+) -> Result<Json<SyncPreviewResponse>, ApiError> {
+    let resp = state.run_core(move |core| core.sync_preview(req)).await?;
+    Ok(Json(resp))
+}
+
+pub async fn sync_apply(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<SyncApplyRequest>,
+) -> Result<Json<SyncApplyResponse>, ApiError> {
+    let resp = state.run_core(move |core| core.sync_apply(req)).await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.applied_targets.clone(),
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
+pub async fn sync_rollback(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<SyncRollbackRequest>,
+) -> Result<Json<SyncRollbackResponse>, ApiError> {
+    let resp = state.run_core(move |core| core.sync_rollback(req)).await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.restored_files.clone(),
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
+pub async fn mcp_register(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<McpRegisterRequest>,
+) -> Result<Json<McpActionResponse>, ApiError> {
+    let resp = state.run_core(move |core| core.mcp_register(req)).await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.modified_files.clone(),
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
+pub async fn mcp_rollback(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<SyncRollbackRequest>,
+) -> Result<Json<SyncRollbackResponse>, ApiError> {
+    let resp = state.run_core(move |core| core.mcp_rollback(req)).await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.restored_files.clone(),
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}

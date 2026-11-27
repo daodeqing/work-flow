@@ -1,0 +1,660 @@
+use std::time::Duration;
+
+use axum::body::Bytes;
+use axum::http::{header, Method, Request, StatusCode};
+use chrono::Utc;
+use http_body_util::{BodyExt, Empty, Limited};
+use hyper::client::conn::http1;
+use hyper_util::rt::TokioIo;
+use native_tls::TlsConnector as NativeTlsConnector;
+use serde::Deserialize;
+use tokio::net::TcpStream;
+use tokio_native_tls::TlsConnector;
+use wp_core::dto::github::{
+    GitHubCiRunDto, GitHubIssueSummaryDto, GitHubLabelDto, GitHubMilestoneDto, GitHubPrDetailDto,
+    GitHubPrFileDto, GitHubPrSummaryDto, GitHubReleaseDto, GitHubRepoItemDto,
+    GitHubRepoSnapshotDto,
+};
+
+use crate::error::ApiError;
+
+const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+const MAX_RESPONSE_BYTES: usize = 6 * 1024 * 1024;
+
+#[derive(Debug, Clone, Default)]
+pub struct GitHubHttpClient;
+
+#[derive(Debug, Clone)]
+struct ParsedApiEndpoint {
+    use_tls: bool,
+    host: String,
+    port: u16,
+    host_header: String,
+    base_path: String,
+}
+
+fn env_truthy(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+        .unwrap_or(false)
+}
+
+fn resolve_api_base() -> Result<String, ApiError> {
+    if let Ok(raw) = std::env::var("WP_GITHUB_API_BASE") {
+        let trimmed = raw.trim().trim_end_matches('/').to_string();
+        if !trimmed.is_empty() {
+            return Ok(trimmed);
+        }
+    }
+    if env_truthy("WP_ISOLATED_CLIENTS") || env_truthy("WP_TEST_ISOLATE_ENV") {
+        return Err(ApiError::validation(
+            "GitHub outbound API disabled in isolated environment",
+        ));
+    }
+    Ok(DEFAULT_GITHUB_API_BASE.to_string())
+}
+
+fn parse_api_endpoint(base_url: &str) -> Result<ParsedApiEndpoint, ApiError> {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    let (use_tls, rest, default_port) = if let Some(r) = trimmed.strip_prefix("https://") {
+        (true, r, 443u16)
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        (false, r, 80u16)
+    } else {
+        return Err(ApiError::internal(format!(
+            "Unsupported GitHub API base URL: {trimmed}"
+        )));
+    };
+
+    let (authority, base_path) = match rest.find('/') {
+        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
+        None => (rest, String::new()),
+    };
+
+    let (host, port) = if let Some(colon) = authority.rfind(':') {
+        let h = &authority[..colon];
+        let p_str = &authority[colon + 1..];
+        let p = p_str
+            .parse::<u16>()
+            .map_err(|_| ApiError::internal("Invalid GitHub API port"))?;
+        (h.to_string(), p)
+    } else {
+        (authority.to_string(), default_port)
+    };
+
+    if host.is_empty() {
+        return Err(ApiError::internal("GitHub API host cannot be empty"));
+    }
+
+    Ok(ParsedApiEndpoint {
+        use_tls,
+        host,
+        port,
+        host_header: authority.to_string(),
+        base_path,
+    })
+}
+
+async fn execute_http1<S>(
+    stream: S,
+    req: Request<Empty<Bytes>>,
+) -> Result<(StatusCode, Bytes), ApiError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let io = TokioIo::new(stream);
+    let (mut sender, conn) = http1::handshake(io)
+        .await
+        .map_err(|err| ApiError::internal(format!("GitHub HTTP handshake failed: {err}")))?;
+
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+
+    let resp = sender
+        .send_request(req)
+        .await
+        .map_err(|err| ApiError::internal(format!("GitHub HTTP request failed: {err}")))?;
+
+    let status = resp.status();
+    let collected = Limited::new(resp.into_body(), MAX_RESPONSE_BYTES)
+        .collect()
+        .await
+        .map_err(|err| ApiError::internal(format!("Failed reading GitHub response: {err}")))?;
+
+    Ok((status, collected.to_bytes()))
+}
+
+impl GitHubHttpClient {
+    pub fn new() -> Self {
+        Self
+    }
+
+    async fn get_bytes(&self, token: &str, path_and_query: &str) -> Result<(StatusCode, Bytes), ApiError> {
+        let clean_token = token.trim();
+        if clean_token.is_empty() {
+            return Err(ApiError::validation("GitHub PAT is not configured"));
+        }
+
+        let base = resolve_api_base()?;
+        let endpoint = parse_api_endpoint(&base)?;
+        let uri = format!("{}{}", endpoint.base_path, path_and_query);
+
+        let tcp = tokio::time::timeout(
+            CONNECT_TIMEOUT,
+            TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
+        )
+        .await
+        .map_err(|_| ApiError::internal("GitHub TCP connect timed out"))?
+        .map_err(|err| ApiError::internal(format!("GitHub connection failed: {err}")))?;
+
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(&uri)
+            .header(header::HOST, &endpoint.host_header)
+            .header(header::AUTHORIZATION, format!("Bearer {clean_token}"))
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header(header::USER_AGENT, "WorkPlatform/0.1")
+            .header(header::CONNECTION, "close")
+            .body(Empty::new())
+            .map_err(|err| ApiError::internal(format!("Failed to build GitHub request: {err}")))?;
+
+        let fut = async {
+            if endpoint.use_tls {
+                let native = NativeTlsConnector::new()
+                    .map_err(|err| ApiError::internal(format!("GitHub TLS init failed: {err}")))?;
+                let connector = TlsConnector::from(native);
+                let tls_stream = connector
+                    .connect(&endpoint.host, tcp)
+                    .await
+                    .map_err(|err| ApiError::internal(format!("GitHub TLS failed: {err}")))?;
+                execute_http1(tls_stream, req).await
+            } else {
+                execute_http1(tcp, req).await
+            }
+        };
+
+        tokio::time::timeout(REQUEST_TIMEOUT, fut)
+            .await
+            .map_err(|_| ApiError::internal("GitHub API request timed out"))?
+    }
+
+    async fn get_json<T: serde::de::DeserializeOwned>(
+        &self,
+        token: &str,
+        path_and_query: &str,
+    ) -> Result<T, ApiError> {
+        let (status, body) = self.get_bytes(token, path_and_query).await?;
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(ApiError::validation(format!(
+                "GitHub rejected token or rate limit reached (HTTP {})",
+                status.as_u16()
+            )));
+        }
+        if status == StatusCode::NOT_FOUND {
+            return Err(ApiError::not_found(format!(
+                "GitHub resource not found: {path_and_query}"
+            )));
+        }
+        if !status.is_success() {
+            return Err(ApiError::internal(format!(
+                "GitHub API returned HTTP {}",
+                status.as_u16()
+            )));
+        }
+        serde_json::from_slice::<T>(&body)
+            .map_err(|err| ApiError::internal(format!("Invalid GitHub JSON response: {err}")))
+    }
+
+    async fn get_json_optional<T: serde::de::DeserializeOwned>(
+        &self,
+        token: &str,
+        path_and_query: &str,
+    ) -> Option<T> {
+        let Ok((status, body)) = self.get_bytes(token, path_and_query).await else {
+            return None;
+        };
+        if !status.is_success() {
+            return None;
+        }
+        serde_json::from_slice::<T>(&body).ok()
+    }
+
+    pub async fn verify_user(&self, token: &str) -> Result<String, ApiError> {
+        #[derive(Deserialize)]
+        struct GhUser {
+            login: String,
+        }
+        let u: GhUser = self.get_json(token, "/user").await?;
+        Ok(u.login)
+    }
+
+    pub async fn list_user_repos(&self, token: &str) -> Result<Vec<GitHubRepoItemDto>, ApiError> {
+        let mut all = Vec::new();
+        for page in 1..=2 {
+            let path = format!(
+                "/user/repos?per_page=100&page={page}&sort=updated&affiliation=owner,collaborator,organization_member"
+            );
+            let batch: Vec<GhRepoRaw> = self.get_json(token, &path).await?;
+            let count = batch.len();
+            all.extend(batch.into_iter().map(GhRepoRaw::into_dto));
+            if count < 100 {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    pub async fn fetch_repo_snapshot(
+        &self,
+        token: &str,
+        owner_repo: &str,
+    ) -> Result<GitHubRepoSnapshotDto, ApiError> {
+        let base = format!("/repos/{owner_repo}");
+        let p_pulls = format!("{base}/pulls?state=all&sort=updated&direction=desc&per_page=15");
+        let p_issues = format!("{base}/issues?state=all&sort=updated&direction=desc&per_page=40");
+        let p_milestones = format!("{base}/milestones?state=all&per_page=20");
+        let p_runs = format!("{base}/actions/runs?per_page=6");
+        let p_releases = format!("{base}/releases?per_page=6");
+        let p_branches = format!("{base}/branches?per_page=30");
+        let (repo_res, prs_opt, issues_opt, milestones_opt, runs_opt, releases_opt, branches_opt) = tokio::join!(
+            self.get_json::<GhRepoRaw>(token, &base),
+            self.get_json_optional::<Vec<GhPrRaw>>(token, &p_pulls),
+            self.get_json_optional::<Vec<GhIssueRaw>>(token, &p_issues),
+            self.get_json_optional::<Vec<GhMilestoneRaw>>(token, &p_milestones),
+            self.get_json_optional::<GhRunsResp>(token, &p_runs),
+            self.get_json_optional::<Vec<GhReleaseRaw>>(token, &p_releases),
+            self.get_json_optional::<Vec<serde_json::Value>>(token, &p_branches),
+        );
+
+        let repo_dto = repo_res?.into_dto();
+        let prs: Vec<GitHubPrSummaryDto> = prs_opt
+            .unwrap_or_default()
+            .into_iter()
+            .map(GhPrRaw::into_dto)
+            .collect();
+        let open_prs_count = prs.iter().filter(|p| p.state == "open" && !p.merged).count();
+        let merged_prs_count = prs.iter().filter(|p| p.merged).count();
+
+        let all_issues: Vec<GhIssueRaw> = issues_opt
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|i| i.pull_request.is_none())
+            .collect();
+        let open_issues_count = all_issues.iter().filter(|i| i.state == "open").count();
+        let closed_issues_count = all_issues.iter().filter(|i| i.state == "closed").count();
+        let issues: Vec<GitHubIssueSummaryDto> = all_issues
+            .into_iter()
+            .filter(|i| i.state == "open")
+            .take(15)
+            .map(GhIssueRaw::into_dto)
+            .collect();
+
+        let milestones = milestones_opt
+            .unwrap_or_default()
+            .into_iter()
+            .map(GhMilestoneRaw::into_dto)
+            .collect();
+
+        let ci_runs = runs_opt
+            .map(|r| {
+                r.workflow_runs
+                    .into_iter()
+                    .map(GhRunRaw::into_dto)
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let releases = releases_opt
+            .unwrap_or_default()
+            .into_iter()
+            .map(GhReleaseRaw::into_dto)
+            .collect();
+
+        let branches_count = branches_opt.map_or(1, |b| b.len().max(1) as u32);
+
+        Ok(GitHubRepoSnapshotDto {
+            repo: repo_dto,
+            branches_count,
+            prs,
+            open_prs_count,
+            merged_prs_count,
+            issues,
+            open_issues_count,
+            closed_issues_count,
+            milestones,
+            ci_runs,
+            releases,
+            fetched_at: Utc::now().to_rfc3339(),
+        })
+    }
+
+    pub async fn fetch_pr_detail(
+        &self,
+        token: &str,
+        owner_repo: &str,
+        number: u64,
+    ) -> Result<GitHubPrDetailDto, ApiError> {
+        let base = format!("/repos/{owner_repo}/pulls/{number}");
+        let p_files = format!("{base}/files?per_page=25");
+        let p_reviews = format!("{base}/reviews?per_page=15");
+        let (pr_res, files_opt, reviews_opt) = tokio::join!(
+            self.get_json::<GhPrDetailRaw>(token, &base),
+            self.get_json_optional::<Vec<GhPrFileRaw>>(token, &p_files),
+            self.get_json_optional::<Vec<GhReviewRaw>>(token, &p_reviews),
+        );
+
+        let pr = pr_res?;
+        let reviews = reviews_opt.unwrap_or_default();
+        let review_state = derive_review_state(&reviews, pr.merged);
+        let files = files_opt
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| GitHubPrFileDto {
+                filename: f.filename,
+                status: f.status,
+                additions: f.additions,
+                deletions: f.deletions,
+            })
+            .collect();
+
+        Ok(GitHubPrDetailDto {
+            number: pr.number,
+            title: pr.title,
+            state: pr.state,
+            draft: pr.draft.unwrap_or(false),
+            merged: pr.merged.unwrap_or_else(|| pr.merged_at.is_some()),
+            merged_at: pr.merged_at,
+            html_url: pr.html_url,
+            user_login: pr.user.map(|u| u.login),
+            head_ref: pr.head.map(|h| h.r#ref),
+            base_ref: pr.base.map(|b| b.r#ref),
+            body: pr
+                .body
+                .map(|b| b.trim().chars().take(600).collect())
+                .filter(|s: &String| !s.is_empty()),
+            additions: pr.additions.unwrap_or(0),
+            deletions: pr.deletions.unwrap_or(0),
+            changed_files: pr.changed_files.unwrap_or(0),
+            commits: pr.commits.unwrap_or(0),
+            mergeable_state: pr.mergeable_state,
+            review_state,
+            labels: pr.labels.into_iter().map(GhLabelRaw::into_dto).collect(),
+            files,
+            created_at: pr.created_at,
+            updated_at: pr.updated_at,
+        })
+    }
+}
+
+fn derive_review_state(reviews: &[GhReviewRaw], merged: Option<bool>) -> String {
+    if merged == Some(true) {
+        return "merged".to_string();
+    }
+    let mut latest_by_user: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for r in reviews {
+        let user = r
+            .user
+            .as_ref()
+            .map(|u| u.login.clone())
+            .unwrap_or_else(|| "reviewer".to_string());
+        let st = r.state.to_ascii_uppercase();
+        if st == "APPROVED" || st == "CHANGES_REQUESTED" || st == "COMMENTED" {
+            latest_by_user.insert(user, st);
+        }
+    }
+    if latest_by_user.values().any(|s| s == "CHANGES_REQUESTED") {
+        "changes_requested".to_string()
+    } else if latest_by_user.values().any(|s| s == "APPROVED") {
+        "approved".to_string()
+    } else if !latest_by_user.is_empty() {
+        "commented".to_string()
+    } else {
+        "pending".to_string()
+    }
+}
+
+#[derive(Deserialize)]
+struct GhUserRef {
+    login: String,
+}
+
+#[derive(Deserialize)]
+struct GhBranchRef {
+    #[serde(rename = "ref")]
+    r#ref: String,
+}
+
+#[derive(Deserialize)]
+struct GhLabelRaw {
+    name: String,
+    color: Option<String>,
+}
+
+impl GhLabelRaw {
+    fn into_dto(self) -> GitHubLabelDto {
+        GitHubLabelDto {
+            name: self.name,
+            color: self.color,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GhRepoRaw {
+    full_name: String,
+    name: String,
+    owner: GhUserRef,
+    html_url: String,
+    description: Option<String>,
+    default_branch: Option<String>,
+    private: Option<bool>,
+    stargazers_count: Option<u32>,
+    forks_count: Option<u32>,
+    open_issues_count: Option<u32>,
+    language: Option<String>,
+    pushed_at: Option<String>,
+}
+
+impl GhRepoRaw {
+    fn into_dto(self) -> GitHubRepoItemDto {
+        GitHubRepoItemDto {
+            full_name: self.full_name,
+            name: self.name,
+            owner: self.owner.login,
+            html_url: self.html_url,
+            description: self.description,
+            default_branch: self.default_branch.unwrap_or_else(|| "main".to_string()),
+            private: self.private.unwrap_or(false),
+            stargazers_count: self.stargazers_count.unwrap_or(0),
+            forks_count: self.forks_count.unwrap_or(0),
+            open_issues_count: self.open_issues_count.unwrap_or(0),
+            language: self.language,
+            pushed_at: self.pushed_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GhPrRaw {
+    number: u64,
+    title: String,
+    state: String,
+    draft: Option<bool>,
+    merged_at: Option<String>,
+    html_url: String,
+    user: Option<GhUserRef>,
+    head: Option<GhBranchRef>,
+    base: Option<GhBranchRef>,
+    #[serde(default)]
+    labels: Vec<GhLabelRaw>,
+    created_at: String,
+    updated_at: String,
+}
+
+impl GhPrRaw {
+    fn into_dto(self) -> GitHubPrSummaryDto {
+        GitHubPrSummaryDto {
+            number: self.number,
+            title: self.title,
+            state: self.state,
+            draft: self.draft.unwrap_or(false),
+            merged: self.merged_at.is_some(),
+            merged_at: self.merged_at,
+            html_url: self.html_url,
+            user_login: self.user.map(|u| u.login),
+            head_ref: self.head.map(|h| h.r#ref),
+            base_ref: self.base.map(|b| b.r#ref),
+            labels: self.labels.into_iter().map(GhLabelRaw::into_dto).collect(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GhPrDetailRaw {
+    number: u64,
+    title: String,
+    state: String,
+    draft: Option<bool>,
+    merged: Option<bool>,
+    merged_at: Option<String>,
+    html_url: String,
+    user: Option<GhUserRef>,
+    head: Option<GhBranchRef>,
+    base: Option<GhBranchRef>,
+    body: Option<String>,
+    additions: Option<u32>,
+    deletions: Option<u32>,
+    changed_files: Option<u32>,
+    commits: Option<u32>,
+    mergeable_state: Option<String>,
+    #[serde(default)]
+    labels: Vec<GhLabelRaw>,
+    created_at: String,
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct GhPrFileRaw {
+    filename: String,
+    status: String,
+    additions: u32,
+    deletions: u32,
+}
+
+#[derive(Deserialize)]
+struct GhReviewRaw {
+    user: Option<GhUserRef>,
+    state: String,
+}
+
+#[derive(Deserialize)]
+struct GhIssueRaw {
+    number: u64,
+    title: String,
+    state: String,
+    html_url: String,
+    user: Option<GhUserRef>,
+    #[serde(default)]
+    labels: Vec<GhLabelRaw>,
+    pull_request: Option<serde_json::Value>,
+    created_at: String,
+    updated_at: String,
+}
+
+impl GhIssueRaw {
+    fn into_dto(self) -> GitHubIssueSummaryDto {
+        GitHubIssueSummaryDto {
+            number: self.number,
+            title: self.title,
+            state: self.state,
+            html_url: self.html_url,
+            user_login: self.user.map(|u| u.login),
+            labels: self.labels.into_iter().map(GhLabelRaw::into_dto).collect(),
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GhMilestoneRaw {
+    number: u64,
+    title: String,
+    state: String,
+    open_issues: u32,
+    closed_issues: u32,
+    due_on: Option<String>,
+    html_url: Option<String>,
+}
+
+impl GhMilestoneRaw {
+    fn into_dto(self) -> GitHubMilestoneDto {
+        GitHubMilestoneDto {
+            number: self.number,
+            title: self.title,
+            state: self.state,
+            open_issues: self.open_issues,
+            closed_issues: self.closed_issues,
+            due_on: self.due_on,
+            html_url: self.html_url,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GhRunsResp {
+    #[serde(default)]
+    workflow_runs: Vec<GhRunRaw>,
+}
+
+#[derive(Deserialize)]
+struct GhRunRaw {
+    id: u64,
+    name: Option<String>,
+    status: String,
+    conclusion: Option<String>,
+    head_branch: Option<String>,
+    html_url: String,
+    created_at: String,
+}
+
+impl GhRunRaw {
+    fn into_dto(self) -> GitHubCiRunDto {
+        GitHubCiRunDto {
+            id: self.id,
+            name: self.name.unwrap_or_else(|| "Workflow".to_string()),
+            status: self.status,
+            conclusion: self.conclusion,
+            head_branch: self.head_branch,
+            html_url: self.html_url,
+            created_at: self.created_at,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct GhReleaseRaw {
+    tag_name: String,
+    name: Option<String>,
+    html_url: String,
+    published_at: Option<String>,
+    prerelease: Option<bool>,
+}
+
+impl GhReleaseRaw {
+    fn into_dto(self) -> GitHubReleaseDto {
+        GitHubReleaseDto {
+            tag_name: self.tag_name,
+            name: self.name,
+            html_url: self.html_url,
+            published_at: self.published_at,
+            prerelease: self.prerelease.unwrap_or(false),
+        }
+    }
+}
