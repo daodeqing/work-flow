@@ -67,7 +67,8 @@ const QuickIdeaModal = lazy(() =>
   preloadQuickIdeaModal().then((m) => ({ default: m.QuickIdeaModal })),
 );
 
-const IS_RELAY_TARGET = import.meta.env.VITE_TARGET === 'relay';
+const IS_RELAY_TARGET =
+  import.meta.env.VITE_TARGET === 'relay' || import.meta.env.MODE === 'relay';
 
 const NAV_ITEMS: {
   id: DesktopTab;

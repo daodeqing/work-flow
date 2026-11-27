@@ -909,10 +909,10 @@ fn discover_windows_cpa_muicache_dirs(out: &mut Vec<PathBuf>) {
         let lower = trimmed.to_ascii_lowercase();
         let exe_marker = if let Some(pos) = lower.find("easycliproxyapi.exe") {
             Some(pos + "easycliproxyapi.exe".len())
-        } else if let Some(pos) = lower.find("cli-proxy-api.exe") {
-            Some(pos + "cli-proxy-api.exe".len())
         } else {
-            None
+            lower
+                .find("cli-proxy-api.exe")
+                .map(|pos| pos + "cli-proxy-api.exe".len())
         };
         if let Some(end_idx) = exe_marker {
             let candidate = trimmed[..end_idx].trim();

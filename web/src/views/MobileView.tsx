@@ -17,7 +17,8 @@ import type {
   ProjectDto,
 } from '../types/api';
 
-const IS_RELAY_TARGET = import.meta.env.VITE_TARGET === 'relay';
+const IS_RELAY_TARGET =
+  import.meta.env.VITE_TARGET === 'relay' || import.meta.env.MODE === 'relay';
 
 export function MobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
   if (IS_RELAY_TARGET) {

@@ -284,15 +284,16 @@ mod desktop {
                             low_memory_mode = true;
                         }
                     } else if window.is_visible() {
-                        if let Some(wv) = webview.as_ref() {
-                            if low_memory_mode {
-                                let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
-                                low_memory_mode = false;
-                            }
-                            if webview_hidden {
-                                let _ = wv.set_visible(true);
-                                webview_hidden = false;
-                            }
+                        let Some(wv) = webview.as_ref() else {
+                            return;
+                        };
+                        if low_memory_mode {
+                            let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
+                            low_memory_mode = false;
+                        }
+                        if webview_hidden {
+                            let _ = wv.set_visible(true);
+                            webview_hidden = false;
                         }
                     }
                 }

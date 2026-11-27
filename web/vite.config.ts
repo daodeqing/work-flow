@@ -4,6 +4,9 @@ import tailwindcss from '@tailwindcss/vite'
 
 export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss()],
+  define: {
+    'import.meta.env.VITE_TARGET': JSON.stringify(mode === 'relay' ? 'relay' : 'desktop'),
+  },
   build: {
     outDir: mode === 'relay' ? 'dist-relay' : 'dist',
     emptyOutDir: true,
