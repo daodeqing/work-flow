@@ -12,7 +12,7 @@ fn parse_path_allow_empty(raw: &str) -> Result<PathBuf, std::convert::Infallible
 #[command(
     name = "wp-hub",
     version,
-    about = "Work Platform local control-plane daemon"
+    about = "Work Flow local control-plane daemon"
 )]
 pub struct CliArgs {
     #[arg(long, env = "WP_DATA_DIR", value_parser = parse_path_allow_empty)]

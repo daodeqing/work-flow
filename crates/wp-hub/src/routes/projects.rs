@@ -7,14 +7,14 @@ use wp_core::dto::common::HubEvent;
 use wp_core::dto::mcp::{
     GetProjectContextInput, GetProjectContextOutput, HandoffUpdateInput, HandoffUpdateOutput,
 };
+use wp_core::dto::progress::{
+    ApplyMilestoneTemplateRequest, CreateMilestoneRequest, GlobalShippedPulseDto,
+    ProjectMilestoneDto, ProjectProgressDetailDto, UpdateMilestoneRequest,
+};
 use wp_core::dto::projects::{
     CreateProjectRequest, DiscoverProjectsQuery, HandoffDto, ImportProjectsRequest,
     ImportProjectsResult, ListProjectsQuery, OpenDirResponse, ProjectDiscoveryResult, ProjectDto,
     UpdateProjectRequest,
-};
-use wp_core::dto::progress::{
-    ApplyMilestoneTemplateRequest, CreateMilestoneRequest, GlobalShippedPulseDto,
-    ProjectMilestoneDto, ProjectProgressDetailDto, UpdateMilestoneRequest,
 };
 use wp_core::dto::review::{
     ExportChangelogRequest, ExportChangelogResponse, HandoffCapsuleDto, OutputReviewCardDto,
@@ -80,6 +80,12 @@ pub async fn import_projects(
             status: project.status,
         });
     }
+    if !result.imported.is_empty() {
+        let bg = state.clone();
+        tokio::spawn(async move {
+            bg.watcher.refresh_unimported_count(&bg).await;
+        });
+    }
     Ok(Json(result))
 }
 
@@ -130,6 +136,10 @@ pub async fn delete_project(
     state.run_core(move |core| core.delete_project(&id)).await?;
     state.emit_event(HubEvent::ProjectDeleted {
         project_id: deleted_id,
+    });
+    let bg = state.clone();
+    tokio::spawn(async move {
+        bg.watcher.refresh_unimported_count(&bg).await;
     });
     Ok(StatusCode::NO_CONTENT)
 }
@@ -264,12 +274,19 @@ pub async fn project_progress(
         })
         .await?;
 
-    let needs_live_fetch = refresh
-        || (initial.summary.github_repo.is_some() && initial.github_snapshot.is_none());
+    let needs_live_fetch =
+        refresh || (initial.summary.github_repo.is_some() && initial.github_snapshot.is_none());
     if needs_live_fetch {
         if let Some(ref repo_slug) = initial.summary.github_repo {
-            if let Ok(Some(token)) = state.run_core(|core| core.get_github_token_internal()).await {
-                if let Ok(snap) = state.github_client.fetch_repo_snapshot(&token, repo_slug).await {
+            if let Ok(Some(token)) = state
+                .run_core(|core| core.get_github_token_internal())
+                .await
+            {
+                if let Ok(snap) = state
+                    .github_client
+                    .fetch_repo_snapshot(&token, repo_slug)
+                    .await
+                {
                     let _ = state
                         .run_core(move |core| core.save_github_repo_snapshot(&snap))
                         .await;

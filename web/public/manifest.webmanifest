@@ -1,6 +1,6 @@
 {
-  "name": "Work Platform",
-  "short_name": "WorkHub",
+  "name": "Work Flow",
+  "short_name": "Work Flow",
   "description": "Local-first multi-agent control plane and mobile quick capture",
   "start_url": "/m",
   "scope": "/",

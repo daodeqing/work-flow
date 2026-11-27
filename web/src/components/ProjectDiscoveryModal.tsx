@@ -19,6 +19,7 @@ import type {
   ImportProjectItem,
   ProjectDiscoveryResult,
   ProjectStatus,
+  WatcherStatusDto,
 } from '../types/api';
 import { ProjectSparkline } from './Charts';
 import {
@@ -50,6 +51,8 @@ function formatActiveDate(iso: string | null, lang: 'zh' | 'en'): string {
 
 export interface ProjectDiscoveryModalProps {
   open: boolean;
+  watcherStatus?: WatcherStatusDto | null;
+  onSyncNow?: () => Promise<void>;
   onClose: () => void;
   onImported: () => void;
   onNotice: (msg: string) => void;
@@ -57,6 +60,8 @@ export interface ProjectDiscoveryModalProps {
 
 export function ProjectDiscoveryModal({
   open,
+  watcherStatus,
+  onSyncNow,
   onClose,
   onImported,
   onNotice,
@@ -64,6 +69,8 @@ export function ProjectDiscoveryModal({
   if (!open) return null;
   return (
     <ProjectDiscoveryDialog
+      watcherStatus={watcherStatus}
+      onSyncNow={onSyncNow}
       onClose={onClose}
       onImported={onImported}
       onNotice={onNotice}
@@ -72,6 +79,8 @@ export function ProjectDiscoveryModal({
 }
 
 function ProjectDiscoveryDialog({
+  watcherStatus,
+  onSyncNow,
   onClose,
   onImported,
   onNotice,
@@ -79,6 +88,7 @@ function ProjectDiscoveryDialog({
   const { tx, lang, statusLabel, clientLabel } = useI18n();
 
   const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<ProjectDiscoveryResult | null>(null);
   const [clientFilter, setClientFilter] = useState<'all' | ClientSource>('all');
@@ -254,24 +264,60 @@ function ProjectDiscoveryDialog({
         className="panel-enter relative flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
       >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E3E8F0] bg-[#FAFBFD] px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E9F0] bg-[#FAFBFD] px-6 py-4">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#2563EB] text-white shadow-xs">
-              <Radar className={`h-4.5 w-4.5 ${loading ? 'animate-spin' : ''}`} />
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0F172A] text-white shadow-xs">
+              <Radar className="h-4.5 w-4.5" />
             </div>
             <div className="min-w-0">
               <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-                {tx('扫描项目', 'Discover Projects')}
+                {tx('项目发现与同步', 'Discover & Sync')}
               </h2>
+              {watcherStatus && (
+                <div className="flex items-center gap-1.5 text-[11.5px] text-[#64748B]">
+                  <span
+                    aria-hidden="true"
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      watcherStatus.paused || !watcherStatus.enabled
+                        ? 'bg-[#D97706]'
+                        : 'bg-[#10B981]'
+                    }`}
+                  />
+                  <span>
+                    {watcherStatus.paused || !watcherStatus.enabled
+                      ? tx('自动监听已暂停', 'Watcher paused')
+                      : tx(
+                          `实时监听 ${watcherStatus.watched_dirs.length} 个目录`,
+                          `Watching ${watcherStatus.watched_dirs.length} dirs`,
+                        )}
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 
           <div className="flex items-center gap-2">
+            {onSyncNow && (
+              <Button
+                variant="secondary"
+                size="sm"
+                loading={syncing}
+                leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
+                onClick={() => {
+                  setSyncing(true);
+                  void onSyncNow()
+                    .then(() => runDiscovery())
+                    .finally(() => setSyncing(false));
+                }}
+              >
+                {tx('增量同步', 'Sync')}
+              </Button>
+            )}
             <Button
               variant="secondary"
               size="sm"
               loading={loading}
-              leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
+              leadingIcon={<Radar className="h-3.5 w-3.5" />}
               onClick={() => void runDiscovery()}
             >
               {tx('扫描', 'Rescan')}

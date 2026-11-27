@@ -21,6 +21,7 @@ use wp_hub::cli::{CliArgs, HubConfig};
 use wp_hub::state::AppState;
 
 static CLI_ENV_LOCK: Mutex<()> = Mutex::new(());
+static GITHUB_ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn isolated_roots(
     tmp: &Path,
@@ -2863,7 +2864,10 @@ async fn http_skills_workbench_batch_delete_and_sse() {
     let claude_home = PathBuf::from(roots.claude_home.as_ref().unwrap());
 
     // Seed readonly builtin skill in Codex .system/
-    let ro_dir = codex_home.join("skills").join(".system").join("review-agent");
+    let ro_dir = codex_home
+        .join("skills")
+        .join(".system")
+        .join("review-agent");
     std::fs::create_dir_all(&ro_dir).unwrap();
     std::fs::write(
         ro_dir.join("SKILL.md"),
@@ -2937,13 +2941,25 @@ async fn http_skills_workbench_batch_delete_and_sse() {
         })),
     )
     .await;
-    assert_eq!(st_client, StatusCode::OK, "per-client batch failed: {client_val}");
+    assert_eq!(
+        st_client,
+        StatusCode::OK,
+        "per-client batch failed: {client_val}"
+    );
     assert_eq!(client_val["deleted"], json!(["skill-one", "skill-two"]));
     assert_eq!(client_val["backup_paths"].as_array().unwrap().len(), 2);
     assert!(!claude_home.join("skills").join("skill-one").exists());
     assert!(!claude_home.join("skills").join("skill-two").exists());
-    assert!(codex_home.join("skills").join("skill-one").join("SKILL.md").is_file());
-    assert!(codex_home.join("skills").join("skill-two").join("SKILL.md").is_file());
+    assert!(codex_home
+        .join("skills")
+        .join("skill-one")
+        .join("SKILL.md")
+        .is_file());
+    assert!(codex_home
+        .join("skills")
+        .join("skill-two")
+        .join("SKILL.md")
+        .is_file());
 
     let ev1 = sse_rx
         .try_recv()
@@ -2976,7 +2992,11 @@ async fn http_skills_workbench_batch_delete_and_sse() {
     assert_eq!(uni_val["backup_paths"].as_array().unwrap().len(), 1);
     let bak_dir = Path::new(uni_val["backup_paths"][0].as_str().unwrap());
     assert!(bak_dir.is_dir());
-    assert!(!gemini_root.join("config").join("skills").join("skill-one").exists());
+    assert!(!gemini_root
+        .join("config")
+        .join("skills")
+        .join("skill-one")
+        .exists());
     assert!(!codex_home.join("skills").join("skill-one").exists());
     assert!(ro_dir.join("SKILL.md").is_file());
 
@@ -3021,7 +3041,11 @@ async fn http_skills_workbench_batch_delete_and_sse() {
     assert_eq!(dup_val["failed"], json!([]));
     assert_eq!(dup_val["backup_paths"].as_array().unwrap().len(), 2);
     assert!(!codex_home.join("skills").join("dup-x").exists());
-    assert!(claude_home.join("skills").join("dup-x").join("SKILL.md").is_file());
+    assert!(claude_home
+        .join("skills")
+        .join("dup-x")
+        .join("SKILL.md")
+        .is_file());
     assert!(!codex_home.join("skills").join("dup-y").exists());
     assert!(!claude_home.join("skills").join("dup-y").exists());
 }
@@ -3058,7 +3082,11 @@ async fn http_sessions_detail_and_zip_export_endpoints() {
     let pad = "p".repeat(2200);
     for i in 0..46 {
         let role = if i % 2 == 0 { "user" } else { "assistant" };
-        let ctype = if i % 2 == 0 { "input_text" } else { "output_text" };
+        let ctype = if i % 2 == 0 {
+            "input_text"
+        } else {
+            "output_text"
+        };
         let text = if i == 45 {
             format!("HTTP_FINAL_END_MARKER {pad}")
         } else if i == 0 {
@@ -3075,7 +3103,11 @@ async fn http_sessions_detail_and_zip_export_endpoints() {
             .to_string(),
         );
     }
-    std::fs::write(codex_dir.join("rollout-http-big.jsonl"), lines.join("\n") + "\n").unwrap();
+    std::fs::write(
+        codex_dir.join("rollout-http-big.jsonl"),
+        lines.join("\n") + "\n",
+    )
+    .unwrap();
 
     // Seed Claude session
     let claude_dir = claude_home.join("sessions");
@@ -3104,11 +3136,23 @@ async fn http_sessions_detail_and_zip_export_endpoints() {
     let core = WpCore::open_with_roots(&data_dir, roots).unwrap();
     let app = build_router(AppState::new(core, None, true));
 
-    let (st_idx, idx_val) = send_req(&app, Method::POST, "/api/v1/sessions/index", Some(json!({}))).await;
+    let (st_idx, idx_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sessions/index",
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(st_idx, StatusCode::OK, "index failed: {idx_val}");
     assert_eq!(idx_val["indexed_files"], 3);
 
-    let (st_rec, rec_val) = send_req(&app, Method::GET, "/api/v1/sessions/search?recent=true&limit=20", None).await;
+    let (st_rec, rec_val) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sessions/search?recent=true&limit=20",
+        None,
+    )
+    .await;
     assert_eq!(st_rec, StatusCode::OK);
     let hits = rec_val["hits"].as_array().unwrap();
     assert_eq!(hits.len(), 3);
@@ -3117,9 +3161,27 @@ async fn http_sessions_detail_and_zip_export_endpoints() {
         assert!(!h["snippet"].as_str().unwrap().contains("AGENTS.md"));
         assert!(!h["snippet"].as_str().unwrap().contains("<system-reminder>"));
     }
-    let cx_id = hits.iter().find(|h| h["external_session_id"] == "http-cx-big").unwrap()["id"].as_str().unwrap().to_string();
-    let cl_id = hits.iter().find(|h| h["external_session_id"] == "http-cl-1").unwrap()["id"].as_str().unwrap().to_string();
-    let ag_id = hits.iter().find(|h| h["external_session_id"] == "http-ag-1").unwrap()["id"].as_str().unwrap().to_string();
+    let cx_id = hits
+        .iter()
+        .find(|h| h["external_session_id"] == "http-cx-big")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let cl_id = hits
+        .iter()
+        .find(|h| h["external_session_id"] == "http-cl-1")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let ag_id = hits
+        .iter()
+        .find(|h| h["external_session_id"] == "http-ag-1")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     // Search past 64 KB finds the >90 KB Codex session
     let (st_search_big, search_big_val) = send_req(
@@ -3134,15 +3196,33 @@ async fn http_sessions_detail_and_zip_export_endpoints() {
     assert_eq!(search_big_val["hits"][0]["id"], cx_id);
 
     // Detail 200 & 404
-    let (st_404, _) = send_req(&app, Method::GET, "/api/v1/sessions/nonexistent-id-999", None).await;
+    let (st_404, _) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sessions/nonexistent-id-999",
+        None,
+    )
+    .await;
     assert_eq!(st_404, StatusCode::NOT_FOUND);
 
-    let (st_det, det_val) = send_req(&app, Method::GET, &format!("/api/v1/sessions/{cx_id}"), None).await;
+    let (st_det, det_val) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/sessions/{cx_id}"),
+        None,
+    )
+    .await;
     assert_eq!(st_det, StatusCode::OK);
-    assert_eq!(det_val["injected_instructions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        det_val["injected_instructions"].as_array().unwrap().len(),
+        1
+    );
     let msgs = det_val["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 46);
-    assert!(msgs[45]["content"].as_str().unwrap().contains("HTTP_FINAL_END_MARKER"));
+    assert!(msgs[45]["content"]
+        .as_str()
+        .unwrap()
+        .contains("HTTP_FINAL_END_MARKER"));
 
     // Single ZIP export
     let single_req = Request::builder()
@@ -3153,7 +3233,12 @@ async fn http_sessions_detail_and_zip_export_endpoints() {
     let single_resp = app.clone().oneshot(single_req).await.unwrap();
     assert_eq!(single_resp.status(), StatusCode::OK);
     assert_eq!(
-        single_resp.headers().get(header::CONTENT_TYPE).unwrap().to_str().unwrap(),
+        single_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "application/zip"
     );
     assert!(single_resp
@@ -3164,16 +3249,33 @@ async fn http_sessions_detail_and_zip_export_endpoints() {
         .unwrap()
         .contains(".zip"));
     assert_eq!(
-        single_resp.headers().get(header::CACHE_CONTROL).unwrap().to_str().unwrap(),
+        single_resp
+            .headers()
+            .get(header::CACHE_CONTROL)
+            .unwrap()
+            .to_str()
+            .unwrap(),
         "no-store"
     );
     let single_bytes = single_resp.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&single_bytes[..2], b"PK");
 
     // Batch ZIP export errors: empty ids -> 400, unknown id -> 404
-    let (st_empty, _) = send_req(&app, Method::POST, "/api/v1/sessions/export-zip", Some(json!({ "ids": [] }))).await;
+    let (st_empty, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sessions/export-zip",
+        Some(json!({ "ids": [] })),
+    )
+    .await;
     assert_eq!(st_empty, StatusCode::BAD_REQUEST);
-    let (st_miss, _) = send_req(&app, Method::POST, "/api/v1/sessions/export-zip", Some(json!({ "ids": ["missing-id"] }))).await;
+    let (st_miss, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sessions/export-zip",
+        Some(json!({ "ids": ["missing-id"] })),
+    )
+    .await;
     assert_eq!(st_miss, StatusCode::NOT_FOUND);
 
     // Batch ZIP export with duplicate + 3 clients
@@ -3181,7 +3283,9 @@ async fn http_sessions_detail_and_zip_export_endpoints() {
         .method(Method::POST)
         .uri("/api/v1/sessions/export-zip")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "ids": [cx_id, cx_id, cl_id, ag_id] }).to_string()))
+        .body(Body::from(
+            json!({ "ids": [cx_id, cx_id, cl_id, ag_id] }).to_string(),
+        ))
         .unwrap();
     let batch_resp = app.clone().oneshot(batch_req).await.unwrap();
     assert_eq!(batch_resp.status(), StatusCode::OK);
@@ -3212,7 +3316,11 @@ async fn http_sessions_search_beyond_512kb_and_v2_reindex() {
     let pad = "q".repeat(4500);
     for i in 0..124 {
         let role = if i % 2 == 0 { "user" } else { "assistant" };
-        let ctype = if i % 2 == 0 { "input_text" } else { "output_text" };
+        let ctype = if i % 2 == 0 {
+            "input_text"
+        } else {
+            "output_text"
+        };
         let text = if i == 123 {
             format!("HTTP_END_512KB_124_TURNS {pad}")
         } else {
@@ -3234,7 +3342,13 @@ async fn http_sessions_search_beyond_512kb_and_v2_reindex() {
     let core = WpCore::open_with_roots(&data_dir, roots).unwrap();
     let app = build_router(AppState::new(core, None, true));
 
-    let (st_idx, idx_val) = send_req(&app, Method::POST, "/api/v1/sessions/index", Some(json!({}))).await;
+    let (st_idx, idx_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sessions/index",
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(st_idx, StatusCode::OK);
     assert_eq!(idx_val["indexed_files"], 1);
 
@@ -3248,7 +3362,10 @@ async fn http_sessions_search_beyond_512kb_and_v2_reindex() {
     assert_eq!(st_search, StatusCode::OK);
     assert_eq!(search_val["total"], 1);
     assert_eq!(search_val["needs_reindex"], false);
-    assert_eq!(search_val["hits"][0]["external_session_id"], "http-512kb-124");
+    assert_eq!(
+        search_val["hits"][0]["external_session_id"],
+        "http-512kb-124"
+    );
 }
 
 #[tokio::test]
@@ -3469,7 +3586,13 @@ async fn tier5_http_cindy_search_exclusion_and_project_delete_sse() {
     let (addr, server_handle) = spawn_live_hub(state.clone()).await;
     let app = build_router(state);
 
-    let (st_idx, _) = send_req(&app, Method::POST, "/api/v1/sessions/index", Some(json!({}))).await;
+    let (st_idx, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sessions/index",
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(st_idx, StatusCode::OK);
 
     let (st_search, search_val) = send_req(
@@ -3513,7 +3636,13 @@ async fn tier5_http_cindy_search_exclusion_and_project_delete_sse() {
         }
     }
 
-    let (st_del, _) = send_req(&app, Method::DELETE, &format!("/api/v1/projects/{proj_id}"), None).await;
+    let (st_del, _) = send_req(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/projects/{proj_id}"),
+        None,
+    )
+    .await;
     assert_eq!(st_del, StatusCode::NO_CONTENT);
 
     let mut sse_payload = String::new();
@@ -3557,7 +3686,11 @@ async fn http_milestones_progress_and_recent_achievements_pulse() {
     git_exec(&["init"]);
     git_exec(&["config", "user.name", "Test"]);
     git_exec(&["config", "user.email", "test@example.com"]);
-    std::fs::write(repo_dir.join("ROADMAP.md"), "- [x] Done step\n- [ ] Next step\n").unwrap();
+    std::fs::write(
+        repo_dir.join("ROADMAP.md"),
+        "- [x] Done step\n- [ ] Next step\n",
+    )
+    .unwrap();
     git_exec(&["add", "."]);
     git_exec(&["commit", "-m", "feat(ui): ship drawer milestones (#88)"]);
     git_exec(&["tag", "-a", "v1.0.0", "-m", "First GA"]);
@@ -3838,6 +3971,7 @@ async fn http_github_pat_auto_match_pr_detail_and_composite_progress() {
         let _ = axum::serve(listener, mock_router).await;
     });
 
+    let _env_lock = GITHUB_ENV_LOCK.lock().await;
     let _guard = EnvReset("WP_GITHUB_API_BASE");
     std::env::set_var("WP_GITHUB_API_BASE", format!("http://{mock_addr}"));
 
@@ -3872,11 +4006,19 @@ async fn http_github_pat_auto_match_pr_detail_and_composite_progress() {
     assert_eq!(tok_status["cached_repos_count"], 1);
 
     // Run auto-match -> binds "work platform" to "mock-octo/work-platform" and syncs snapshot
-    let (st_match, match_res) =
-        send_req(&app, Method::POST, "/api/v1/github/auto-match", Some(json!({}))).await;
+    let (st_match, match_res) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/github/auto-match",
+        Some(json!({})),
+    )
+    .await;
     assert_eq!(st_match, StatusCode::OK);
     assert_eq!(match_res["matched"].as_array().unwrap().len(), 1);
-    assert_eq!(match_res["matched"][0]["github_repo"], "mock-octo/work-platform");
+    assert_eq!(
+        match_res["matched"][0]["github_repo"],
+        "mock-octo/work-platform"
+    );
     assert_eq!(match_res["matched"][0]["reason"], "normalized_name");
 
     // Check progress breakdown & synced PR/CI snapshot
@@ -3914,4 +4056,456 @@ async fn http_github_pat_auto_match_pr_detail_and_composite_progress() {
     assert_eq!(clr["connected"], false);
 
     mock_srv.abort();
+}
+
+struct ScopedEnvVar {
+    key: &'static str,
+    prev: Option<String>,
+}
+
+impl ScopedEnvVar {
+    fn set(key: &'static str, value: impl AsRef<str>) -> Self {
+        let prev = std::env::var(key).ok();
+        std::env::set_var(key, value.as_ref());
+        Self { key, prev }
+    }
+}
+
+impl Drop for ScopedEnvVar {
+    fn drop(&mut self) {
+        if let Some(ref old) = self.prev {
+            std::env::set_var(self.key, old);
+        } else {
+            std::env::remove_var(self.key);
+        }
+    }
+}
+
+#[tokio::test]
+async fn http_github_device_flow_oauth_completes_and_auto_matches_project() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let _env_lock = GITHUB_ENV_LOCK.lock().await;
+    let poll_calls = Arc::new(AtomicUsize::new(0));
+    let poll_calls_for_route = Arc::clone(&poll_calls);
+
+    let mock_router = axum::Router::new()
+        .route(
+            "/login/device/code",
+            axum::routing::post(|| async {
+                axum::Json(json!({
+                    "device_code": "mock-dev-code-1",
+                    "user_code": "WXYZ-1234",
+                    "verification_uri": "https://github.com/login/device",
+                    "expires_in": 600,
+                    "interval": 1
+                }))
+            }),
+        )
+        .route(
+            "/login/oauth/access_token",
+            axum::routing::post(move || {
+                let counter = Arc::clone(&poll_calls_for_route);
+                async move {
+                    let n = counter.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        axum::Json(json!({ "error": "authorization_pending" }))
+                    } else {
+                        axum::Json(json!({
+                            "access_token": "wf_mock_oauth_demo_token_99",
+                            "token_type": "bearer",
+                            "scope": "repo,read:user"
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/user",
+            axum::routing::get(|| async { axum::Json(json!({ "login": "mock-octo" })) }),
+        )
+        .route(
+            "/user/repos",
+            axum::routing::get(|| async {
+                axum::Json(json!([
+                    {
+                        "full_name": "mock-octo/work-flow",
+                        "name": "work-flow",
+                        "owner": { "login": "mock-octo" },
+                        "html_url": "https://github.com/mock-octo/work-flow",
+                        "description": "Work Flow workbench",
+                        "default_branch": "main",
+                        "private": false,
+                        "stargazers_count": 7,
+                        "forks_count": 1,
+                        "open_issues_count": 0,
+                        "language": "Rust",
+                        "pushed_at": "2026-11-27T01:00:00Z"
+                    }
+                ]))
+            }),
+        )
+        .route(
+            "/repos/mock-octo/work-flow",
+            axum::routing::get(|| async {
+                axum::Json(json!({
+                    "full_name": "mock-octo/work-flow",
+                    "name": "work-flow",
+                    "owner": { "login": "mock-octo" },
+                    "html_url": "https://github.com/mock-octo/work-flow",
+                    "description": "Work Flow workbench",
+                    "default_branch": "main",
+                    "private": false,
+                    "stargazers_count": 7,
+                    "forks_count": 1,
+                    "open_issues_count": 0,
+                    "language": "Rust",
+                    "pushed_at": "2026-11-27T01:00:00Z"
+                }))
+            }),
+        )
+        .route(
+            "/repos/mock-octo/work-flow/pulls",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/mock-octo/work-flow/issues",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/mock-octo/work-flow/milestones",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/mock-octo/work-flow/actions/runs",
+            axum::routing::get(|| async { axum::Json(json!({ "workflow_runs": [] })) }),
+        )
+        .route(
+            "/repos/mock-octo/work-flow/releases",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/mock-octo/work-flow/branches",
+            axum::routing::get(|| async { axum::Json(json!([{ "name": "main" }])) }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let base_url = format!("http://{mock_addr}");
+    let _g1 = ScopedEnvVar::set("WP_GITHUB_API_BASE", &base_url);
+    let _g2 = ScopedEnvVar::set("WP_GITHUB_OAUTH_BASE", &base_url);
+    let _g3 = ScopedEnvVar::set("WP_ISOLATED_CLIENTS", "1");
+
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let app = build_router(AppState::new(core, None, true));
+
+    // Configure custom OAuth Client ID via settings
+    let (st_set, set_val) = send_req(
+        &app,
+        Method::PUT,
+        "/api/v1/settings",
+        Some(json!({ "github_oauth_client_id": "Ov23liMockClient1234" })),
+    )
+    .await;
+    assert_eq!(st_set, StatusCode::OK);
+    assert_eq!(set_val["github_oauth_client_id"], "Ov23liMockClient1234");
+
+    // Verify auth-options detects device_flow mode
+    let (st_opts, opts) = send_req(&app, Method::GET, "/api/v1/github/auth-options", None).await;
+    assert_eq!(st_opts, StatusCode::OK);
+    assert_eq!(opts["oauth_client_id_configured"], true);
+    assert_eq!(opts["browser_login_available"], true);
+    assert_eq!(opts["preferred_mode"], "device_flow");
+
+    // Create local project matching mock-octo/work-flow
+    let (st_proj, _) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/projects",
+        Some(json!({ "name": "Work Flow", "status": "in_progress" })),
+    )
+    .await;
+    assert_eq!(st_proj, StatusCode::CREATED);
+
+    // Start Device Flow
+    let (st_start, flow) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/github/oauth/start",
+        Some(json!({ "open_browser": false })),
+    )
+    .await;
+    assert_eq!(st_start, StatusCode::OK);
+    assert_eq!(flow["mode"], "device_flow");
+    assert_eq!(flow["status"], "pending");
+    assert_eq!(flow["user_code"], "WXYZ-1234");
+    let flow_id = flow["flow_id"].as_str().unwrap().to_string();
+
+    // Poll until background poller completes after 2nd poll (~2s)
+    let mut final_status = Value::Null;
+    for _ in 0..30 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let (st, val) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/v1/github/oauth/status/{flow_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        if val["status"] == "completed" {
+            final_status = val;
+            break;
+        }
+    }
+    assert_eq!(final_status["status"], "completed", "got {final_status}");
+    assert_eq!(final_status["account"]["connected"], true);
+    assert_eq!(final_status["account"]["username"], "mock-octo");
+    assert_eq!(final_status["matched_count"], 1);
+
+    // Also verify cancel flow works cleanly
+    let (st_start2, flow2) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/github/oauth/start",
+        Some(json!({ "open_browser": false })),
+    )
+    .await;
+    assert_eq!(st_start2, StatusCode::OK);
+    let flow_id2 = flow2["flow_id"].as_str().unwrap();
+    let (st_cancel, cancelled) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/github/oauth/cancel/{flow_id2}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_cancel, StatusCode::OK);
+    assert_eq!(cancelled["status"], "cancelled");
+
+    mock_srv.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn http_github_gh_cli_probe_connect_and_web_flow() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _env_lock = GITHUB_ENV_LOCK.lock().await;
+
+    let mock_router = axum::Router::new()
+        .route(
+            "/user",
+            axum::routing::get(|| async { axum::Json(json!({ "login": "mock-gh-user" })) }),
+        )
+        .route(
+            "/user/repos",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let fake_gh = tmp.path().join("fake-gh");
+    std::fs::write(
+        &fake_gh,
+        r#"#!/bin/sh
+case "$1 $2" in
+  "--version ")
+    echo "gh version 2.65.0"
+    exit 0
+    ;;
+  "auth status")
+    echo "github.com"
+    echo "  Logged in to github.com account mock-gh-user (keyring)"
+    exit 0
+    ;;
+  "auth token")
+    echo "wf_mock_gh_cli_demo_token_77"
+    exit 0
+    ;;
+  "auth login")
+    echo "! First copy your one-time code: ABCD-5678"
+    echo "Open this URL to continue in your web browser: https://github.com/login/device"
+    sleep 0.25
+    echo "Authentication complete."
+    exit 0
+    ;;
+esac
+exit 1
+"#,
+    )
+    .unwrap();
+    let mut perms = std::fs::metadata(&fake_gh).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&fake_gh, perms).unwrap();
+
+    let _g1 = ScopedEnvVar::set("WP_GITHUB_API_BASE", format!("http://{mock_addr}"));
+    let _g2 = ScopedEnvVar::set("WP_GH_BIN", fake_gh.to_string_lossy());
+    let _g3 = ScopedEnvVar::set("WP_ISOLATED_CLIENTS", "1");
+
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let app = build_router(AppState::new(core, None, true));
+
+    // 1. auth-options detects logged-in gh CLI
+    let (st_opts, opts) = send_req(&app, Method::GET, "/api/v1/github/auth-options", None).await;
+    assert_eq!(st_opts, StatusCode::OK);
+    assert_eq!(opts["gh_cli_available"], true);
+    assert_eq!(opts["gh_cli_logged_in"], true);
+    assert_eq!(opts["gh_cli_username"], "mock-gh-user");
+    assert_eq!(opts["preferred_mode"], "gh_cli_web");
+
+    // 2. One-click connect-gh-cli binds account immediately
+    let (st_conn, acc) = send_req(&app, Method::POST, "/api/v1/github/connect-gh-cli", None).await;
+    assert_eq!(st_conn, StatusCode::OK);
+    assert_eq!(acc["connected"], true);
+    assert_eq!(acc["username"], "mock-gh-user");
+
+    // Clear token and test gh_cli_web browser device flow
+    let (st_del, _) = send_req(&app, Method::DELETE, "/api/v1/github/token", None).await;
+    assert_eq!(st_del, StatusCode::OK);
+
+    let (st_start, flow) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/github/oauth/start",
+        Some(json!({ "open_browser": false })),
+    )
+    .await;
+    assert_eq!(st_start, StatusCode::OK);
+    assert_eq!(flow["mode"], "gh_cli_web");
+    assert_eq!(flow["user_code"], "ABCD-5678");
+    let flow_id = flow["flow_id"].as_str().unwrap().to_string();
+
+    let mut completed = Value::Null;
+    for _ in 0..25 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let (st, val) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/v1/github/oauth/status/{flow_id}"),
+            None,
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        if val["status"] == "completed" {
+            completed = val;
+            break;
+        }
+    }
+    assert_eq!(completed["status"], "completed", "got {completed}");
+    assert_eq!(completed["account"]["username"], "mock-gh-user");
+
+    mock_srv.abort();
+}
+
+#[tokio::test]
+async fn http_auto_sync_watcher_live_file_change_and_controls() {
+    let _env_lock = GITHUB_ENV_LOCK.lock().await;
+    let _g1 = ScopedEnvVar::set("WP_ISOLATED_CLIENTS", "1");
+    let _g2 = ScopedEnvVar::set("WP_AUTO_SYNC_DEBOUNCE_MS", "150");
+
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, codex_home, _, _, _) = isolated_roots(tmp.path());
+    let codex_sessions = codex_home.join("sessions");
+    std::fs::create_dir_all(&codex_sessions).unwrap();
+
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let state = AppState::new(core, None, true);
+    let running_watcher = wp_hub::watcher::start_auto_sync_watcher(state.clone());
+    let app = build_router(state);
+
+    // 1. Watcher status reports watching the Codex sessions directory
+    let (st_w, w_status) = send_req(&app, Method::GET, "/api/v1/sync/watcher-status", None).await;
+    assert_eq!(st_w, StatusCode::OK);
+    assert_eq!(w_status["enabled"], true);
+    assert_eq!(w_status["state"], "watching");
+    assert!(!w_status["watched_dirs"].as_array().unwrap().is_empty());
+
+    // 2. Pause & resume endpoints work cleanly
+    let (st_p, paused) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/watcher",
+        Some(json!({ "paused": true })),
+    )
+    .await;
+    assert_eq!(st_p, StatusCode::OK);
+    assert_eq!(paused["paused"], true);
+    assert_eq!(paused["state"], "paused");
+
+    let (st_r, resumed) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/sync/watcher",
+        Some(json!({ "paused": false })),
+    )
+    .await;
+    assert_eq!(st_r, StatusCode::OK);
+    assert_eq!(resumed["paused"], false);
+    assert_eq!(resumed["state"], "watching");
+
+    // 3. Write a brand-new Codex session pointing at a real directory -> watcher auto-indexes it
+    //    and reports unimported_projects_count == 1 WITHOUT auto-importing the project!
+    let new_proj_dir = tmp.path().join("live-watched-project");
+    std::fs::create_dir_all(&new_proj_dir).unwrap();
+    let cwd_json = serde_json::to_string(&new_proj_dir.to_string_lossy().to_string()).unwrap();
+    std::fs::write(
+        codex_sessions.join("rollout-live-watch-1.jsonl"),
+        format!(
+            "{{\"timestamp\":\"2026-11-27T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"watch-live-1\",\"cwd\":{cwd_json}}}}}\n{{\"timestamp\":\"2026-11-27T10:00:01Z\",\"type\":\"response_item\",\"payload\":{{\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"WATCHER_LIVE_INDEX_TOKEN\"}}]}}}}\n"
+        ),
+    )
+    .unwrap();
+
+    let mut synced = Value::Null;
+    for _ in 0..35 {
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let (st, val) = send_req(&app, Method::GET, "/api/v1/sync/watcher-status", None).await;
+        assert_eq!(st, StatusCode::OK);
+        if val["total_syncs"].as_u64().unwrap_or(0) >= 1 {
+            synced = val;
+            break;
+        }
+    }
+    assert!(
+        synced["total_syncs"].as_u64().unwrap_or(0) >= 1,
+        "expected watcher to auto-sync after file write, got {synced}"
+    );
+    assert_eq!(synced["unimported_projects_count"], 1);
+
+    // Newly written session is searchable immediately
+    let (st_s, search) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/sessions/search?q=WATCHER_LIVE_INDEX_TOKEN",
+        None,
+    )
+    .await;
+    assert_eq!(st_s, StatusCode::OK);
+    assert_eq!(search["hits"].as_array().unwrap().len(), 1);
+
+    // Projects list remains empty (strictly zero auto-import)
+    let (st_pr, projs) = send_req(&app, Method::GET, "/api/v1/projects", None).await;
+    assert_eq!(st_pr, StatusCode::OK);
+    assert_eq!(projs.as_array().unwrap().len(), 0);
+
+    // Manual trigger works too
+    let (st_t, triggered) = send_req(&app, Method::POST, "/api/v1/sync/trigger", None).await;
+    assert_eq!(st_t, StatusCode::OK);
+    assert!(triggered["last_sync_at"].is_string());
+
+    running_watcher.stop();
 }

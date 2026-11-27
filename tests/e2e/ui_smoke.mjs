@@ -2060,13 +2060,25 @@ async function runDesktopUsageTab(browser, hubUrl, report, opts = {}) {
       }
     }
 
-    const langToggle = await firstVisible(page.locator("[data-testid='lang-toggle']"));
-    if (!langToggle) {
-      throw new Error("Topbar missing [data-testid='lang-toggle'] on UsageView");
-    }
     const beforeLangText = await page.evaluate(() => (document.body?.innerText || "").trim());
-    await langToggle.click();
-    await waitSettle(page, 200);
+    const toggleLanguageViaSettings = async () => {
+      const topLang = await firstVisible(page.locator("[data-testid='lang-toggle']"));
+      if (topLang) {
+        await topLang.click();
+        await waitSettle(page, 200);
+        return;
+      }
+      await clickNavMatching(page, [/设置|settings/i], ["nav-settings"]);
+      const settingsLang = await firstVisible(page.locator("[data-testid='lang-toggle']"));
+      if (!settingsLang) {
+        throw new Error("Missing [data-testid='lang-toggle'] in SettingsView");
+      }
+      await settingsLang.click();
+      await waitSettle(page, 200);
+      await usageNav.click();
+      await waitSettle(page, 200);
+    };
+    await toggleLanguageViaSettings();
     const afterLangText = await page.evaluate(() => (document.body?.innerText || "").trim());
     if (afterLangText === beforeLangText) {
       throw new Error("Clicking [data-testid='lang-toggle'] did not update UsageView text");
@@ -2075,8 +2087,7 @@ async function runDesktopUsageTab(browser, hubUrl, report, opts = {}) {
     if (mLang.overflow) {
       report.overflow = true;
     }
-    await langToggle.click();
-    await waitSettle(page, 150);
+    await toggleLanguageViaSettings();
     report.actions.usage_bilingual_verified = true;
 
     // Rapid tab switching
@@ -2554,16 +2565,24 @@ async function runDesktopCompactCopyAll(browser, hubUrl, report) {
       return { scannedCount, combinedNavText: navTexts.join(" ") };
     };
 
+    const toggleLanguage = async () => {
+      let toggle = await firstVisible(page.locator("[data-testid='lang-toggle']"));
+      if (!toggle) {
+        await clickNavMatching(page, [/设置|settings/i], ["nav-settings"]);
+        await waitSettle(page, 180);
+        toggle = await firstVisible(page.locator("[data-testid='lang-toggle']"));
+      }
+      if (!toggle) {
+        throw new Error("Missing required [data-testid='lang-toggle'] in desktop-compact-copy-all");
+      }
+      await toggle.click();
+      await waitSettle(page, 200);
+    };
+
     const lang1Res = await scanAllTabs("lang1");
-    const langToggle = await firstVisible(page.locator("[data-testid='lang-toggle']"));
-    if (!langToggle) {
-      throw new Error("Missing required [data-testid='lang-toggle'] in desktop-compact-copy-all");
-    }
-    await langToggle.click();
-    await waitSettle(page, 200);
+    await toggleLanguage();
     const lang2Res = await scanAllTabs("lang2");
-    await langToggle.click();
-    await waitSettle(page, 150);
+    await toggleLanguage();
 
     if (lang1Res.combinedNavText === lang2Res.combinedNavText) {
       throw new Error("Clicking [data-testid='lang-toggle'] did not switch UI language across tabs");

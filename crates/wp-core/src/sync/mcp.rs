@@ -55,8 +55,8 @@ pub fn mcp_register_with_args(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or("wp-mcp")
-        .to_string();
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(resolve_default_mcp_command);
 
     let args = args_override
         .unwrap_or_else(|| vec!["--data-dir".to_string(), strip_verbatim_prefix(data_root)]);
@@ -142,6 +142,23 @@ pub fn mcp_register_with_args(
 
 pub fn mcp_rollback(conn: &Connection, req: SyncRollbackRequest) -> WpResult<SyncRollbackResponse> {
     rollback_batch(conn, Some("mcp_register"), req.backup_id.as_deref())
+}
+
+fn resolve_default_mcp_command() -> String {
+    let bin_name = if cfg!(windows) {
+        "wp-mcp.exe"
+    } else {
+        "wp-mcp"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                return strip_verbatim_prefix(&sibling);
+            }
+        }
+    }
+    "wp-mcp".to_string()
 }
 
 fn resolve_mcp_target(

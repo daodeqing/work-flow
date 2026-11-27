@@ -4,9 +4,7 @@ import {
   BarChart3,
   Command,
   FolderKanban,
-  Globe,
   Lightbulb,
-  Radar,
   Search,
   Settings,
   Sparkles,
@@ -27,6 +25,7 @@ import type {
   ProjectDto,
   SessionSearchResponse,
   SkillWorkbenchResponse,
+  WatcherStatusDto,
 } from './types/api';
 import { OverviewView } from './views/OverviewView';
 import type { SyncNavigationIntent } from './views/SyncView';
@@ -98,8 +97,20 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
+function formatSyncAgo(iso: string | null | undefined, lang: 'zh' | 'en'): string {
+  if (!iso) return lang === 'zh' ? '尚未同步' : 'Not synced yet';
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return iso.slice(0, 19);
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return lang === 'zh' ? '刚刚同步' : 'Synced just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return lang === 'zh' ? `${mins} 分钟前同步` : `Synced ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return lang === 'zh' ? `${hrs} 小时前同步` : `Synced ${hrs}h ago`;
+}
+
 export default function App() {
-  const { lang, toggleLang, tx } = useI18n();
+  const { lang, tx } = useI18n();
   const [mobileMode, setMobileMode] = useState(() => IS_RELAY_TARGET || isMobilePath());
   const [tab, setTab] = useState<DesktopTab>('analytics');
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -111,6 +122,7 @@ export default function App() {
   const [ideas, setIdeas] = useState<IdeaDto[]>([]);
   const [analytics, setAnalytics] = useState<GlobalAnalyticsDto | null>(null);
   const [shippedPulse, setShippedPulse] = useState<GlobalShippedPulseDto | null>(null);
+  const [watcherStatus, setWatcherStatus] = useState<WatcherStatusDto | null>(null);
   const [skillsWorkbench, setSkillsWorkbench] = useState<SkillWorkbenchResponse | null>(
     null,
   );
@@ -126,6 +138,8 @@ export default function App() {
   const sessionsAutoIndexedRef = useRef(false);
   const localSessionIndexTokensRef = useRef<Set<number>>(new Set());
   const localSessionIndexSeqRef = useRef(0);
+  const sseRefreshTimerRef = useRef<number | null>(null);
+  const sseSkillsRefreshRef = useRef(false);
 
   const navRef = useRef<HTMLElement>(null);
   const navPill = useSlidingPill(navRef, `${tab}-${lang}`);
@@ -163,15 +177,17 @@ export default function App() {
   const refreshAll = useCallback(async () => {
     if (IS_RELAY_TARGET || mobileMode) return;
     try {
-      const [pList, gAnalytics, pulse, iList] = await Promise.all([
+      const [pList, gAnalytics, pulse, watcher, iList] = await Promise.all([
         hubApi.listProjects(),
         hubApi.getGlobalAnalytics(),
         hubApi.getRecentAchievements({ days: 14, limit: 18 }).catch(() => null),
+        hubApi.getWatcherStatus().catch(() => null),
         ideasLoadedRef.current ? hubApi.listIdeas() : Promise.resolve(null),
       ]);
       setProjects(pList);
       setAnalytics(gAnalytics);
       if (pulse) setShippedPulse(pulse);
+      if (watcher) setWatcherStatus(watcher);
       if (iList) setIdeas(iList);
       setSelectedProject((prev) => {
         if (!prev) return null;
@@ -181,6 +197,27 @@ export default function App() {
       // keep UI clean without console errors
     }
   }, [mobileMode]);
+
+  const scheduleSseRefresh = useCallback(
+    (includeSkills = false) => {
+      if (includeSkills) {
+        sseSkillsRefreshRef.current = true;
+      }
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current);
+      }
+      sseRefreshTimerRef.current = window.setTimeout(() => {
+        sseRefreshTimerRef.current = null;
+        const doSkills = sseSkillsRefreshRef.current;
+        sseSkillsRefreshRef.current = false;
+        if (doSkills && skillsLoadedRef.current) {
+          void refreshSkillsAndInstructions();
+        }
+        void refreshAll();
+      }, 400);
+    },
+    [refreshAll, refreshSkillsAndInstructions],
+  );
 
   // Fetch only what initial OverviewView requires on startup; defer inactive views/tabs
   useEffect(() => {
@@ -200,17 +237,6 @@ export default function App() {
     if (tab === 'sessions') {
       sessionsLoadedRef.current = true;
     }
-    if (tab !== 'analytics') {
-      void preloadProjectDiscoveryModal();
-      void preloadQuickIdeaModal();
-      void preloadCommandPalette();
-    } else {
-      const t = window.setTimeout(() => {
-        void preloadCommandPalette();
-        void preloadQuickIdeaModal();
-      }, 60);
-      return () => window.clearTimeout(t);
-    }
   }, [mobileMode, paletteOpen, refreshIdeas, refreshSkillsAndInstructions, tab]);
 
   useEffect(() => {
@@ -223,17 +249,43 @@ export default function App() {
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode) return;
     const es = new EventSource('/api/v1/events');
-    const onCoreChange = () => void refreshAll();
-    const onSyncChange = () => {
-      if (skillsLoadedRef.current) {
-        void refreshSkillsAndInstructions();
-      }
-      void refreshAll();
-    };
+    const onCoreChange = () => scheduleSseRefresh(false);
+    const onSyncChange = () => scheduleSseRefresh(true);
     for (const evt of ['idea_created', 'project_updated', 'project_deleted', 'handoff_created']) {
       es.addEventListener(evt, onCoreChange);
     }
     es.addEventListener('sync_completed', onSyncChange);
+    es.addEventListener('watcher_synced', (ev: MessageEvent) => {
+      try {
+        const parsed = JSON.parse(ev.data) as {
+          data?: {
+            indexed_files?: number;
+            updated_projects?: number;
+            unimported_projects_count?: number;
+            synced_at?: string;
+          };
+        };
+        const d = parsed?.data;
+        if (d) {
+          setWatcherStatus((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  last_sync_at: d.synced_at ?? prev.last_sync_at,
+                  last_indexed_files: d.indexed_files ?? prev.last_indexed_files,
+                  unimported_projects_count:
+                    d.unimported_projects_count ?? prev.unimported_projects_count,
+                }
+              : prev,
+          );
+          if ((d.updated_projects ?? 0) > 0 || (d.indexed_files ?? 0) > 0) {
+            scheduleSseRefresh(false);
+          }
+        }
+      } catch {
+        // ignore malformed SSE payload
+      }
+    });
     es.addEventListener('session_indexed', (ev: MessageEvent) => {
       let indexedFiles: number | null = null;
       try {
@@ -260,13 +312,17 @@ export default function App() {
       }
 
       if (indexedFiles === null || indexedFiles > 0) {
-        void refreshAll();
+        scheduleSseRefresh(false);
       }
     });
     return () => {
       es.close();
+      if (sseRefreshTimerRef.current !== null) {
+        window.clearTimeout(sseRefreshTimerRef.current);
+        sseRefreshTimerRef.current = null;
+      }
     };
-  }, [mobileMode, refreshAll, refreshSkillsAndInstructions]);
+  }, [mobileMode, scheduleSseRefresh]);
 
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode) return;
@@ -347,6 +403,22 @@ export default function App() {
     }
   }, []);
 
+  const triggerManualSync = useCallback(async () => {
+    try {
+      const next = await hubApi.triggerAutoSync();
+      setWatcherStatus(next);
+      showNotice(
+        tx(
+          `同步完成（${next.last_indexed_files} 条更新）`,
+          `Synced (${next.last_indexed_files} updated)`,
+        ),
+      );
+      void refreshAll();
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : tx('同步失败', 'Sync failed'));
+    }
+  }, [refreshAll, showNotice, tx]);
+
   if (mobileMode) {
     return (
       <Suspense fallback={null}>
@@ -364,31 +436,56 @@ export default function App() {
     );
   }
 
+  const unimportedCount = watcherStatus?.unimported_projects_count ?? 0;
+  const watcherPaused = Boolean(watcherStatus?.paused || watcherStatus?.enabled === false);
+  const ambientDotCls =
+    unimportedCount > 0
+      ? 'bg-[#2563EB]'
+      : watcherPaused
+        ? 'bg-[#D97706]'
+        : 'bg-[#10B981]';
+  const ambientLabel =
+    unimportedCount > 0
+      ? tx(`发现 ${unimportedCount} 个新项目`, `${unimportedCount} new`)
+      : watcherPaused
+        ? tx('监听暂停', 'Paused')
+        : tx('实时监听', 'Live');
+  const ambientTitle = [
+    formatSyncAgo(watcherStatus?.last_sync_at, lang),
+    watcherStatus?.watched_dirs.length
+      ? tx(
+          `监听 ${watcherStatus.watched_dirs.length} 目录`,
+          `Watching ${watcherStatus.watched_dirs.length} dirs`,
+        )
+      : '',
+    tx('点击发现/导入项目', 'Click to discover projects'),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
   return (
     <div className="workbench-canvas min-h-screen text-[#0F172A]">
-      <header className="sticky top-0 z-30 border-b border-[#E3E8F0] bg-white">
+      <header className="sticky top-0 z-30 border-b border-[#E5E9F0] bg-white">
         <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-8">
           {/* Brand masthead */}
           <div className="flex items-center gap-2.5 shrink-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#0F172A] p-1.5 shadow-[0_1px_2px_rgb(15_23_42/0.18)]">
-              <img src="/icon.svg" alt="" className="h-4.5 w-4.5 rounded-sm brightness-110" />
+            <div className="flex h-7.5 w-7.5 items-center justify-center rounded-lg bg-[#0F172A] p-1.5 shadow-[0_1px_2px_rgb(15_23_42/0.16)]">
+              <img src="/icon.svg" alt="" className="h-4 w-4 rounded-sm brightness-110" />
             </div>
-            <div className="leading-tight">
-              <span className="text-[15.5px] font-semibold tracking-[-0.02em] text-[#0F172A]">
-                {tx('多端工作台', 'Work Platform')}
-              </span>
-            </div>
+            <span className="text-[15px] font-semibold tracking-[-0.025em] text-[#0F172A]">
+              Work Flow
+            </span>
           </div>
 
           {/* Streamlined 7-tab sliding-pill navigation */}
           <nav
             ref={navRef}
             aria-label={tx('主导航', 'Navigation')}
-            className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+            className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E5E9F0] bg-[#F4F6FA] p-1"
           >
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute left-0 top-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_3px_rgb(15_23_42/0.07)] transition-[transform,width,height,opacity] duration-200 ease-[var(--ease-out)]"
+              className="pointer-events-none absolute left-0 top-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.06)] transition-[transform,width,height,opacity] duration-200 ease-[var(--ease-out)]"
               style={{
                 opacity: navPill.ready ? 1 : 0,
                 width: navPill.width,
@@ -405,15 +502,15 @@ export default function App() {
                   data-testid={testId}
                   data-pill-key={`${id}-${lang}`}
                   onClick={() => setTab(id)}
-                  className={`tactile-press relative z-10 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
+                  className={`tactile-press relative z-10 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-medium ${
                     active
-                      ? `${navPill.ready ? 'bg-transparent' : 'bg-white'} text-[#0F172A]`
+                      ? `${navPill.ready ? 'bg-transparent' : 'bg-white'} font-semibold text-[#0F172A]`
                       : 'text-[#475569] hover:text-[#0F172A]'
                   }`}
                 >
                   <Icon
                     className={`h-3.5 w-3.5 shrink-0 ${
-                      active ? 'text-[#2563EB]' : 'text-[#526074]'
+                      active ? 'text-[#2563EB]' : 'text-[#64748B]'
                     }`}
                   />
                   <span>{lang === 'zh' ? zh : en}</span>
@@ -422,8 +519,28 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right compact controls with disciplined hierarchy */}
+          {/* Right compact controls: Ambient sync signal · + Idea · Ctrl+K */}
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="header-discover-projects"
+              onMouseEnter={() => void preloadProjectDiscoveryModal()}
+              onFocus={() => void preloadProjectDiscoveryModal()}
+              onClick={() => setDiscoveryOpen(true)}
+              title={ambientTitle}
+              className={`tactile-press inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12.5px] font-medium ${
+                unimportedCount > 0
+                  ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] hover:border-[#93C5FD]'
+                  : 'border-[#E5E9F0] bg-[#F8FAFC] text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]'
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-full shrink-0 ${ambientDotCls}`}
+              />
+              <span>{ambientLabel}</span>
+            </button>
+
             <button
               type="button"
               data-testid="topbar-quick-idea"
@@ -434,7 +551,7 @@ export default function App() {
                 setQuickIdeaOpen(true);
               }}
               title={tx('记灵感 (Ctrl+I)', 'Quick Idea (Ctrl+I)')}
-              className="tactile-press inline-flex items-center gap-1.5 rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1.5 text-[13px] font-medium text-[#334155] shadow-[var(--shadow-btn-secondary)] hover:border-[#94A3B8] hover:text-[#0F172A]"
+              className="tactile-press inline-flex items-center gap-1.5 rounded-lg border border-[#D8DEE8] bg-white px-2.5 py-1.5 text-[12.5px] font-medium text-[#334155] shadow-[var(--shadow-btn-secondary)] hover:border-[#94A3B8] hover:text-[#0F172A]"
             >
               <Lightbulb className="h-3.5 w-3.5 shrink-0 text-[#6D28D9]" />
               <span>{tx('+ 灵感', '+ Idea')}</span>
@@ -442,33 +559,12 @@ export default function App() {
 
             <button
               type="button"
-              data-testid="header-discover-projects"
-              onMouseEnter={() => void preloadProjectDiscoveryModal()}
-              onFocus={() => void preloadProjectDiscoveryModal()}
-              onClick={() => setDiscoveryOpen(true)}
-              className="tactile-press inline-flex items-center gap-1.5 rounded-lg border border-[#1D4ED8] bg-[#2563EB] px-3 py-1.5 text-[13px] font-medium text-white shadow-[var(--shadow-btn-primary)] hover:bg-[#1D4ED8]"
-            >
-              <Radar className="h-3.5 w-3.5 shrink-0" />
-              <span>{tx('扫描项目', 'Discover')}</span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="lang-toggle"
-              onClick={toggleLang}
-              title={tx('切换语言', 'Switch language')}
-              className="tactile-press inline-flex items-center gap-1 rounded-lg border border-transparent px-2 py-1.5 text-[12.5px] font-medium text-[#475569] hover:bg-[#F1F4F9] hover:text-[#0F172A]"
-            >
-              <Globe className="h-3.5 w-3.5 text-[#526074]" />
-              <span>{lang === 'zh' ? '中/EN' : 'EN/中'}</span>
-            </button>
-
-            <button
-              type="button"
+              onMouseEnter={() => void preloadCommandPalette()}
+              onFocus={() => void preloadCommandPalette()}
               onClick={() => setPaletteOpen(true)}
-              className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[12px] font-medium text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]"
+              className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#E5E9F0] bg-[#F8FAFC] px-2.5 py-1.5 text-[12px] font-medium text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]"
             >
-              <Command className="h-3.5 w-3.5 text-[#526074]" />
+              <Command className="h-3.5 w-3.5 text-[#64748B]" />
               <span>Ctrl+K</span>
             </button>
           </div>
@@ -555,6 +651,8 @@ export default function App() {
 
             {tab === 'settings' && (
               <SettingsView
+                initialWatcherStatus={watcherStatus}
+                onWatcherStatusChange={setWatcherStatus}
                 onNotice={showNotice}
                 onRefresh={() => void refreshAll()}
                 onOpenMobileView={() => {
@@ -567,8 +665,8 @@ export default function App() {
         </div>
       </main>
 
-      <Suspense fallback={null}>
-        {(paletteOpen || tab !== 'analytics') && (
+      {paletteOpen && (
+        <Suspense fallback={null}>
           <CommandPalette
             open={paletteOpen}
             onClose={() => setPaletteOpen(false)}
@@ -590,11 +688,11 @@ export default function App() {
             onIdeasChanged={() => void refreshAll()}
             onNotice={showNotice}
           />
-        )}
-      </Suspense>
+        </Suspense>
+      )}
 
-      <Suspense fallback={null}>
-        {(quickIdeaOpen || tab !== 'analytics') && (
+      {quickIdeaOpen && (
+        <Suspense fallback={null}>
           <QuickIdeaModal
             open={quickIdeaOpen}
             onClose={() => setQuickIdeaOpen(false)}
@@ -602,19 +700,21 @@ export default function App() {
             onCreated={() => void refreshAll()}
             onNotice={showNotice}
           />
-        )}
-      </Suspense>
+        </Suspense>
+      )}
 
-      <Suspense fallback={null}>
-        {(discoveryOpen || tab !== 'analytics') && (
+      {discoveryOpen && (
+        <Suspense fallback={null}>
           <ProjectDiscoveryModal
             open={discoveryOpen}
+            watcherStatus={watcherStatus}
+            onSyncNow={triggerManualSync}
             onClose={() => setDiscoveryOpen(false)}
             onImported={() => void refreshAll()}
             onNotice={showNotice}
           />
-        )}
-      </Suspense>
+        </Suspense>
+      )}
     </div>
   );
 }

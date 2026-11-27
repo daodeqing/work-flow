@@ -77,14 +77,14 @@ async fn serve_embedded_spa(uri: Uri) -> Response {
 
 async fn builtin_status_page() -> impl IntoResponse {
     Html(render_status_html(
-        "Work Platform Hub",
+        "Work Flow Hub",
         "Local Control Plane Daemon",
     ))
 }
 
 async fn builtin_mobile_status_page() -> impl IntoResponse {
     Html(render_status_html(
-        "Work Platform Mobile",
+        "Work Flow Mobile",
         "Mobile Light Dashboard Placeholder",
     ))
 }

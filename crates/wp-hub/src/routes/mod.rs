@@ -50,10 +50,15 @@ pub fn api_v1_router() -> Router<AppState> {
             "/projects/{id}/github/sync",
             post(github::sync_project_github),
         )
+        .route("/github/status", get(github::get_status))
+        .route("/github/auth-options", get(github::get_auth_options))
+        .route("/github/oauth/start", post(github::start_oauth))
         .route(
-            "/github/status",
-            get(github::get_status),
+            "/github/oauth/status/{flow_id}",
+            get(github::get_oauth_status),
         )
+        .route("/github/oauth/cancel/{flow_id}", post(github::cancel_oauth))
+        .route("/github/connect-gh-cli", post(github::connect_gh_cli))
         .route(
             "/github/token",
             axum::routing::put(github::save_token).delete(github::clear_token),
@@ -146,6 +151,9 @@ pub fn api_v1_router() -> Router<AppState> {
         .route("/sync/preview", post(sync_skills::sync_preview))
         .route("/sync/apply", post(sync_skills::sync_apply))
         .route("/sync/rollback", post(sync_skills::sync_rollback))
+        .route("/sync/watcher-status", get(sync_skills::get_watcher_status))
+        .route("/sync/trigger", post(sync_skills::trigger_sync))
+        .route("/sync/watcher", post(sync_skills::toggle_watcher))
         .route("/mcp/register", post(sync_skills::mcp_register))
         .route("/mcp/rollback", post(sync_skills::mcp_rollback))
         // Sessions & Memory Search

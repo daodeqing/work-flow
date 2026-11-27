@@ -84,6 +84,8 @@ impl SessionSourceRoots {
 #[derive(Debug, Clone)]
 struct ExistingSessionMeta {
     external_session_id: String,
+    source_mtime: i64,
+    source_size: i64,
     source_sha256: String,
     title: String,
     preview: String,
@@ -557,17 +559,19 @@ pub fn search_sessions(
 fn load_existing_sessions_map(conn: &Connection) -> WpResult<HashMap<String, ExistingSessionMeta>> {
     let mut map = HashMap::new();
     let mut stmt = conn.prepare(
-        "SELECT source_path, external_session_id, source_sha256, title, preview, parser_version FROM sessions",
+        "SELECT source_path, external_session_id, source_mtime, source_size, source_sha256, title, preview, parser_version FROM sessions",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             ExistingSessionMeta {
                 external_session_id: r.get(1)?,
-                source_sha256: r.get(2)?,
-                title: r.get(3)?,
-                preview: r.get(4)?,
-                parser_version: r.get(5)?,
+                source_mtime: r.get(2)?,
+                source_size: r.get(3)?,
+                source_sha256: r.get(4)?,
+                title: r.get(5)?,
+                preview: r.get(6)?,
+                parser_version: r.get(7)?,
             },
         ))
     })?;
@@ -578,7 +582,14 @@ fn load_existing_sessions_map(conn: &Connection) -> WpResult<HashMap<String, Exi
     Ok(map)
 }
 
-fn file_metadata_and_sha256(path: &Path) -> WpResult<(i64, i64, String)> {
+fn now_epoch_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn file_mtime_and_size(path: &Path) -> WpResult<(i64, i64)> {
     let meta = std::fs::metadata(path)?;
     let size = meta.len() as i64;
     let mtime = meta
@@ -587,7 +598,10 @@ fn file_metadata_and_sha256(path: &Path) -> WpResult<(i64, i64, String)> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    Ok((mtime, size))
+}
 
+fn file_sha256(path: &Path) -> WpResult<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = [0u8; 8192];
@@ -598,7 +612,7 @@ fn file_metadata_and_sha256(path: &Path) -> WpResult<(i64, i64, String)> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok((mtime, size, hex::encode(hasher.finalize())))
+    Ok(hex::encode(hasher.finalize()))
 }
 
 // --- Injected system instruction splitter & stale-cache helpers ---
@@ -904,6 +918,24 @@ fn is_existing_session_fresh(existing: &ExistingSessionMeta, sha256: &str) -> bo
         && !has_injected_prefix(&existing.preview)
 }
 
+/// Fast-path freshness check using filesystem metadata (`mtime + size`) plus parser version.
+/// Files modified within the last 2 seconds fall through to SHA-256 verification so same-second
+/// equal-size writes are never missed.
+fn is_existing_session_meta_fresh(
+    existing: &ExistingSessionMeta,
+    mtime: i64,
+    size: i64,
+    now_secs: i64,
+) -> bool {
+    existing.parser_version >= CURRENT_SESSION_PARSER_VERSION
+        && existing.source_mtime == mtime
+        && existing.source_size == size
+        && existing.source_size > 0
+        && (now_secs - mtime).abs() >= 2
+        && !has_injected_prefix(&existing.title)
+        && !has_injected_prefix(&existing.preview)
+}
+
 // --- Codex & Cindy rollout parser ---
 
 #[derive(Debug, Default)]
@@ -1155,6 +1187,7 @@ fn collect_codex_sessions(
     pending: &mut Vec<PendingSessionRecord>,
     skipped_unchanged: &mut usize,
 ) -> WpResult<()> {
+    let now_secs = now_epoch_secs();
     let index_map = load_codex_session_index(codex_home);
     let dirs = [
         codex_home.join("sessions"),
@@ -1180,7 +1213,7 @@ fn collect_codex_sessions(
             }
 
             let source_path = strip_verbatim_prefix(path);
-            let (mtime, size, sha256) = file_metadata_and_sha256(path)?;
+            let (mtime, size) = file_mtime_and_size(path)?;
 
             let stem = fname
                 .strip_suffix(".jsonl.zst")
@@ -1188,21 +1221,33 @@ fn collect_codex_sessions(
                 .unwrap_or(fname);
             let inferred_id = extract_uuid_suffix(stem);
 
+            let codex_title_changed = |existing: &ExistingSessionMeta| -> bool {
+                let lookup_id = if !existing.external_session_id.is_empty() {
+                    Some(existing.external_session_id.as_str())
+                } else {
+                    inferred_id.as_deref()
+                };
+                lookup_id
+                    .and_then(|id| index_map.get(id))
+                    .and_then(|e| e.thread_name.as_deref())
+                    .is_some_and(|tn| truncate_chars(tn, MAX_TITLE_CHARS) != existing.title)
+            };
+
             if let Some(existing) = existing_map.get(&source_path) {
-                if is_existing_session_fresh(existing, &sha256) {
-                    let lookup_id = if !existing.external_session_id.is_empty() {
-                        Some(existing.external_session_id.as_str())
-                    } else {
-                        inferred_id.as_deref()
-                    };
-                    let index_title_changed = lookup_id
-                        .and_then(|id| index_map.get(id))
-                        .and_then(|e| e.thread_name.as_deref())
-                        .is_some_and(|tn| truncate_chars(tn, MAX_TITLE_CHARS) != existing.title);
-                    if !index_title_changed {
-                        *skipped_unchanged += 1;
-                        continue;
-                    }
+                if is_existing_session_meta_fresh(existing, mtime, size, now_secs)
+                    && !codex_title_changed(existing)
+                {
+                    *skipped_unchanged += 1;
+                    continue;
+                }
+            }
+
+            let sha256 = file_sha256(path)?;
+
+            if let Some(existing) = existing_map.get(&source_path) {
+                if is_existing_session_fresh(existing, &sha256) && !codex_title_changed(existing) {
+                    *skipped_unchanged += 1;
+                    continue;
                 }
             }
 
@@ -1315,6 +1360,7 @@ fn collect_cindy_sessions(
     pending: &mut Vec<PendingSessionRecord>,
     skipped_unchanged: &mut usize,
 ) -> WpResult<()> {
+    let now_secs = now_epoch_secs();
     let dirs = [
         cindy_home.join("sessions"),
         cindy_home.join("archived_sessions"),
@@ -1337,7 +1383,16 @@ fn collect_cindy_sessions(
             }
 
             let source_path = strip_verbatim_prefix(path);
-            let (mtime, size, sha256) = file_metadata_and_sha256(path)?;
+            let (mtime, size) = file_mtime_and_size(path)?;
+            if existing_map
+                .get(&source_path)
+                .is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs))
+            {
+                *skipped_unchanged += 1;
+                continue;
+            }
+
+            let sha256 = file_sha256(path)?;
             if existing_map
                 .get(&source_path)
                 .is_some_and(|e| is_existing_session_fresh(e, &sha256))
@@ -1719,8 +1774,8 @@ fn collect_antigravity_db(
 
         let trimmed_title = raw_title.trim();
         let (_, clean_raw_title) = split_injected_instructions(trimmed_title);
-        let title_is_empty_or_uuid = clean_raw_title.trim().is_empty()
-            || Uuid::parse_str(clean_raw_title.trim()).is_ok();
+        let title_is_empty_or_uuid =
+            clean_raw_title.trim().is_empty() || Uuid::parse_str(clean_raw_title.trim()).is_ok();
         let title = if !title_is_empty_or_uuid {
             truncate_chars(clean_raw_title.trim(), MAX_TITLE_CHARS)
         } else {
@@ -1739,7 +1794,7 @@ fn collect_antigravity_db(
 
         let preview = if !clean_raw_preview.trim().is_empty() {
             truncate_chars(&collapse_whitespace(&clean_raw_preview), MAX_PREVIEW_CHARS)
-        } else if let Some(ref first_u) = fts_extra.as_ref().and_then(|f| f.first_user.as_ref()) {
+        } else if let Some(first_u) = fts_extra.as_ref().and_then(|f| f.first_user.as_ref()) {
             truncate_chars(&collapse_whitespace(first_u), MAX_PREVIEW_CHARS)
         } else {
             truncate_chars(&collapse_whitespace(&body_text), MAX_PREVIEW_CHARS)
@@ -1805,6 +1860,7 @@ fn collect_antigravity_brain(
     pending: &mut Vec<PendingSessionRecord>,
     skipped_unchanged: &mut usize,
 ) -> WpResult<()> {
+    let now_secs = now_epoch_secs();
     let walker = WalkDir::new(brain_dir)
         .min_depth(2)
         .max_depth(2)
@@ -1825,7 +1881,16 @@ fn collect_antigravity_brain(
         }
 
         let source_path = strip_verbatim_prefix(path);
-        let (mtime, size, sha256) = file_metadata_and_sha256(path)?;
+        let (mtime, size) = file_mtime_and_size(path)?;
+        if existing_map
+            .get(&source_path)
+            .is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs))
+        {
+            *skipped_unchanged += 1;
+            continue;
+        }
+
+        let sha256 = file_sha256(path)?;
         if existing_map
             .get(&source_path)
             .is_some_and(|e| is_existing_session_fresh(e, &sha256))
@@ -1939,6 +2004,7 @@ fn collect_claude_sessions(
     pending: &mut Vec<PendingSessionRecord>,
     skipped_unchanged: &mut usize,
 ) -> WpResult<()> {
+    let now_secs = now_epoch_secs();
     let scan_dirs = [
         (claude_root.join("projects"), 3usize),
         (claude_root.join("sessions"), 2usize),
@@ -1966,7 +2032,16 @@ fn collect_claude_sessions(
             }
 
             let source_path = strip_verbatim_prefix(path);
-            let (mtime, size, sha256) = file_metadata_and_sha256(path)?;
+            let (mtime, size) = file_mtime_and_size(path)?;
+            if existing_map
+                .get(&source_path)
+                .is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs))
+            {
+                *skipped_unchanged += 1;
+                continue;
+            }
+
+            let sha256 = file_sha256(path)?;
             if existing_map
                 .get(&source_path)
                 .is_some_and(|e| is_existing_session_fresh(e, &sha256))
@@ -2024,10 +2099,7 @@ fn collect_claude_sessions(
                                 .map(str::to_string);
                         }
 
-                        let is_meta = val
-                            .get("isMeta")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let is_meta = val.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
                         let rec_type = val.get("type").and_then(Value::as_str).unwrap_or("");
                         match rec_type {
                             "custom-title" => {
@@ -2079,7 +2151,9 @@ fn collect_claude_sessions(
                                 }
 
                                 message_count += 1;
-                                if rec_type == "user" && first_user.is_none() && !clean_text.is_empty()
+                                if rec_type == "user"
+                                    && first_user.is_none()
+                                    && !clean_text.is_empty()
                                 {
                                     first_user = Some(clean_text.clone());
                                 }
@@ -2202,7 +2276,10 @@ fn extract_claude_message_parts(content: &Value) -> (Vec<String>, Vec<String>) {
                         }
                     }
                     Some("tool_result") => {
-                        if let Some(t) = block.get("content").and_then(extract_claude_tool_result_text) {
+                        if let Some(t) = block
+                            .get("content")
+                            .and_then(extract_claude_tool_result_text)
+                        {
                             tool_parts.push(t);
                         }
                     }
@@ -2497,10 +2574,7 @@ fn load_claude_detail(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_string);
-                let is_meta = val
-                    .get("isMeta")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let is_meta = val.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
                 let rec_type = val.get("type").and_then(Value::as_str).unwrap_or("");
                 if rec_type != "user" && rec_type != "assistant" {
                     continue;
@@ -2582,7 +2656,9 @@ fn load_antigravity_db_detail(
                 }
             }
         }
-        let sel_ts = if fts_cols.contains("last_step_created_at") && fts_cols.contains("last_modified_time") {
+        let sel_ts = if fts_cols.contains("last_step_created_at")
+            && fts_cols.contains("last_modified_time")
+        {
             "CAST(COALESCE(last_step_created_at, last_modified_time, '') AS TEXT)"
         } else if fts_cols.contains("last_step_created_at") {
             "CAST(COALESCE(last_step_created_at, '') AS TEXT)"
@@ -2679,7 +2755,9 @@ fn load_antigravity_db_detail(
 pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetailDto> {
     let clean_id = id.trim();
     if clean_id.is_empty() {
-        return Err(WpError::Validation("session id must not be empty".to_string()));
+        return Err(WpError::Validation(
+            "session id must not be empty".to_string(),
+        ));
     }
 
     let row = conn.query_row(
@@ -2935,7 +3013,12 @@ fn render_session_markdown(detail: &SessionDetailDto) -> String {
             detail.injected_instructions.len()
         ));
         for (idx, ins) in detail.injected_instructions.iter().enumerate() {
-            md.push_str(&format!("### {}. {}\n\n```text\n{}\n```\n\n", idx + 1, ins.kind, ins.content));
+            md.push_str(&format!(
+                "### {}. {}\n\n```text\n{}\n```\n\n",
+                idx + 1,
+                ins.kind,
+                ins.content
+            ));
         }
         md.push_str("</details>\n\n");
     }
@@ -2998,10 +3081,7 @@ pub fn export_session_zip(conn: &Connection, id: &str) -> WpResult<SessionExport
     export_sessions_zip(conn, &[clean_id])
 }
 
-pub fn export_sessions_zip(
-    conn: &Connection,
-    ids: &[String],
-) -> WpResult<SessionExportOutcome> {
+pub fn export_sessions_zip(conn: &Connection, ids: &[String]) -> WpResult<SessionExportOutcome> {
     let mut seen = HashSet::new();
     let mut deduped = Vec::with_capacity(ids.len());
     for raw in ids {
@@ -3103,9 +3183,7 @@ pub fn export_sessions_zip(
         .map_err(|e| WpError::Io(e.to_string()))?;
     zip.write_all(&manifest_bytes)?;
 
-    let out_cursor = zip
-        .finish()
-        .map_err(|e| WpError::Io(e.to_string()))?;
+    let out_cursor = zip.finish().map_err(|e| WpError::Io(e.to_string()))?;
 
     let filename = if details.len() == 1 {
         let safe_id = sanitize_zip_segment(&details[0].external_session_id, 48);

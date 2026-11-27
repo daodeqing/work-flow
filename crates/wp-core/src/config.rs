@@ -407,6 +407,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub t3_export_dir: Option<String>,
     #[serde(default)]
+    pub github_oauth_client_id: Option<String>,
+    #[serde(default)]
     pub client_roots: ClientRootsConfig,
 }
 
@@ -432,6 +434,7 @@ impl Default for AppConfig {
             relay_token_hash: None,
             local_client_token: None,
             t3_export_dir: None,
+            github_oauth_client_id: None,
             client_roots: ClientRootsConfig::default(),
         }
     }
@@ -547,7 +550,18 @@ impl AppConfig {
             relay_url: self.effective_relay_url(runtime),
             relay_token_configured,
             t3_export_dir: self.t3_export_dir.clone(),
+            github_oauth_client_id: self.effective_github_oauth_client_id(),
         }
+    }
+
+    pub fn effective_github_oauth_client_id(&self) -> Option<String> {
+        non_empty_env("WP_GITHUB_OAUTH_CLIENT_ID").or_else(|| {
+            self.github_oauth_client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        })
     }
 
     pub fn apply_update(&mut self, req: UpdateSettingsRequest) -> WpResult<()> {
@@ -582,6 +596,21 @@ impl AppConfig {
             } else {
                 validate_t3_export_dir(&trimmed)?;
                 self.t3_export_dir = Some(trimmed);
+            }
+        }
+        if let Some(client_id) = req.github_oauth_client_id {
+            let trimmed = client_id.trim().to_string();
+            if trimmed.is_empty() {
+                self.github_oauth_client_id = None;
+            } else {
+                if trimmed.len() > 128
+                    || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Err(WpError::Validation(
+                        "github_oauth_client_id must be a valid OAuth App client_id".to_string(),
+                    ));
+                }
+                self.github_oauth_client_id = Some(trimmed);
             }
         }
         Ok(())
@@ -675,9 +704,10 @@ pub fn resolve_usage_sources() -> UsageSourcesConfig {
     resolve_usage_sources_with_system_defaults(true)
 }
 
-pub fn resolve_usage_sources_with_system_defaults(allow_system_defaults: bool) -> UsageSourcesConfig {
-    let env_isolated =
-        is_truthy_env("WP_ISOLATED_CLIENTS") || is_truthy_env("WP_TEST_ISOLATE_ENV");
+pub fn resolve_usage_sources_with_system_defaults(
+    allow_system_defaults: bool,
+) -> UsageSourcesConfig {
+    let env_isolated = is_truthy_env("WP_ISOLATED_CLIENTS") || is_truthy_env("WP_TEST_ISOLATE_ENV");
     let isolated = env_isolated || !allow_system_defaults;
 
     let cpa_override = non_empty_env("WP_CPA_DATA_DIR");
@@ -748,6 +778,7 @@ fn dedup_existing_dirs(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
+#[cfg(windows)]
 fn push_cpa_exe_dir_candidates(exe_path: &Path, out: &mut Vec<PathBuf>) {
     let Some(parent) = exe_path.parent() else {
         return;

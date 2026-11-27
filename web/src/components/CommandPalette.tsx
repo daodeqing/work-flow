@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import {
   Activity,
   ArrowRight,
-  Copy,
   FileCode2,
   FileText,
   FolderKanban,
@@ -209,22 +208,6 @@ function CommandPaletteModal({
 
     if (activeProject) {
       rawList.push(
-        {
-          id: 'copy-capsule',
-          label: `${tx('复制胶囊', 'Copy Capsule')}: ${activeProject.name}`,
-          detail: tx('上下文胶囊', 'Handoff capsule'),
-          kind: 'action',
-          run: async () => {
-            try {
-              const res = await hubApi.getProjectCapsule(activeProject.id);
-              await navigator.clipboard?.writeText(res.capsule_text).catch(() => undefined);
-              onNotice(tx(`已复制胶囊（${res.line_count} 行）`, `Copied capsule (${res.line_count} lines)`));
-            } catch (err) {
-              onNotice(err instanceof Error ? err.message : tx('复制胶囊失败', 'Failed to copy capsule'));
-            }
-            onClose();
-          },
-        },
         {
           id: 'slim-context',
           label: `${tx('归档上下文', 'Slim Context')}: ${activeProject.name}`,
@@ -515,8 +498,6 @@ function CommandPaletteModal({
                       <Radar className="h-4 w-4 shrink-0 text-[#0891B2]" />
                     ) : item.id === 'capture-idea' ? (
                       <Lightbulb className="h-4 w-4 shrink-0 text-[#7C3AED]" />
-                    ) : item.id === 'copy-capsule' ? (
-                      <Copy className="h-4 w-4 shrink-0 text-[#059669]" />
                     ) : item.id === 'slim-context' ? (
                       <Scissors className="h-4 w-4 shrink-0 text-[#D97706]" />
                     ) : item.kind === 'skill' ? (

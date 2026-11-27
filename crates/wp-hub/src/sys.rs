@@ -121,20 +121,49 @@ fn spawn_dir_opener(display_path: &str) -> Result<(), ApiError> {
     }
 }
 
-pub fn open_browser_url(url: &str) -> Result<(), String> {
+#[cfg(target_os = "windows")]
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+pub fn configure_background_command(cmd: &mut Command) {
     #[cfg(target_os = "windows")]
     {
-        Command::new("explorer.exe")
-            .arg(url)
-            .spawn()
-            .map_err(|err| err.to_string())?;
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+pub fn configure_background_tokio_command(cmd: &mut tokio::process::Command) {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+pub fn open_browser_url(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("only http:// and https:// URLs can be opened".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("explorer.exe");
+        configure_background_command(&mut cmd);
+        cmd.arg(trimmed).spawn().map_err(|err| err.to_string())?;
         Ok(())
     }
 
     #[cfg(target_os = "macos")]
     {
         Command::new("open")
-            .arg(url)
+            .arg(trimmed)
             .spawn()
             .map_err(|err| err.to_string())?;
         Ok(())
@@ -143,7 +172,7 @@ pub fn open_browser_url(url: &str) -> Result<(), String> {
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         Command::new("xdg-open")
-            .arg(url)
+            .arg(trimmed)
             .spawn()
             .map_err(|err| err.to_string())?;
         Ok(())

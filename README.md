@@ -1,6 +1,6 @@
-# Work Platform
+# Work Flow
 
-A 100% Local-First personal multi-agent control-plane hub (`wp-hub` + `wp-mcp`) with a lightweight static-Rust cloud relay & mobile PWA (`wp-relay`). Execution stays in native clients (Antigravity, Codex, Cindy/CindyGlobal, Claude, Hermes, T3); Work Platform manages ideas, projects, SSOT rules/skills, handoff summaries, Git WIP snapshots, and read-only session search with zero external LLM or model-proxy coupling.
+A 100% Local-First personal multi-agent control-plane hub (`wp-hub` + `wp-mcp`) with a lightweight static-Rust cloud relay & mobile PWA (`wp-relay`). Execution stays in native clients (Antigravity, Codex, Cindy/CindyGlobal, Claude, Hermes, T3); Work Flow manages ideas, projects, SSOT rules/skills, progress tracking, GitHub sync, and read-only session search with zero external LLM or model-proxy coupling.
 
 ## Repository Layout
 

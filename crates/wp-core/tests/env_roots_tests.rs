@@ -352,10 +352,8 @@ fn t3_export_dir_settings_override_wp_t3_dir_and_fallback_when_empty() {
 
     // Update settings to configure custom t3_export_dir -> must override WP_T3_DIR
     core.update_settings(UpdateSettingsRequest {
-        stale_days: None,
-        relay_url: None,
-        relay_token: None,
         t3_export_dir: Some(format!("  {custom_t3_str}  ")),
+        ..Default::default()
     })
     .unwrap();
 
@@ -372,10 +370,8 @@ fn t3_export_dir_settings_override_wp_t3_dir_and_fallback_when_empty() {
 
     // Clear settings t3_export_dir -> must fall back to WP_T3_DIR
     core.update_settings(UpdateSettingsRequest {
-        stale_days: None,
-        relay_url: None,
-        relay_token: None,
         t3_export_dir: Some("   ".to_string()),
+        ..Default::default()
     })
     .unwrap();
 
@@ -425,30 +421,24 @@ fn t3_export_dir_rejects_regular_file_and_sync_apply_validates_atomically() {
     // 1. update_settings rejects existing regular file (and nested child under file / null byte)
     let file_err = core
         .update_settings(UpdateSettingsRequest {
-            stale_days: None,
-            relay_url: None,
-            relay_token: None,
             t3_export_dir: Some(regular_file_str.clone()),
+            ..Default::default()
         })
         .unwrap_err();
     assert_eq!(file_err.kind(), ErrorKind::Validation);
 
     let nested_err = core
         .update_settings(UpdateSettingsRequest {
-            stale_days: None,
-            relay_url: None,
-            relay_token: None,
             t3_export_dir: Some(regular_file.join("subdir").to_string_lossy().into_owned()),
+            ..Default::default()
         })
         .unwrap_err();
     assert_eq!(nested_err.kind(), ErrorKind::Validation);
 
     let nul_err = core
         .update_settings(UpdateSettingsRequest {
-            stale_days: None,
-            relay_url: None,
-            relay_token: None,
             t3_export_dir: Some("bad\0path".to_string()),
+            ..Default::default()
         })
         .unwrap_err();
     assert_eq!(nul_err.kind(), ErrorKind::Validation);
@@ -476,10 +466,8 @@ fn t3_export_dir_rejects_regular_file_and_sync_apply_validates_atomically() {
     let future_t3_dir = clients.join("t3_lazy_dir");
     assert!(!future_t3_dir.exists());
     core.update_settings(UpdateSettingsRequest {
-        stale_days: None,
-        relay_url: None,
-        relay_token: None,
         t3_export_dir: Some(future_t3_dir.to_string_lossy().into_owned()),
+        ..Default::default()
     })
     .unwrap();
     let applied = core.sync_apply(SyncApplyRequest::default()).unwrap();

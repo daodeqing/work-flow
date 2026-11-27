@@ -15,7 +15,9 @@ import type {
   GitWipResponse,
   GitWipRollbackResponse,
   GitHubAccountStatusDto,
+  GitHubAuthOptionsDto,
   GitHubAutoMatchResponse,
+  GitHubOAuthFlowStatusDto,
   GitHubPrDetailDto,
   GitHubRepoItemDto,
   GlobalAnalyticsDto,
@@ -58,6 +60,7 @@ import type {
   SkillSummaryDto,
   SkillWorkbenchResponse,
   SlimContextResponse,
+  StartGitHubOAuthRequest,
   SyncApplyResponse,
   SyncInstructionsRequest,
   SyncInstructionsResponse,
@@ -71,6 +74,7 @@ import type {
   UpdateSettingsRequest,
   UpsertSkillRequest,
   UsageSummaryDto,
+  WatcherStatusDto,
   WebhookIdeaRequest,
   WebhookIdeaResponse,
 } from '../types/api';
@@ -675,6 +679,26 @@ export const hubApi = {
     );
   },
   getGitHubStatus: () => requestJson<GitHubAccountStatusDto>('/api/v1/github/status'),
+  getGitHubAuthOptions: () =>
+    requestJson<GitHubAuthOptionsDto>('/api/v1/github/auth-options'),
+  startGitHubOAuth: (body: StartGitHubOAuthRequest = {}) =>
+    requestJson<GitHubOAuthFlowStatusDto>('/api/v1/github/oauth/start', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  getGitHubOAuthStatus: (flowId: string) =>
+    requestJson<GitHubOAuthFlowStatusDto>(
+      `/api/v1/github/oauth/status/${encodeURIComponent(flowId)}`,
+    ),
+  cancelGitHubOAuth: (flowId: string) =>
+    requestJson<GitHubOAuthFlowStatusDto>(
+      `/api/v1/github/oauth/cancel/${encodeURIComponent(flowId)}`,
+      { method: 'POST' },
+    ),
+  connectGitHubCli: () =>
+    requestJson<GitHubAccountStatusDto>('/api/v1/github/connect-gh-cli', {
+      method: 'POST',
+    }),
   saveGitHubToken: (token: string) =>
     requestJson<GitHubAccountStatusDto>('/api/v1/github/token', {
       method: 'PUT',
@@ -704,6 +728,17 @@ export const hubApi = {
       `/api/v1/github/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${prNumber}`,
     );
   },
+  getWatcherStatus: () => requestJson<WatcherStatusDto>('/api/v1/sync/watcher-status'),
+  triggerAutoSync: (clients?: ClientSource[]) =>
+    requestJson<WatcherStatusDto>('/api/v1/sync/trigger', {
+      method: 'POST',
+      body: JSON.stringify(clients ? { clients } : {}),
+    }),
+  toggleAutoSyncWatcher: (paused: boolean) =>
+    requestJson<WatcherStatusDto>('/api/v1/sync/watcher', {
+      method: 'POST',
+      body: JSON.stringify({ paused }),
+    }),
   listProjectMilestones: (id: string) =>
     requestJson<ProjectMilestoneDto[]>(
       `/api/v1/projects/${encodeURIComponent(id)}/milestones`,

@@ -113,12 +113,12 @@ export function ProjectShowcaseCard({
     >
       <div
         aria-hidden="true"
-        className="absolute inset-x-0 top-0 h-[3px] overflow-hidden rounded-t-2xl pointer-events-none"
+        className="absolute inset-x-0 top-0 h-[2px] overflow-hidden rounded-t-2xl opacity-55 pointer-events-none"
       >
         <div className={`h-full w-full ${theme.barCls}`} />
       </div>
 
-      <div className="relative z-10 p-4 pt-4.5 space-y-3 flex-1 flex flex-col">
+      <div className="relative z-10 p-4 space-y-2.5 flex-1 flex flex-col">
         {/* Row 1: SVG Project Portrait + Name + Status Pill */}
         <div className="flex items-center justify-between gap-2.5 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">

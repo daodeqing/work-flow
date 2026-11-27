@@ -794,7 +794,10 @@ fn batch_delete_workbench_skills_protects_readonly_creates_backups_and_materiali
     .unwrap();
 
     // 2. Seed Codex readonly builtin skills: one pure builtin, one mixed (also user-installed in Claude)
-    let codex_builtin = codex_home.join("skills").join(".system").join("skill-creator");
+    let codex_builtin = codex_home
+        .join("skills")
+        .join(".system")
+        .join("skill-creator");
     std::fs::create_dir_all(&codex_builtin).unwrap();
     std::fs::write(
         codex_builtin.join("SKILL.md"),
@@ -802,7 +805,10 @@ fn batch_delete_workbench_skills_protects_readonly_creates_backups_and_materiali
     )
     .unwrap();
 
-    let codex_mixed_ro = codex_home.join("skills").join(".system").join("mixed-builtin");
+    let codex_mixed_ro = codex_home
+        .join("skills")
+        .join(".system")
+        .join("mixed-builtin");
     std::fs::create_dir_all(&codex_mixed_ro).unwrap();
     std::fs::write(
         codex_mixed_ro.join("SKILL.md"),
@@ -928,8 +934,17 @@ fn batch_delete_workbench_skills_protects_readonly_creates_backups_and_materiali
         "Claude junction should have been materialized into a real directory"
     );
     assert!(!codex_home.join("skills").join("beta-skill").exists());
-    assert!(t3_dir.join("skills").join("beta-skill").join("SKILL.md").is_file());
-    assert!(data_dir.join("ssot").join("skills").join("beta-skill").join("SKILL.md").is_file());
+    assert!(t3_dir
+        .join("skills")
+        .join("beta-skill")
+        .join("SKILL.md")
+        .is_file());
+    assert!(data_dir
+        .join("ssot")
+        .join("skills")
+        .join("beta-skill")
+        .join("SKILL.md")
+        .is_file());
     assert!(codex_builtin.join("SKILL.md").is_file());
 
     // C) Unified batch delete (all: true) across user, readonly, mixed, duplicate, missing, invalid
@@ -999,13 +1014,25 @@ fn batch_delete_workbench_skills_protects_readonly_creates_backups_and_materiali
     assert_eq!(unified_res.backup_paths.len(), 2);
 
     // Verify alpha-skill removed from clients + SSOT, and backup contains SKILL.md + companion file
-    assert!(!gemini_root.join("config").join("skills").join("alpha-skill").exists());
+    assert!(!gemini_root
+        .join("config")
+        .join("skills")
+        .join("alpha-skill")
+        .exists());
     assert!(!claude_home.join("skills").join("alpha-skill").exists());
-    assert!(!data_dir.join("ssot").join("skills").join("alpha-skill").exists());
+    assert!(!data_dir
+        .join("ssot")
+        .join("skills")
+        .join("alpha-skill")
+        .exists());
     let alpha_bak = Path::new(&unified_res.backup_paths[0]);
     assert!(alpha_bak.is_dir());
     assert!(alpha_bak.join("00_antigravity").join("SKILL.md").is_file());
-    assert!(alpha_bak.join("00_antigravity").join("scripts").join("run.sh").is_file());
+    assert!(alpha_bak
+        .join("00_antigravity")
+        .join("scripts")
+        .join("run.sh")
+        .is_file());
 
     // Verify mixed-builtin removed writable Claude copy, preserved Codex .system copy
     assert!(!claude_mixed_rw.exists());
@@ -1016,16 +1043,29 @@ fn batch_delete_workbench_skills_protects_readonly_creates_backups_and_materiali
     assert!(ag_plugin.join("SKILL.md").is_file());
 
     // Verify beta-skill was untouched by the invalid (clients: None, all: None) item
-    assert!(t3_dir.join("skills").join("beta-skill").join("SKILL.md").is_file());
+    assert!(t3_dir
+        .join("skills")
+        .join("beta-skill")
+        .join("SKILL.md")
+        .is_file());
 
     // Verify SSOT DB row deleted for alpha-skill
     let wb_after = core
         .list_workbench_skills(SkillWorkbenchListQuery::default())
         .unwrap();
     assert!(!wb_after.skills.iter().any(|s| s.slug == "alpha-skill"));
-    assert!(wb_after.skills.iter().any(|s| s.slug == "skill-creator" && s.readonly));
-    assert!(wb_after.skills.iter().any(|s| s.slug == "android-cli" && s.readonly));
-    assert!(wb_after.skills.iter().any(|s| s.slug == "mixed-builtin" && s.readonly));
+    assert!(wb_after
+        .skills
+        .iter()
+        .any(|s| s.slug == "skill-creator" && s.readonly));
+    assert!(wb_after
+        .skills
+        .iter()
+        .any(|s| s.slug == "android-cli" && s.readonly));
+    assert!(wb_after
+        .skills
+        .iter()
+        .any(|s| s.slug == "mixed-builtin" && s.readonly));
 }
 
 #[test]
@@ -1169,10 +1209,22 @@ fn batch_delete_workbench_skills_deduplicates_overlapping_client_and_all_items()
     );
     assert_eq!(res.backup_paths.len(), 6);
     assert!(!codex_home.join("skills").join("dup-same-client").exists());
-    assert!(!codex_home.join("skills").join("dup-all-then-client").exists());
-    assert!(!codex_home.join("skills").join("dup-client-then-all").exists());
-    assert!(!claude_home.join("skills").join("dup-client-then-all").exists());
-    assert!(!codex_home.join("skills").join("dup-sole-client-then-all").exists());
+    assert!(!codex_home
+        .join("skills")
+        .join("dup-all-then-client")
+        .exists());
+    assert!(!codex_home
+        .join("skills")
+        .join("dup-client-then-all")
+        .exists());
+    assert!(!claude_home
+        .join("skills")
+        .join("dup-client-then-all")
+        .exists());
+    assert!(!codex_home
+        .join("skills")
+        .join("dup-sole-client-then-all")
+        .exists());
     assert!(!claude_home.join("skills").join("dup-mixed").exists());
     assert!(mixed_ro.join("SKILL.md").is_file());
 }
@@ -1190,7 +1242,10 @@ fn mixed_readonly_single_and_batch_delete_and_inner_junction_backup_safety() {
 
     // 1. Mixed skill for single delete (?all=true): writable Claude + readonly Codex .system
     let single_rw = claude_home.join("skills").join("single-mixed");
-    let single_ro = codex_home.join("skills").join(".system").join("single-mixed");
+    let single_ro = codex_home
+        .join("skills")
+        .join(".system")
+        .join("single-mixed");
     std::fs::create_dir_all(&single_rw).unwrap();
     std::fs::create_dir_all(&single_ro).unwrap();
     std::fs::write(
@@ -1226,7 +1281,10 @@ fn mixed_readonly_single_and_batch_delete_and_inner_junction_backup_safety() {
     .unwrap();
 
     // 3. Pure readonly skill
-    let pure_ro = codex_home.join("skills").join(".system").join("pure-ro-only");
+    let pure_ro = codex_home
+        .join("skills")
+        .join(".system")
+        .join("pure-ro-only");
     std::fs::create_dir_all(&pure_ro).unwrap();
     std::fs::write(
         pure_ro.join("SKILL.md"),
@@ -1337,5 +1395,9 @@ fn mixed_readonly_single_and_batch_delete_and_inner_junction_backup_safety() {
     let bak_dir = Path::new(junc_del.backup_path.as_ref().unwrap());
     assert!(bak_dir.join("00_codex").join("SKILL.md").is_file());
     assert!(!bak_dir.join("00_codex").join("linked_ref").exists());
-    assert!(!bak_dir.join("00_codex").join("linked_ref").join("secret.txt").exists());
+    assert!(!bak_dir
+        .join("00_codex")
+        .join("linked_ref")
+        .join("secret.txt")
+        .exists());
 }

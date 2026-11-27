@@ -169,3 +169,28 @@ pub struct McpActionResponse {
     pub backup_id: String,
     pub modified_files: Vec<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WatcherStatusDto {
+    pub enabled: bool,
+    pub paused: bool,
+    pub state: String,
+    pub watched_dirs: Vec<String>,
+    pub last_sync_at: Option<String>,
+    pub last_sync_duration_ms: Option<u64>,
+    pub last_indexed_files: usize,
+    pub unimported_projects_count: usize,
+    pub total_syncs: u64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TriggerSyncRequest {
+    #[serde(default)]
+    pub clients: Option<Vec<ClientSource>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ToggleWatcherRequest {
+    pub paused: bool,
+}

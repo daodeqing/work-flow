@@ -3671,10 +3671,8 @@ fn regression_t5_gap07_gap08_gap09_gap10_gap11_core_edge_cases() {
     // T5-GAP-07: dangling junction rejected by update_settings AND sync_apply with Validation
     let err_set = core
         .update_settings(UpdateSettingsRequest {
-            stale_days: None,
-            relay_url: None,
-            relay_token: None,
             t3_export_dir: Some(dangling_link.join("sub").to_string_lossy().into_owned()),
+            ..Default::default()
         })
         .unwrap_err();
     assert_eq!(err_set.kind(), ErrorKind::Validation);
@@ -3906,6 +3904,7 @@ fn regression_t5_iter2_01_midwrite_partial_rollback_handoff_and_sync_apply() {
     use wp_core::dto::projects::CreateProjectRequest;
     use wp_core::dto::sync::{SyncApplyRequest, SyncRollbackRequest, UpdateGlobalRulesRequest};
 
+    #[cfg(windows)]
     fn set_readonly(path: &Path, readonly: bool) {
         let mut perms = std::fs::metadata(path).unwrap().permissions();
         perms.set_readonly(readonly);
@@ -4710,7 +4709,12 @@ fn m2_sessions_instruction_filtering_and_project_discovery_clean_titles() {
     let roots = ClientRootsConfig {
         use_system_defaults: false,
         gemini_root: Some(gemini_root.to_string_lossy().into_owned()),
-        antigravity_root: Some(gemini_root.join("antigravity").to_string_lossy().into_owned()),
+        antigravity_root: Some(
+            gemini_root
+                .join("antigravity")
+                .to_string_lossy()
+                .into_owned(),
+        ),
         codex_home: Some(codex_home.to_string_lossy().into_owned()),
         cindy_home: Some(cindy_home.to_string_lossy().into_owned()),
         cindy_global_home: None,
@@ -4722,14 +4726,19 @@ fn m2_sessions_instruction_filtering_and_project_discovery_clean_titles() {
     };
 
     let core = WpCore::open_with_roots(&data_dir, roots.clone()).unwrap();
-    let idx = core.index_sessions(IndexSessionsRequest::default()).unwrap();
+    let idx = core
+        .index_sessions(IndexSessionsRequest::default())
+        .unwrap();
     assert_eq!(idx.indexed_files, 2);
 
     let recent = core.list_recent_sessions(None, Some(20)).unwrap();
     assert!(!recent.needs_reindex);
     assert_eq!(recent.hits.len(), 2);
     for hit in &recent.hits {
-        assert_eq!(hit.external_session_id.as_deref(), Some(hit.session_id.as_str()));
+        assert_eq!(
+            hit.external_session_id.as_deref(),
+            Some(hit.session_id.as_str())
+        );
         assert!(!hit.title.contains("AGENTS.md"));
         assert!(!hit.snippet.contains("<INSTRUCTIONS>"));
         assert!(!hit.snippet.contains("<environment_context>"));
@@ -4837,7 +4846,13 @@ fn m2_sessions_migration_0008_stale_cache_refresh_and_antigravity_uuid_fallback(
         .unwrap();
         conn.execute(
             "INSERT INTO conversations_fts VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![uuid_conv, 0, "", "First chunk meaningful title", "First chunk reply"],
+            rusqlite::params![
+                uuid_conv,
+                0,
+                "",
+                "First chunk meaningful title",
+                "First chunk reply"
+            ],
         )
         .unwrap();
     }
@@ -4866,7 +4881,10 @@ fn m2_sessions_migration_0008_stale_cache_refresh_and_antigravity_uuid_fallback(
     assert!(ag_hit.title.contains("First chunk meaningful title"));
     let ag_detail = core.get_session_detail(&ag_hit.id).unwrap();
     assert_eq!(ag_detail.messages.len(), 4);
-    assert_eq!(ag_detail.messages[0].content, "First chunk meaningful title");
+    assert_eq!(
+        ag_detail.messages[0].content,
+        "First chunk meaningful title"
+    );
     assert_eq!(ag_detail.messages[2].content, "Second chunk user");
 
     // Simulate pre-M2 polluted row with parser_version = 1 and matching source_sha256
@@ -4887,11 +4905,7 @@ fn m2_sessions_migration_0008_stale_cache_refresh_and_antigravity_uuid_fallback(
     // On-read sanitization hides polluted boilerplate & signals needs_reindex immediately
     let pre_refresh = core.list_recent_sessions(None, Some(10)).unwrap();
     assert!(pre_refresh.needs_reindex);
-    let pre_cx = pre_refresh
-        .hits
-        .iter()
-        .find(|h| h.id == cx_hit.id)
-        .unwrap();
+    let pre_cx = pre_refresh.hits.iter().find(|h| h.id == cx_hit.id).unwrap();
     assert!(!pre_cx.title.contains("AGENTS.md"));
     assert!(!pre_cx.snippet.contains("<INSTRUCTIONS>"));
 
@@ -4916,7 +4930,9 @@ fn m2_sessions_migration_0008_stale_cache_refresh_and_antigravity_uuid_fallback(
         .iter()
         .find(|h| h.id == cx_hit.id)
         .unwrap();
-    assert!(post_cx.snippet.contains("Real user question after stale cache"));
+    assert!(post_cx
+        .snippet
+        .contains("Real user question after stale cache"));
 
     // Simulate parser_version = 2 row (e.g. clean title/preview but 64 KB body cap) -> upgrades to 3 once, then skips
     {
@@ -4927,7 +4943,11 @@ fn m2_sessions_migration_0008_stale_cache_refresh_and_antigravity_uuid_fallback(
         )
         .unwrap();
     }
-    assert!(core.list_recent_sessions(None, Some(10)).unwrap().needs_reindex);
+    assert!(
+        core.list_recent_sessions(None, Some(10))
+            .unwrap()
+            .needs_reindex
+    );
     let idx4 = core
         .index_sessions_with_roots(&roots, IndexSessionsRequest::default())
         .unwrap();
@@ -4938,7 +4958,12 @@ fn m2_sessions_migration_0008_stale_cache_refresh_and_antigravity_uuid_fallback(
         .unwrap();
     assert_eq!(idx5.indexed_files, 0);
     assert_eq!(idx5.skipped_unchanged, 2);
-    assert!(!core.list_recent_sessions(None, Some(10)).unwrap().needs_reindex);
+    assert!(
+        !core
+            .list_recent_sessions(None, Some(10))
+            .unwrap()
+            .needs_reindex
+    );
 }
 
 #[test]
@@ -4977,7 +5002,11 @@ fn m2_sessions_full_detail_beyond_64kb_zst_and_zip_export() {
     let pad = "x".repeat(2000);
     for i in 0..48 {
         let role = if i % 2 == 0 { "user" } else { "assistant" };
-        let ctype = if i % 2 == 0 { "input_text" } else { "output_text" };
+        let ctype = if i % 2 == 0 {
+            "input_text"
+        } else {
+            "output_text"
+        };
         let text = if i == 47 {
             format!("FINAL_TURN_90KB_MARKER {pad}")
         } else {
@@ -5001,7 +5030,9 @@ fn m2_sessions_full_detail_beyond_64kb_zst_and_zip_export() {
     let zst_payload_2 = "{\"timestamp\":\"2026-11-26T11:00:02Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"ZST multi-frame user message\"}]}}\n";
     let mut zst_bytes = encode_zstd_raw_frame(zst_payload_1.as_bytes());
     zst_bytes.extend_from_slice(&encode_zstd_raw_frame(zst_payload_2.as_bytes()));
-    let zst_file = codex_home.join("sessions").join("rollout-zst-detail.jsonl.zst");
+    let zst_file = codex_home
+        .join("sessions")
+        .join("rollout-zst-detail.jsonl.zst");
     std::fs::write(&zst_file, zst_bytes).unwrap();
 
     // 3. Antigravity DB + >70 KB brain/*.md
@@ -5027,7 +5058,10 @@ fn m2_sessions_full_detail_beyond_64kb_zst_and_zip_export() {
     let brain_md = ag_root.join("brain").join("brain-01").join("plan.md");
     std::fs::write(
         &brain_md,
-        format!("# Brain Full Plan\n{}\nBRAIN_END_TOKEN\n", "b".repeat(72 * 1024)),
+        format!(
+            "# Brain Full Plan\n{}\nBRAIN_END_TOKEN\n",
+            "b".repeat(72 * 1024)
+        ),
     )
     .unwrap();
 
@@ -5194,7 +5228,11 @@ fn m2_r2_search_beyond_512kb_v2_reindex_and_rollout_event_msg_developer_zip_dots
     let pad = "m".repeat(4500);
     for i in 0..124 {
         let role = if i % 2 == 0 { "user" } else { "assistant" };
-        let ctype = if i % 2 == 0 { "input_text" } else { "output_text" };
+        let ctype = if i % 2 == 0 {
+            "input_text"
+        } else {
+            "output_text"
+        };
         let text = if i == 123 {
             format!("END_512KB_124_TURNS_MARKER {pad}")
         } else {
@@ -5321,7 +5359,10 @@ fn m2_r2_search_beyond_512kb_v2_reindex_and_rollout_event_msg_developer_zip_dots
         serde_json::from_str(&s).unwrap()
     };
     let raw_entry = manifest_val["sessions"][0]["rawEntry"].as_str().unwrap();
-    assert!(!raw_entry.contains(".."), "rawEntry still had '..': {raw_entry}");
+    assert!(
+        !raw_entry.contains(".."),
+        "rawEntry still had '..': {raw_entry}"
+    );
     assert!(
         raw_entry.ends_with("/raw-foo.bar.jsonl"),
         "expected collapsed dot filename, got: {raw_entry}"
@@ -5394,7 +5435,10 @@ fn r5_paragraph_first_ideas_and_title_derivation() {
             ..Default::default()
         })
         .unwrap();
-    assert_eq!(created_cjk.title, "第一行核心灵感🚀支持两步快速录入与项目关联");
+    assert_eq!(
+        created_cjk.title,
+        "第一行核心灵感🚀支持两步快速录入与项目关联"
+    );
     assert!(created_cjk.body.contains("第二行详细补充说明"));
 
     let single_long_cjk = format!("{}🚀{}", "灵".repeat(130), "感".repeat(20));
@@ -5490,7 +5534,9 @@ fn tier5_session_edge_cases_agents_prose_missing_source_count_and_cindy_search()
     std::fs::create_dir_all(cindy_home.join("sessions")).unwrap();
 
     // 1. User message starting with "# AGENTS.md instructions" WITHOUT <INSTRUCTIONS> block
-    let agents_prose_file = codex_home.join("sessions").join("rollout-agents-prose.jsonl");
+    let agents_prose_file = codex_home
+        .join("sessions")
+        .join("rollout-agents-prose.jsonl");
     std::fs::write(
         &agents_prose_file,
         concat!(
@@ -5503,7 +5549,9 @@ fn tier5_session_edge_cases_agents_prose_missing_source_count_and_cindy_search()
     .unwrap();
 
     // 2. Multi-message rollout that will be deleted after indexing
-    let missing_src_file = codex_home.join("sessions").join("rollout-missing-src.jsonl");
+    let missing_src_file = codex_home
+        .join("sessions")
+        .join("rollout-missing-src.jsonl");
     std::fs::write(
         &missing_src_file,
         concat!(
@@ -5583,4 +5631,162 @@ fn tier5_session_edge_cases_agents_prose_missing_source_count_and_cindy_search()
         .unwrap();
     assert_eq!(explicit_cindy.hits.len(), 1);
     assert_eq!(explicit_cindy.hits[0].session_id, "cindy-t5-1");
+}
+
+#[test]
+fn work_flow_sessions_mtime_size_fast_path_and_modification_reindex() {
+    use std::time::{Duration, SystemTime};
+    use wp_core::dto::sessions::{IndexSessionsRequest, SessionSearchQuery};
+    use wp_core::sessions::SessionSourceRoots;
+
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let codex_home = tmp.path().join(".codex");
+    std::fs::create_dir_all(codex_home.join("sessions")).unwrap();
+
+    let session_file = codex_home.join("sessions").join("rollout-fastpath-1.jsonl");
+    let initial_content = concat!(
+        "{\"timestamp\":\"2026-11-26T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"fastpath-sess-1\"}}\n",
+        "{\"timestamp\":\"2026-11-26T10:00:01Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"FASTPATH_INITIAL_TOKEN\"}]}}\n"
+    );
+    std::fs::write(&session_file, initial_content).unwrap();
+
+    // Age mtime by 15s so the fast path considers the file settled (>= 2s old).
+    let settled_time = SystemTime::now() - Duration::from_secs(15);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&session_file)
+        .unwrap()
+        .set_modified(settled_time)
+        .unwrap();
+
+    let core = WpCore::open(&data_dir).unwrap();
+    let roots = SessionSourceRoots {
+        codex_home: Some(codex_home.clone()),
+        cindy_homes: Vec::new(),
+        antigravity_root: None,
+        claude_root: None,
+    };
+
+    let first = core
+        .index_sessions_with_roots(&roots, IndexSessionsRequest::default())
+        .unwrap();
+    assert_eq!(first.indexed_files, 1);
+    assert_eq!(first.skipped_unchanged, 0);
+
+    // Second pass with identical mtime + size must skip via metadata fast path.
+    let second = core
+        .index_sessions_with_roots(&roots, IndexSessionsRequest::default())
+        .unwrap();
+    assert_eq!(second.indexed_files, 0);
+    assert_eq!(second.skipped_unchanged, 1);
+
+    // Append a new message (changes size and mtime) -> must re-index cleanly.
+    let updated_content = format!(
+        "{}{}",
+        initial_content,
+        "{\"timestamp\":\"2026-11-26T10:05:00Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"FASTPATH_UPDATED_TOKEN\"}]}}\n"
+    );
+    std::fs::write(&session_file, updated_content).unwrap();
+
+    let third = core
+        .index_sessions_with_roots(&roots, IndexSessionsRequest::default())
+        .unwrap();
+    assert_eq!(third.indexed_files, 1);
+
+    let search = core
+        .search_sessions(SessionSearchQuery {
+            q: "FASTPATH_UPDATED_TOKEN".to_string(),
+            client: None,
+            limit: Some(10),
+        })
+        .unwrap();
+    assert_eq!(search.hits.len(), 1);
+    assert_eq!(search.hits[0].session_id, "fastpath-sess-1");
+}
+
+#[test]
+fn work_flow_mcp_default_command_and_tracked_activity_never_auto_imports() {
+    use wp_core::config::ClientRootsConfig;
+    use wp_core::dto::projects::ListProjectsQuery;
+    use wp_core::dto::sync::{McpRegisterRequest, McpTargetClient};
+
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let codex_home = tmp.path().join(".codex");
+    let claude_home = tmp.path().join(".claude");
+    std::fs::create_dir_all(codex_home.join("sessions")).unwrap();
+    std::fs::create_dir_all(&claude_home).unwrap();
+
+    let tracked_dir = tmp.path().join("tracked-alpha");
+    let untracked_dir = tmp.path().join("untracked-beta");
+    std::fs::create_dir_all(&tracked_dir).unwrap();
+    std::fs::create_dir_all(&untracked_dir).unwrap();
+
+    // Seed two Codex sessions pointing at tracked_dir and untracked_dir.
+    let tracked_json = serde_json::to_string(&tracked_dir.to_string_lossy().to_string()).unwrap();
+    let untracked_json =
+        serde_json::to_string(&untracked_dir.to_string_lossy().to_string()).unwrap();
+
+    std::fs::write(
+        codex_home.join("sessions").join("rollout-tracked.jsonl"),
+        format!(
+            "{{\"timestamp\":\"2026-11-26T10:00:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"trk-1\",\"cwd\":{tracked_json}}}}}\n{{\"timestamp\":\"2026-11-26T10:00:01Z\",\"type\":\"response_item\",\"payload\":{{\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"work on tracked alpha\"}}]}}}}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        codex_home.join("sessions").join("rollout-untracked.jsonl"),
+        format!(
+            "{{\"timestamp\":\"2026-11-26T10:01:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"untrk-1\",\"cwd\":{untracked_json}}}}}\n{{\"timestamp\":\"2026-11-26T10:01:01Z\",\"type\":\"response_item\",\"payload\":{{\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"work on untracked beta\"}}]}}}}\n"
+        ),
+    )
+    .unwrap();
+
+    let cfg = AppConfig {
+        client_roots: ClientRootsConfig {
+            use_system_defaults: false,
+            codex_home: Some(codex_home.to_string_lossy().into_owned()),
+            claude_home: Some(claude_home.to_string_lossy().into_owned()),
+            ..ClientRootsConfig::isolated_empty()
+        },
+        ..Default::default()
+    };
+    let core = WpCore::open_with_config(&data_dir, cfg).unwrap();
+
+    // Track ONLY tracked_dir.
+    core.create_project(CreateProjectRequest {
+        name: "Tracked Alpha".to_string(),
+        slug: None,
+        description: None,
+        status: Some(ProjectStatus::InProgress),
+        next_action: None,
+        local_path: Some(tracked_dir.to_string_lossy().into_owned()),
+        quick_commands: Vec::new(),
+    })
+    .unwrap();
+
+    // Sync tracked activity: must report untracked_dir as unimported and NEVER auto-import it.
+    let outcome = core.sync_tracked_projects_activity().unwrap();
+    assert_eq!(outcome.unimported_projects_count, 1);
+    assert_eq!(
+        core.list_projects(ListProjectsQuery::default())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Register MCP with command_path=None -> writes non-empty command referencing wp-mcp.
+    let reg = core
+        .mcp_register(McpRegisterRequest {
+            clients: vec![McpTargetClient::Codex],
+            command_path: None,
+        })
+        .unwrap();
+    assert_eq!(reg.modified_files.len(), 1);
+    let codex_toml = std::fs::read_to_string(codex_home.join("config.toml")).unwrap();
+    assert!(
+        codex_toml.contains("wp-mcp"),
+        "expected wp-mcp command in config.toml, got: {codex_toml}"
+    );
 }

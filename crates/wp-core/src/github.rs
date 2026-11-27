@@ -93,7 +93,9 @@ pub fn get_github_account_status(conn: &Connection) -> WpResult<GitHubAccountSta
 
 pub fn get_github_token_internal(conn: &Connection) -> WpResult<Option<String>> {
     let token: Option<String> = conn
-        .query_row("SELECT token FROM github_account WHERE id = 1", [], |r| r.get(0))
+        .query_row("SELECT token FROM github_account WHERE id = 1", [], |r| {
+            r.get(0)
+        })
         .optional()?;
     Ok(token
         .map(|s| s.trim().to_string())
@@ -107,7 +109,9 @@ pub fn save_github_account(
 ) -> WpResult<GitHubAccountStatusDto> {
     let clean_token = token.trim();
     if clean_token.is_empty() {
-        return Err(WpError::Validation("GitHub token cannot be empty".to_string()));
+        return Err(WpError::Validation(
+            "GitHub token cannot be empty".to_string(),
+        ));
     }
     let now = Utc::now().to_rfc3339();
     conn.execute(
@@ -149,9 +153,11 @@ pub fn save_github_repos_catalog(
 
 pub fn list_cached_github_repos(conn: &Connection) -> WpResult<Vec<GitHubRepoItemDto>> {
     let json: Option<String> = conn
-        .query_row("SELECT repos_json FROM github_account WHERE id = 1", [], |r| {
-            r.get(0)
-        })
+        .query_row(
+            "SELECT repos_json FROM github_account WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
         .optional()?;
     Ok(json
         .and_then(|s| serde_json::from_str(&s).ok())
@@ -260,20 +266,19 @@ pub fn auto_match_projects_to_github(
         }
     }
 
-    let pick_unique = |cands: Option<&Vec<&GitHubRepoItemDto>>,
-                       used: &HashSet<String>|
-     -> Option<String> {
-        let list = cands?;
-        let available: Vec<&&GitHubRepoItemDto> = list
-            .iter()
-            .filter(|r| !used.contains(&r.full_name.to_ascii_lowercase()))
-            .collect();
-        if available.len() == 1 {
-            Some(available[0].full_name.clone())
-        } else {
-            None
-        }
-    };
+    let pick_unique =
+        |cands: Option<&Vec<&GitHubRepoItemDto>>, used: &HashSet<String>| -> Option<String> {
+            let list = cands?;
+            let available: Vec<&&GitHubRepoItemDto> = list
+                .iter()
+                .filter(|r| !used.contains(&r.full_name.to_ascii_lowercase()))
+                .collect();
+            if available.len() == 1 {
+                Some(available[0].full_name.clone())
+            } else {
+                None
+            }
+        };
 
     let now = Utc::now().to_rfc3339();
     let mut matched = Vec::new();
@@ -299,7 +304,8 @@ pub fn auto_match_projects_to_github(
 
         // 2. Case-insensitive exact repo name match
         if candidate.is_none() {
-            if let Some(full) = pick_unique(by_exact_name.get(&p.name.to_ascii_lowercase()), &used_repos)
+            if let Some(full) =
+                pick_unique(by_exact_name.get(&p.name.to_ascii_lowercase()), &used_repos)
             {
                 candidate = Some((full, "exact_name"));
             }
@@ -368,7 +374,10 @@ mod tests {
 
     #[test]
     fn normalize_match_key_handles_spaces_hyphens_and_main_suffix() {
-        assert_eq!(normalize_match_key("work platform"), normalize_match_key("work-platform"));
+        assert_eq!(
+            normalize_match_key("work platform"),
+            normalize_match_key("work-platform")
+        );
         assert_eq!(
             normalize_match_key("EasyCLIProxyAPI-main"),
             normalize_match_key("EasyCLIProxyAPI")
@@ -443,6 +452,9 @@ mod tests {
         let u1 = updated.iter().find(|p| p.id == p1.id).unwrap();
         let u2 = updated.iter().find(|p| p.id == p2.id).unwrap();
         assert_eq!(u1.github_repo.as_deref(), Some("alice/work-platform"));
-        assert_eq!(u2.github_repo.as_deref(), Some("router-for-me/EasyCLIProxyAPI"));
+        assert_eq!(
+            u2.github_repo.as_deref(),
+            Some("router-for-me/EasyCLIProxyAPI")
+        );
     }
 }

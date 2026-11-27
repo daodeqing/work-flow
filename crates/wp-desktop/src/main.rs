@@ -68,8 +68,12 @@ mod desktop {
             unsafe {
                 CloseHandle(handle);
             }
-            let title = to_wide("Work Platform");
-            let hwnd = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+            let title = to_wide("Work Flow");
+            let mut hwnd = unsafe { FindWindowW(ptr::null(), title.as_ptr()) };
+            if hwnd.is_null() {
+                let legacy_title = to_wide("Work Platform");
+                hwnd = unsafe { FindWindowW(ptr::null(), legacy_title.as_ptr()) };
+            }
             if !hwnd.is_null() {
                 unsafe {
                     ShowWindow(hwnd, SW_SHOW);
@@ -127,7 +131,7 @@ mod desktop {
         let hide_item = MenuItem::new("隐藏到托盘", true, None);
         let browser_item = MenuItem::new("在浏览器中打开", true, None);
         let sep = PredefinedMenuItem::separator();
-        let quit_item = MenuItem::new("退出 Work Platform", true, None);
+        let quit_item = MenuItem::new("退出 Work Flow", true, None);
 
         let show_id = show_item.id().clone();
         let hide_id = hide_item.id().clone();
@@ -172,7 +176,7 @@ mod desktop {
 
         TrayIconBuilder::new()
             .with_menu(Box::new(tray_menu))
-            .with_tooltip(format!("Work Platform ({hub_url})"))
+            .with_tooltip(format!("Work Flow ({hub_url})"))
             .with_icon(icon)
             .build()
             .map_err(|e| format!("failed to create tray icon: {e}"))
@@ -204,7 +208,7 @@ mod desktop {
             .map_err(|e| format!("failed to load window icon: {e}"))?;
 
         let window = WindowBuilder::new()
-            .with_title("Work Platform")
+            .with_title("Work Flow")
             .with_inner_size(LogicalSize::new(1320.0, 860.0))
             .with_min_inner_size(LogicalSize::new(960.0, 640.0))
             .with_visible(true)
@@ -336,7 +340,7 @@ mod desktop {
 #[cfg(windows)]
 fn main() {
     if let Err(err) = desktop::run() {
-        eprintln!("WorkPlatform desktop error: {err}");
+        eprintln!("Work Flow desktop error: {err}");
         std::process::exit(1);
     }
 }
@@ -348,14 +352,14 @@ async fn main() {
     use wp_hub::start_hub_server;
 
     let hub_cfg = HubConfig::from_env_and_args().unwrap_or_else(|err| {
-        eprintln!("WorkPlatform error: {err}");
+        eprintln!("Work Flow error: {err}");
         std::process::exit(1);
     });
     let running = start_hub_server(hub_cfg).await.unwrap_or_else(|err| {
-        eprintln!("WorkPlatform error: {err}");
+        eprintln!("Work Flow error: {err}");
         std::process::exit(1);
     });
-    eprintln!("WorkPlatform listening on {}", running.url);
+    eprintln!("Work Flow listening on {}", running.url);
     let _ = tokio::signal::ctrl_c().await;
     let _ = running.shutdown().await;
 }

@@ -11,14 +11,14 @@ use rusqlite::{params, Connection, OptionalExtension};
 use uuid::Uuid;
 
 use crate::dto::common::{ClientSource, ProjectStatus};
-use crate::dto::github::{GitHubRepoSnapshotDto, GitHubPrSummaryDto};
-use crate::dto::projects::ProjectDto;
+use crate::dto::github::{GitHubPrSummaryDto, GitHubRepoSnapshotDto};
 use crate::dto::progress::{
     AchievementItemDto, AchievementKind, ApplyMilestoneTemplateRequest, ChecklistProgressDto,
     CreateMilestoneRequest, GitProgressMetaDto, GlobalAchievementItemDto, GlobalShippedPulseDto,
     MilestoneStatus, ProgressFactorDto, ProjectMilestoneDto, ProjectProgressDetailDto,
     ProjectProgressSummaryDto, ShippedPulseStatsDto, UpdateMilestoneRequest,
 };
+use crate::dto::projects::ProjectDto;
 use crate::error::{WpError, WpResult};
 use crate::git::configure_background_command;
 use crate::github::get_cached_github_repo_snapshot;
@@ -236,7 +236,10 @@ pub fn update_project_milestone(
 }
 
 pub fn delete_project_milestone(conn: &Connection, milestone_id: &str) -> WpResult<()> {
-    let affected = conn.execute("DELETE FROM project_milestones WHERE id = ?1", [milestone_id])?;
+    let affected = conn.execute(
+        "DELETE FROM project_milestones WHERE id = ?1",
+        [milestone_id],
+    )?;
     if affected == 0 {
         return Err(WpError::NotFound(format!(
             "milestone not found: {milestone_id}"
@@ -253,8 +256,12 @@ pub fn apply_milestone_template(
 ) -> WpResult<Vec<ProjectMilestoneDto>> {
     let project = resolve_project(conn, stale_threshold_days, project_id_or_slug)?;
     let titles: &[&str] = match req.template.trim().to_ascii_lowercase().as_str() {
-        "engineering" | "dev" | "code" => &["方案设计", "原型搭建", "核心实现", "联调测试", "发布上线"],
-        "research" | "paper" | "academic" => &["选题调研", "实验设计", "实验跑数", "论文撰写", "投稿修订"],
+        "engineering" | "dev" | "code" => {
+            &["方案设计", "原型搭建", "核心实现", "联调测试", "发布上线"]
+        }
+        "research" | "paper" | "academic" => {
+            &["选题调研", "实验设计", "实验跑数", "论文撰写", "投稿修订"]
+        }
         "content" | "creative" | "video" | "writing" => {
             &["大纲立意", "素材收集", "初稿完成", "精修润色", "成稿发布"]
         }
@@ -267,12 +274,7 @@ pub fn apply_milestone_template(
 
     let existing = list_project_milestones_by_id(conn, &project.id)?;
     let existing_titles: HashSet<String> = existing.iter().map(|m| m.title.clone()).collect();
-    let mut next_order = existing
-        .iter()
-        .map(|m| m.sort_order)
-        .max()
-        .unwrap_or(-1)
-        + 1;
+    let mut next_order = existing.iter().map(|m| m.sort_order).max().unwrap_or(-1) + 1;
     let now = Utc::now().to_rfc3339();
 
     for title in titles {
@@ -330,10 +332,9 @@ pub(crate) fn parse_github_owner_repo(remote_url: &str) -> Option<String> {
         rest
     } else if let Some(rest) = raw.strip_prefix("ssh://git@github.com/") {
         rest
-    } else if let Some(idx) = raw.find("github.com/") {
-        &raw[idx + "github.com/".len()..]
     } else {
-        return None;
+        let idx = raw.find("github.com/")?;
+        &raw[idx + "github.com/".len()..]
     };
 
     let clean = path_part.trim_end_matches('/').trim_end_matches(".git");
@@ -473,13 +474,11 @@ pub(crate) fn scan_markdown_checklist(dir: &Path) -> Option<ChecklistProgressDto
                 .or_else(|| trimmed.strip_prefix("* [X] "))
             {
                 Some((r, true))
-            } else if let Some(r) = trimmed
-                .strip_prefix("- [ ] ")
-                .or_else(|| trimmed.strip_prefix("* [ ] "))
-            {
-                Some((r, false))
             } else {
-                None
+                trimmed
+                    .strip_prefix("- [ ] ")
+                    .or_else(|| trimmed.strip_prefix("* [ ] "))
+                    .map(|r| (r, false))
             };
 
             if let Some((item_text, is_done)) = rest_and_done {
@@ -522,8 +521,10 @@ fn scan_local_repo(repo_path: &Path, force_refresh: bool) -> CachedLocalScan {
     }
 
     let checklist = scan_markdown_checklist(repo_path);
-    let mut git_meta = GitProgressMetaDto::default();
-    git_meta.gh_status = "none".to_string();
+    let mut git_meta = GitProgressMetaDto {
+        gh_status: "none".to_string(),
+        ..Default::default()
+    };
     let mut achievements: Vec<AchievementItemDto> = Vec::new();
 
     let is_git = run_git_text(repo_path, &["rev-parse", "--is-inside-work-tree"])
@@ -762,7 +763,9 @@ fn snapshot_to_achievements(snap: &GitHubRepoSnapshotDto) -> Vec<AchievementItem
 }
 
 fn pr_open_count(prs: &[GitHubPrSummaryDto]) -> usize {
-    prs.iter().filter(|p| p.state == "open" && !p.merged).count()
+    prs.iter()
+        .filter(|p| p.state == "open" && !p.merged)
+        .count()
 }
 
 fn build_composite_progress(
@@ -822,7 +825,10 @@ fn build_composite_progress(
         });
 
         if let Some(latest_ci) = s.ci_runs.first() {
-            let conc = latest_ci.conclusion.as_deref().unwrap_or(latest_ci.status.as_str());
+            let conc = latest_ci
+                .conclusion
+                .as_deref()
+                .unwrap_or(latest_ci.status.as_str());
             let (ci_ratio, ci_detail) = match conc {
                 "success" => (1.0, format!("{} 通过", latest_ci.name)),
                 "in_progress" | "queued" => (0.5, format!("{} 运行中", latest_ci.name)),
@@ -867,13 +873,18 @@ fn build_composite_progress(
         .map(|r| ((r.base_weight * 100) / base_sum) as u8)
         .collect();
     let current_sum: u8 = normalized_weights.iter().sum();
-    if let Some((max_idx, _)) = normalized_weights.iter().enumerate().max_by_key(|(_, w)| *w) {
-        normalized_weights[max_idx] = normalized_weights[max_idx].saturating_add(100u8.saturating_sub(current_sum));
+    if let Some((max_idx, _)) = normalized_weights
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, w)| *w)
+    {
+        normalized_weights[max_idx] =
+            normalized_weights[max_idx].saturating_add(100u8.saturating_sub(current_sum));
     }
 
     let mut breakdown = Vec::with_capacity(raw.len());
     let mut earned_sum = 0u16;
-    for (r, w) in raw.into_iter().zip(normalized_weights.into_iter()) {
+    for (r, w) in raw.into_iter().zip(normalized_weights) {
         let earned = ((w as f64) * r.ratio).round().clamp(0.0, w as f64) as u8;
         earned_sum += earned as u16;
         breakdown.push(ProgressFactorDto {
@@ -917,7 +928,12 @@ fn build_composite_progress(
             })
     };
 
-    let source = if is_github { "github_composite" } else { "git_composite" }.to_string();
+    let source = if is_github {
+        "github_composite"
+    } else {
+        "git_composite"
+    }
+    .to_string();
     let rule_label = if is_github {
         "GitHub 客观闭环综合规则"
     } else {
@@ -1147,12 +1163,16 @@ fn build_project_progress_bundle(
                     detail: "已标记为已完成".to_string(),
                 }],
             )
-        } else if milestones_total > 0 {
-            let pct = ((milestones_done * 100) / milestones_total).min(100) as u8;
+        } else if let Some(raw_pct) = (milestones_done * 100).checked_div(milestones_total) {
+            let pct = raw_pct.min(100) as u8;
             let current_stage = milestones
                 .iter()
                 .find(|m| m.status == MilestoneStatus::InProgress)
-                .or_else(|| milestones.iter().find(|m| m.status == MilestoneStatus::Todo))
+                .or_else(|| {
+                    milestones
+                        .iter()
+                        .find(|m| m.status == MilestoneStatus::Todo)
+                })
                 .map(|m| m.title.clone())
                 .unwrap_or_else(|| "全部阶段已完成".to_string());
             (
@@ -1170,7 +1190,11 @@ fn build_project_progress_bundle(
                 }],
             )
         } else if let Some(gh_ms_tuple) = github_snapshot.as_ref().and_then(|snap| {
-            let tot: u32 = snap.milestones.iter().map(|m| m.open_issues + m.closed_issues).sum();
+            let tot: u32 = snap
+                .milestones
+                .iter()
+                .map(|m| m.open_issues + m.closed_issues)
+                .sum();
             if tot > 0 {
                 let closed: u32 = snap.milestones.iter().map(|m| m.closed_issues).sum();
                 Some((snap, closed as usize, tot as usize))
@@ -1369,7 +1393,9 @@ pub fn get_global_shipped_pulse(
         if project.status == ProjectStatus::Archived {
             continue;
         }
-        let ms = milestones_by_project.remove(&project.id).unwrap_or_default();
+        let ms = milestones_by_project
+            .remove(&project.id)
+            .unwrap_or_default();
         let hs = handoffs_by_project.remove(&project.id).unwrap_or_default();
         let (summary, _, achievements, _) =
             build_project_progress_bundle(conn, project, ms, hs, false);
@@ -1507,7 +1533,10 @@ mod tests {
         )
         .unwrap();
         run_git_test(&repo_dir, &["add", "."]);
-        run_git_test(&repo_dir, &["commit", "-m", "feat(core): initial progress parser"]);
+        run_git_test(
+            &repo_dir,
+            &["commit", "-m", "feat(core): initial progress parser"],
+        );
 
         std::fs::write(repo_dir.join("CHANGELOG.tmp"), "ready").unwrap();
         run_git_test(&repo_dir, &["add", "."]);
@@ -1541,7 +1570,10 @@ mod tests {
         assert_eq!(detail_before.summary.completed, Some(2));
         assert_eq!(detail_before.summary.total, Some(3));
         assert_eq!(detail_before.summary.percent, Some(66));
-        assert_eq!(detail_before.summary.git.latest_tag.as_deref(), Some("v0.2.0"));
+        assert_eq!(
+            detail_before.summary.git.latest_tag.as_deref(),
+            Some("v0.2.0")
+        );
         assert_eq!(detail_before.summary.git.merged_pr_count, 1);
         assert!(detail_before
             .achievements

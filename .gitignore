@@ -11,6 +11,7 @@ test-results/
 blob-report/
 data/
 *.db
+!tests/fixtures/**/*.db
 *.db-wal
 *.db-shm
 *.sqlite*
@@ -34,3 +35,6 @@ desktop.ini
 !.vscode/extensions.json
 .idea/
 .agents/teamwork/
+__pycache__/
+*.pyc
+

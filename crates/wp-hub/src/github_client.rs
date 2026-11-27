@@ -3,7 +3,7 @@ use std::time::Duration;
 use axum::body::Bytes;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::Utc;
-use http_body_util::{BodyExt, Empty, Limited};
+use http_body_util::{BodyExt, Empty, Full, Limited};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use native_tls::TlsConnector as NativeTlsConnector;
@@ -19,9 +19,30 @@ use wp_core::dto::github::{
 use crate::error::ApiError;
 
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
+const DEFAULT_GITHUB_OAUTH_BASE: &str = "https://github.com";
+const USER_AGENT_VALUE: &str = "Work-Flow/0.1";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
 const MAX_RESPONSE_BYTES: usize = 6 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct GitHubDeviceCodeResponse {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: u64,
+    pub interval: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum DeviceTokenPollOutcome {
+    Authorized(String),
+    Pending,
+    SlowDown(Option<u64>),
+    Expired,
+    Denied,
+    Error(String),
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct GitHubHttpClient;
@@ -54,6 +75,21 @@ fn resolve_api_base() -> Result<String, ApiError> {
         ));
     }
     Ok(DEFAULT_GITHUB_API_BASE.to_string())
+}
+
+fn resolve_oauth_base() -> Result<String, ApiError> {
+    if let Ok(raw) = std::env::var("WP_GITHUB_OAUTH_BASE") {
+        let trimmed = raw.trim().trim_end_matches('/').to_string();
+        if !trimmed.is_empty() {
+            return Ok(trimmed);
+        }
+    }
+    if env_truthy("WP_ISOLATED_CLIENTS") || env_truthy("WP_TEST_ISOLATE_ENV") {
+        return Err(ApiError::validation(
+            "GitHub outbound OAuth disabled in isolated environment",
+        ));
+    }
+    Ok(DEFAULT_GITHUB_OAUTH_BASE.to_string())
 }
 
 fn parse_api_endpoint(base_url: &str) -> Result<ParsedApiEndpoint, ApiError> {
@@ -97,12 +133,11 @@ fn parse_api_endpoint(base_url: &str) -> Result<ParsedApiEndpoint, ApiError> {
     })
 }
 
-async fn execute_http1<S>(
-    stream: S,
-    req: Request<Empty<Bytes>>,
-) -> Result<(StatusCode, Bytes), ApiError>
+async fn execute_http1<S, B>(stream: S, req: Request<B>) -> Result<(StatusCode, Bytes), ApiError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
 {
     let io = TokioIo::new(stream);
     let (mut sender, conn) = http1::handshake(io)
@@ -127,21 +162,36 @@ where
     Ok((status, collected.to_bytes()))
 }
 
+fn form_encode_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
 impl GitHubHttpClient {
     pub fn new() -> Self {
         Self
     }
 
-    async fn get_bytes(&self, token: &str, path_and_query: &str) -> Result<(StatusCode, Bytes), ApiError> {
-        let clean_token = token.trim();
-        if clean_token.is_empty() {
-            return Err(ApiError::validation("GitHub PAT is not configured"));
-        }
-
-        let base = resolve_api_base()?;
-        let endpoint = parse_api_endpoint(&base)?;
-        let uri = format!("{}{}", endpoint.base_path, path_and_query);
-
+    async fn send_request<B>(
+        &self,
+        endpoint: &ParsedApiEndpoint,
+        req: Request<B>,
+    ) -> Result<(StatusCode, Bytes), ApiError>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + 'static,
+        B::Error: std::error::Error + Send + Sync + 'static,
+    {
         let tcp = tokio::time::timeout(
             CONNECT_TIMEOUT,
             TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
@@ -149,18 +199,6 @@ impl GitHubHttpClient {
         .await
         .map_err(|_| ApiError::internal("GitHub TCP connect timed out"))?
         .map_err(|err| ApiError::internal(format!("GitHub connection failed: {err}")))?;
-
-        let req = Request::builder()
-            .method(Method::GET)
-            .uri(&uri)
-            .header(header::HOST, &endpoint.host_header)
-            .header(header::AUTHORIZATION, format!("Bearer {clean_token}"))
-            .header(header::ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header(header::USER_AGENT, "WorkPlatform/0.1")
-            .header(header::CONNECTION, "close")
-            .body(Empty::new())
-            .map_err(|err| ApiError::internal(format!("Failed to build GitHub request: {err}")))?;
 
         let fut = async {
             if endpoint.use_tls {
@@ -180,6 +218,193 @@ impl GitHubHttpClient {
         tokio::time::timeout(REQUEST_TIMEOUT, fut)
             .await
             .map_err(|_| ApiError::internal("GitHub API request timed out"))?
+    }
+
+    async fn get_bytes(
+        &self,
+        token: &str,
+        path_and_query: &str,
+    ) -> Result<(StatusCode, Bytes), ApiError> {
+        let clean_token = token.trim();
+        if clean_token.is_empty() {
+            return Err(ApiError::validation("GitHub token is not configured"));
+        }
+
+        let base = resolve_api_base()?;
+        let endpoint = parse_api_endpoint(&base)?;
+        let uri = format!("{}{}", endpoint.base_path, path_and_query);
+
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(&uri)
+            .header(header::HOST, &endpoint.host_header)
+            .header(header::AUTHORIZATION, format!("Bearer {clean_token}"))
+            .header(header::ACCEPT, "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .header(header::USER_AGENT, USER_AGENT_VALUE)
+            .header(header::CONNECTION, "close")
+            .body(Empty::new())
+            .map_err(|err| ApiError::internal(format!("Failed to build GitHub request: {err}")))?;
+
+        self.send_request(&endpoint, req).await
+    }
+
+    async fn post_oauth_form(
+        &self,
+        path: &str,
+        pairs: &[(&str, &str)],
+    ) -> Result<(StatusCode, Bytes), ApiError> {
+        let base = resolve_oauth_base()?;
+        let endpoint = parse_api_endpoint(&base)?;
+        let uri = format!("{}{}", endpoint.base_path, path);
+
+        let form_body = pairs
+            .iter()
+            .map(|(k, v)| format!("{}={}", form_encode_component(k), form_encode_component(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+        let body_bytes = Bytes::from(form_body);
+
+        let req = Request::builder()
+            .method(Method::POST)
+            .uri(&uri)
+            .header(header::HOST, &endpoint.host_header)
+            .header(header::ACCEPT, "application/json")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::CONTENT_LENGTH, body_bytes.len())
+            .header(header::USER_AGENT, USER_AGENT_VALUE)
+            .header(header::CONNECTION, "close")
+            .body(Full::new(body_bytes))
+            .map_err(|err| {
+                ApiError::internal(format!("Failed to build GitHub OAuth request: {err}"))
+            })?;
+
+        self.send_request(&endpoint, req).await
+    }
+
+    pub async fn request_device_code(
+        &self,
+        client_id: &str,
+        scope: &str,
+    ) -> Result<GitHubDeviceCodeResponse, ApiError> {
+        #[derive(Deserialize)]
+        struct RawDeviceCode {
+            device_code: Option<String>,
+            user_code: Option<String>,
+            verification_uri: Option<String>,
+            expires_in: Option<u64>,
+            interval: Option<u64>,
+            error: Option<String>,
+            error_description: Option<String>,
+        }
+
+        let clean_id = client_id.trim();
+        if clean_id.is_empty() {
+            return Err(ApiError::validation(
+                "GitHub OAuth client_id cannot be empty",
+            ));
+        }
+
+        let (status, body) = self
+            .post_oauth_form(
+                "/login/device/code",
+                &[("client_id", clean_id), ("scope", scope)],
+            )
+            .await?;
+
+        let parsed: RawDeviceCode = serde_json::from_slice(&body).map_err(|err| {
+            ApiError::internal(format!(
+                "Invalid GitHub Device Flow response (HTTP {}): {err}",
+                status.as_u16()
+            ))
+        })?;
+
+        if let Some(err_code) = parsed.error {
+            let desc = parsed.error_description.unwrap_or(err_code);
+            return Err(ApiError::validation(format!(
+                "GitHub Device Flow rejected request: {desc}"
+            )));
+        }
+
+        if !status.is_success() {
+            return Err(ApiError::internal(format!(
+                "GitHub Device Flow returned HTTP {}",
+                status.as_u16()
+            )));
+        }
+
+        let device_code = parsed
+            .device_code
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ApiError::internal("GitHub Device Flow missing device_code"))?;
+        let user_code = parsed
+            .user_code
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| ApiError::internal("GitHub Device Flow missing user_code"))?;
+        let verification_uri = parsed
+            .verification_uri
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "https://github.com/login/device".to_string());
+
+        Ok(GitHubDeviceCodeResponse {
+            device_code,
+            user_code,
+            verification_uri,
+            expires_in: parsed.expires_in.unwrap_or(900),
+            interval: parsed.interval.unwrap_or(5).max(1),
+        })
+    }
+
+    pub async fn poll_device_access_token(
+        &self,
+        client_id: &str,
+        device_code: &str,
+    ) -> Result<DeviceTokenPollOutcome, ApiError> {
+        #[derive(Deserialize)]
+        struct RawTokenResp {
+            access_token: Option<String>,
+            error: Option<String>,
+            error_description: Option<String>,
+            interval: Option<u64>,
+        }
+
+        let (status, body) = self
+            .post_oauth_form(
+                "/login/oauth/access_token",
+                &[
+                    ("client_id", client_id.trim()),
+                    ("device_code", device_code.trim()),
+                    ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+                ],
+            )
+            .await?;
+
+        if !status.is_success() {
+            return Ok(DeviceTokenPollOutcome::Error(format!(
+                "GitHub token endpoint returned HTTP {}",
+                status.as_u16()
+            )));
+        }
+
+        let parsed: RawTokenResp = serde_json::from_slice(&body)
+            .map_err(|err| ApiError::internal(format!("Invalid GitHub OAuth token JSON: {err}")))?;
+
+        if let Some(tok) = parsed.access_token.filter(|s| !s.trim().is_empty()) {
+            return Ok(DeviceTokenPollOutcome::Authorized(tok));
+        }
+
+        match parsed.error.as_deref() {
+            Some("authorization_pending") => Ok(DeviceTokenPollOutcome::Pending),
+            Some("slow_down") => Ok(DeviceTokenPollOutcome::SlowDown(parsed.interval)),
+            Some("expired_token") => Ok(DeviceTokenPollOutcome::Expired),
+            Some("access_denied") => Ok(DeviceTokenPollOutcome::Denied),
+            Some(other) => Ok(DeviceTokenPollOutcome::Error(
+                parsed
+                    .error_description
+                    .unwrap_or_else(|| other.to_string()),
+            )),
+            None => Ok(DeviceTokenPollOutcome::Pending),
+        }
     }
 
     async fn get_json<T: serde::de::DeserializeOwned>(
@@ -276,7 +501,10 @@ impl GitHubHttpClient {
             .into_iter()
             .map(GhPrRaw::into_dto)
             .collect();
-        let open_prs_count = prs.iter().filter(|p| p.state == "open" && !p.merged).count();
+        let open_prs_count = prs
+            .iter()
+            .filter(|p| p.state == "open" && !p.merged)
+            .count();
         let merged_prs_count = prs.iter().filter(|p| p.merged).count();
 
         let all_issues: Vec<GhIssueRaw> = issues_opt
@@ -394,7 +622,8 @@ fn derive_review_state(reviews: &[GhReviewRaw], merged: Option<bool>) -> String 
     if merged == Some(true) {
         return "merged".to_string();
     }
-    let mut latest_by_user: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut latest_by_user: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
     for r in reviews {
         let user = r
             .user
