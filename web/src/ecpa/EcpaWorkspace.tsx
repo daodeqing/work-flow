@@ -31,7 +31,6 @@ import {
   Lock,
   LogIn,
   MessageCircle,
-  MessageSquare,
   Network,
   PackageOpen,
   Puzzle,
@@ -51,7 +50,7 @@ import { ThemeSelector } from './components/ThemeSelector';
 import { WorkspaceScrollbars } from './components/WorkspaceScrollbars';
 import { usePluginNavLayout } from './components/usePluginNavLayout';
 import { setEcpaHostElement } from './embedHost';
-import { I18nProvider, languageOptions, useI18n } from './i18n';
+import { I18nProvider, languageOptions, useI18n, type AppLocale } from './i18n';
 import { canOpenAppPage, requestAppNavigation } from './navigation';
 import { AgentsPage } from './pages/AgentsPage';
 import { ApiAccessPage } from './pages/ApiAccessPage';
@@ -91,6 +90,7 @@ import {
   initializeThemePreferences,
   reapplyActiveTheme,
   reloadCustomThemes,
+  useResolvedThemeAppearance,
   useThemePreference,
 } from './theme';
 import { usePluginNavEntries } from './usePluginNavEntries';
@@ -99,7 +99,6 @@ export type EcpaDeepLinkPage =
   | 'home'
   | 'usage'
   | 'mcp-skills'
-  | 'sessions'
   | 'api-access'
   | 'oauth'
   | 'quota'
@@ -118,10 +117,11 @@ export interface EcpaNavigationIntent {
 
 export interface EcpaWorkspaceProps {
   active: boolean;
+  lang: 'zh' | 'en';
+  onLangChange?: (lang: 'zh' | 'en') => void;
   intent?: EcpaNavigationIntent | null;
   onConsumeIntent?: () => void;
-  renderSessionsView: () => ReactNode;
-  renderSkillsWorkbenchView: () => ReactNode;
+  renderSkillsWorkbenchView: (ctx: { isDark: boolean }) => ReactNode;
 }
 
 const QQ_CONTACT_URL = 'https://qm.qq.com/q/3queDaIG';
@@ -141,7 +141,6 @@ const pages = [
   { id: 'routing', labelKey: 'app.nav.routing', icon: GitBranch, component: RoutingPage },
   { id: 'agents', labelKey: 'app.nav.agents', icon: Bot, component: AgentsPage },
   { id: 'usage-records', labelKey: 'app.nav.usageRecords', icon: History, component: UsageRecordsPage },
-  { id: 'sessions', labelKey: null, icon: MessageSquare, component: null },
   { id: 'config', labelKey: 'app.nav.config', icon: Settings, component: ConfigPanelPage },
   { id: 'config-management', labelKey: 'app.nav.configManagement', icon: FileSliders, component: null },
   { id: 'versions', labelKey: 'app.nav.versions', icon: PackageOpen, component: VersionManagementPage },
@@ -160,8 +159,6 @@ function mapDeepLinkToPageId(page: EcpaDeepLinkPage): PageId {
       return 'usage-records';
     case 'mcp-skills':
       return 'mcp-skills';
-    case 'sessions':
-      return 'sessions';
     case 'api-access':
       return 'api';
     case 'oauth':
@@ -183,36 +180,29 @@ function mapDeepLinkToPageId(page: EcpaDeepLinkPage): PageId {
   }
 }
 
-function sessionsNavLabel(locale: string): string {
-  const lower = locale.toLowerCase();
-  if (lower === 'zh-tw' || lower === 'zh-hk' || lower.startsWith('zh-hant')) return '會話統計';
-  if (lower.startsWith('zh')) return '会话统计';
-  if (lower.startsWith('ja')) return 'セッション統計';
-  if (lower.startsWith('ru')) return 'Сессии';
-  return 'Sessions';
-}
-
 interface EmbeddedAppContentProps {
   active: boolean;
+  lang: 'zh' | 'en';
+  onLangChange?: (lang: 'zh' | 'en') => void;
   connection: CpaConnection;
   switcher: ReactNode;
   browserMockEnabled: boolean;
   openConnection: (endpoint?: string) => void;
   intent?: EcpaNavigationIntent | null;
   onConsumeIntent?: () => void;
-  renderSessionsView: () => ReactNode;
-  renderSkillsWorkbenchView: () => ReactNode;
+  renderSkillsWorkbenchView: (ctx: { isDark: boolean }) => ReactNode;
 }
 
 function EmbeddedAppContent({
   active: workspaceActive,
+  lang,
+  onLangChange,
   connection,
   switcher,
   browserMockEnabled,
   openConnection,
   intent,
   onConsumeIntent,
-  renderSessionsView,
   renderSkillsWorkbenchView,
 }: EmbeddedAppContentProps) {
   const remote = connection.remoteActive;
@@ -226,7 +216,36 @@ function EmbeddedAppContent({
     () => intent?.mcpSkillsSubTab ?? 'ecpa',
   );
   const lastConsumedIntentIdRef = useRef<number | null>(null);
+  const lastExternalLangRef = useRef<'zh' | 'en' | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
+
+  const [theme, setTheme] = useThemePreference();
+  const resolvedAppearance = useResolvedThemeAppearance();
+  const isDark = resolvedAppearance === 'dark';
+
+  // Sync language cleanly whenever Work Flow's topbar toggles `lang`
+  useEffect(() => {
+    if (lastExternalLangRef.current === lang) return;
+    lastExternalLangRef.current = lang;
+    const isCurrentlyZh = locale.toLowerCase().startsWith('zh');
+    if (lang === 'zh' && !isCurrentlyZh) {
+      setLocale('zh-CN');
+    } else if (lang === 'en' && isCurrentlyZh) {
+      setLocale('en');
+    }
+  }, [lang, locale, setLocale]);
+
+  const handleSelectLocale = useCallback(
+    (nextLocale: AppLocale) => {
+      setLocale(nextLocale);
+      const nextHostLang: 'zh' | 'en' = nextLocale.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+      lastExternalLangRef.current = nextHostLang;
+      if (nextHostLang !== lang) {
+        onLangChange?.(nextHostLang);
+      }
+    },
+    [lang, onLangChange, setLocale],
+  );
 
   useEffect(() => {
     if (!intent || intent.id === lastConsumedIntentIdRef.current) return;
@@ -250,7 +269,6 @@ function EmbeddedAppContent({
   }, [active]);
 
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
-  const [theme, setTheme] = useThemePreference();
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [privacyMode, setPrivacyMode] = usePrivacyMode();
   const languageMenuRef = useRef<HTMLDivElement>(null);
@@ -417,7 +435,7 @@ function EmbeddedAppContent({
             >
               {navPages.map((page) => {
                 const Icon = page.icon;
-                const label = page.labelKey ? t(page.labelKey) : sessionsNavLabel(locale);
+                const label = t(page.labelKey);
                 const hasPluginChildren = page.id === 'plugins' && pluginEntries.length > 0;
                 const isActive =
                   page.id === active || (hasPluginChildren && !pluginNavExpanded && pluginChildActive);
@@ -567,7 +585,7 @@ function EmbeddedAppContent({
                             role="option"
                             aria-selected={selected}
                             onClick={() => {
-                              setLocale(option.value);
+                              handleSelectLocale(option.value);
                               setLanguageMenuOpen(false);
                               window.requestAnimationFrame(() => languageButtonRef.current?.focus());
                             }}
@@ -613,14 +631,11 @@ function EmbeddedAppContent({
 
         <div id="app-workspace" className="workspace" ref={workspaceRef} data-overlay-scrollbars>
           <main className="content" key={`${connection.remoteActive}:${connection.revision}`}>
-            {active === 'sessions' ? (
-              <section className="page ecpa-sessions-page" data-testid="ecpa-sessions-slot">
-                <div className="ecpa-workflow-embed-panel">{renderSessionsView()}</div>
-              </section>
-            ) : active === 'mcp-skills' ? (
+            {active === 'mcp-skills' ? (
               <McpSkillsPage
                 subTab={mcpSkillsSubTab}
                 onSubTabChange={setMcpSkillsSubTab}
+                isDark={isDark}
                 renderSkillsWorkbenchView={renderSkillsWorkbenchView}
               />
             ) : active === 'config-management' && configManagementAvailable ? (
@@ -645,7 +660,7 @@ function EmbeddedAppContent({
                   theme={theme}
                   setTheme={setTheme}
                   locale={locale}
-                  setLocale={setLocale}
+                  setLocale={handleSelectLocale}
                 />
               ) : active === 'versions' ? (
                 <VersionManagementPage displaySeries={appVersionDisplay} />
@@ -690,9 +705,10 @@ const DEFAULT_FALLBACK_CONNECTION: CpaConnection = {
 
 function EmbeddedShell({
   active,
+  lang,
+  onLangChange,
   intent,
   onConsumeIntent,
-  renderSessionsView,
   renderSkillsWorkbenchView,
   initialConnection,
   browserMockEnabled,
@@ -762,13 +778,14 @@ function EmbeddedShell({
               {(switcher) => (
                 <EmbeddedAppContent
                   active={active}
+                  lang={lang}
+                  onLangChange={onLangChange}
                   connection={connection}
                   switcher={switcher}
                   browserMockEnabled={browserMockEnabled}
                   openConnection={openConnection}
                   intent={intent}
                   onConsumeIntent={onConsumeIntent}
-                  renderSessionsView={renderSessionsView}
                   renderSkillsWorkbenchView={renderSkillsWorkbenchView}
                 />
               )}
@@ -796,6 +813,8 @@ export function EcpaWorkspace(props: EcpaWorkspaceProps): JSX.Element {
   const attachHostRef = useCallback((node: HTMLDivElement | null) => {
     setEcpaHostElement(node);
     if (node) {
+      // Only re-apply if the theme controller has already been initialized after
+      // `initializeThemePreferences()` loaded `theme-selection.json`.
       reapplyActiveTheme();
     }
   }, []);
@@ -810,16 +829,15 @@ export function EcpaWorkspace(props: EcpaWorkspaceProps): JSX.Element {
       await initializeWindowActivity().catch(() => undefined);
       await Promise.all([
         initializeUsagePreferences().catch(() => undefined),
-        initializeThemePreferences()
-          .then(() => initializeTheme())
-          .catch(() => initializeTheme()),
+        initializeThemePreferences().catch(() => undefined),
         initializePrivacyMode().catch(() => undefined),
       ]);
       if (mockActive) {
         void reloadCustomThemes().catch(() => undefined);
       }
-      initializeTheme();
-      reapplyActiveTheme();
+      // Initialize theme AFTER `initializeThemePreferences()` has loaded the saved selection!
+      const themeController = initializeTheme();
+      themeController.syncFromEnvironment();
       if (!cancelled) {
         setBrowserMockEnabled(mockActive || isEmbeddedBrowserMock());
         setInitialConnection(connection);

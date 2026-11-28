@@ -291,12 +291,14 @@ function MarkdownProse({ content }: { content: string }) {
 export interface McpSkillsPageProps {
   subTab?: 'ecpa' | 'workflow';
   onSubTabChange?: (next: 'ecpa' | 'workflow') => void;
-  renderSkillsWorkbenchView?: () => ReactNode;
+  isDark?: boolean;
+  renderSkillsWorkbenchView?: (ctx: { isDark: boolean }) => ReactNode;
 }
 
 export function McpSkillsPage({
   subTab,
   onSubTabChange,
+  isDark = false,
   renderSkillsWorkbenchView,
 }: McpSkillsPageProps = {}) {
   const { locale } = useI18n();
@@ -1046,8 +1048,8 @@ export function McpSkillsPage({
       ) : null}
 
       {scopeTab === 'workflow' && renderSkillsWorkbenchView ? (
-        <div className="ecpa-workflow-embed-panel" data-testid="ecpa-workflow-skills-slot">
-          {renderSkillsWorkbenchView()}
+        <div className="ecpa-workflow-skills-host" data-testid="ecpa-workflow-skills-slot">
+          {renderSkillsWorkbenchView({ isDark })}
         </div>
       ) : (
         <>
