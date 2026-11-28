@@ -6,7 +6,7 @@ type Profile = Map<String, Value>;
 
 static HARNESS_SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!(
-        "../../../src/services/deepSeekHarnessSchema.json"
+        "../../../../web/src/ecpa/services/deepSeekHarnessSchema.json"
     ))
     .unwrap()
 });

@@ -2021,7 +2021,7 @@ mod tests {
 
     #[test]
     fn custom_arguments_shared_parsing_cases() {
-        let cases: serde_json::Value = serde_json::from_str(include_str!("../../../tests/fixtures/cli-arguments.json")).unwrap();
+        let cases: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/cli-arguments.json")).unwrap();
         for fixture in cases.as_array().unwrap() {
             let result = parse_custom_launch_arguments(fixture["source"].as_str());
             if fixture["expected"].is_null() { assert!(result.is_err()); }
@@ -2447,7 +2447,7 @@ class GuiHelper {
                 "literal $value & [x] 'quoted'".into(),
                 String::new(),
             ];
-            let cases: serde_json::Value = serde_json::from_str(include_str!("../../../tests/fixtures/cli-arguments.json")).unwrap();
+            let cases: serde_json::Value = serde_json::from_str(include_str!("../tests/fixtures/cli-arguments.json")).unwrap();
             for fixture in cases.as_array().unwrap() {
                 if let Some(expected) = fixture["expected"].as_array() {
                     arguments.extend(expected.iter().map(|value| value.as_str().unwrap().to_string()));

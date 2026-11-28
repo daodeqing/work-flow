@@ -1049,7 +1049,7 @@ fn claude_desktop_alias_has_valid_syntax(alias: &str) -> bool {
 fn claude_desktop_has_other_model_family(name: &str) -> bool {
     static OTHER_MODEL_FAMILY: LazyLock<regex::Regex> = LazyLock::new(|| {
         let rules: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../src/services/claudeDesktopModelRules.json"
+            "../../../../web/src/ecpa/services/claudeDesktopModelRules.json"
         ))
         .expect("valid bundled Claude Desktop model rules");
         regex::RegexBuilder::new(

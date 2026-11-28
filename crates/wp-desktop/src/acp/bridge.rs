@@ -1464,7 +1464,7 @@ fn parse_with_profile(
 
 // ECPA's optional, human-readable Markdown export. Recognize only the complete
 // shipped document, never a heading found inside arbitrary client instructions.
-const ACP_TEMPLATE: &str = include_str!("../../../plugins/acp-responses/codex-acp-instructions.md");
+const ACP_TEMPLATE: &str = include_str!("../../resources/acp-responses/codex-acp-instructions.md");
 const ACP_TEMPLATE_TITLE: &str = "# ECPA ACP instructions\n\n";
 
 fn context_text(system: &str) -> &str {

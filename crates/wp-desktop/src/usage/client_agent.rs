@@ -254,7 +254,7 @@ mod tests {
     #[test]
     fn client_agent_project_product_fixture_matches_and_serializes_without_header_details() {
         let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/usageClientAgents.json"
+            "../tests/fixtures/usageClientAgents.json"
         ))
         .unwrap();
         #[derive(serde::Serialize, serde::Deserialize)]

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useI18n } from '../i18n';
-import example from '../../docs/themes/custom-theme.example.json';
+import example from '../themes/custom-theme.example.json';
 import { themeSchemaJson } from '../themes/themeSchema';
 import { builtinThemes } from '../themes/registry';
 import { Dialog } from './Dialog';
