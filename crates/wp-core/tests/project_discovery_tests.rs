@@ -766,7 +766,7 @@ fn discovery_filters_agent_worktrees_and_excludes_missing_dirs_from_unimported_b
     std::fs::create_dir_all(&sess_dir).unwrap();
     let now_str = Utc::now().to_rfc3339();
 
-    let candidates: Vec<(&str, String)> = vec![
+    let candidates = [
         ("s-real", real_proj.to_string_lossy().into_owned()),
         ("s-gone", gone_proj.to_string_lossy().into_owned()),
         ("s-ag-wt", ag_wt.to_string_lossy().into_owned()),
@@ -774,9 +774,9 @@ fn discovery_filters_agent_worktrees_and_excludes_missing_dirs_from_unimported_b
         ("s-dot-wt", dot_wt.to_string_lossy().into_owned()),
         ("s-swarm-wt", swarm_wt.to_string_lossy().into_owned()),
         ("s-sys-gen", sys_gen.to_string_lossy().into_owned()),
-        ("s-cpa", "C:/Users/Demo/AppData/Roaming/com.cpa.gui".into()),
-        ("s-cli-proxy", "C:/Users/Demo/AppData/Roaming/cli-proxy-api".into()),
-        ("s-programs", "C:/Users/Demo/AppData/Local/Programs/TestApp".into()),
+        ("s-cpa", "C:/Users/Demo/AppData/Roaming/com.cpa.gui".to_string()),
+        ("s-cli-proxy", "C:/Users/Demo/AppData/Roaming/cli-proxy-api".to_string()),
+        ("s-programs", "C:/Users/Demo/AppData/Local/Programs/TestApp".to_string()),
     ];
 
     for (sid, cwd) in candidates {
