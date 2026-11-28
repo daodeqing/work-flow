@@ -4509,3 +4509,169 @@ async fn http_auto_sync_watcher_live_file_change_and_controls() {
 
     running_watcher.stop();
 }
+
+#[tokio::test]
+async fn http_github_client_tunnels_through_http_connect_and_socks5_proxies() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let _env_lock = GITHUB_ENV_LOCK.lock().await;
+
+    // 1. In-process mock GitHub API server
+    let mock_router = axum::Router::new()
+        .route(
+            "/user",
+            axum::routing::get(|| async { axum::Json(json!({ "login": "proxied-octo" })) }),
+        )
+        .route(
+            "/user/repos",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        );
+    let api_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let api_addr = api_listener.local_addr().unwrap();
+    let api_srv = tokio::spawn(async move {
+        let _ = axum::serve(api_listener, mock_router).await;
+    });
+
+    // 2. Minimal HTTP CONNECT proxy
+    let http_proxy_hits = Arc::new(AtomicUsize::new(0));
+    let http_hits_clone = Arc::clone(&http_proxy_hits);
+    let http_proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_proxy_addr = http_proxy_listener.local_addr().unwrap();
+    let http_proxy_srv = tokio::spawn(async move {
+        while let Ok((mut client, _)) = http_proxy_listener.accept().await {
+            let hits = Arc::clone(&http_hits_clone);
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut b = [0u8; 1];
+                while buf.len() < 4096 {
+                    if client.read(&mut b).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    buf.push(b[0]);
+                    if buf.ends_with(b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf);
+                let first = head.lines().next().unwrap_or("");
+                let mut parts = first.split_whitespace();
+                let method = parts.next().unwrap_or("");
+                let target = parts.next().unwrap_or("");
+                if method != "CONNECT" || target.is_empty() {
+                    let _ = client.write_all(b"HTTP/1.1 405 Bad\r\n\r\n").await;
+                    return;
+                }
+                let Ok(mut upstream) = tokio::net::TcpStream::connect(target).await else {
+                    let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await;
+                    return;
+                };
+                hits.fetch_add(1, Ordering::SeqCst);
+                let _ = client
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+
+    // 3. Minimal SOCKS5 proxy (RFC 1928, no-auth + ATYP=domain)
+    let socks_proxy_hits = Arc::new(AtomicUsize::new(0));
+    let socks_hits_clone = Arc::clone(&socks_proxy_hits);
+    let socks_proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let socks_proxy_addr = socks_proxy_listener.local_addr().unwrap();
+    let socks_proxy_srv = tokio::spawn(async move {
+        while let Ok((mut client, _)) = socks_proxy_listener.accept().await {
+            let hits = Arc::clone(&socks_hits_clone);
+            tokio::spawn(async move {
+                let mut g = [0u8; 2];
+                if client.read_exact(&mut g).await.is_err() || g[0] != 0x05 {
+                    return;
+                }
+                let mut methods = vec![0u8; g[1] as usize];
+                if client.read_exact(&mut methods).await.is_err() {
+                    return;
+                }
+                if client.write_all(&[0x05, 0x00]).await.is_err() {
+                    return;
+                }
+                let mut hdr = [0u8; 4];
+                if client.read_exact(&mut hdr).await.is_err() || hdr[1] != 0x01 || hdr[3] != 0x03 {
+                    return;
+                }
+                let mut dlen = [0u8; 1];
+                if client.read_exact(&mut dlen).await.is_err() {
+                    return;
+                }
+                let mut domain = vec![0u8; dlen[0] as usize];
+                if client.read_exact(&mut domain).await.is_err() {
+                    return;
+                }
+                let mut pbuf = [0u8; 2];
+                if client.read_exact(&mut pbuf).await.is_err() {
+                    return;
+                }
+                let host = String::from_utf8_lossy(&domain).to_string();
+                let port = u16::from_be_bytes(pbuf);
+                let Ok(mut upstream) = tokio::net::TcpStream::connect((host.as_str(), port)).await
+                else {
+                    let _ = client
+                        .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                        .await;
+                    return;
+                };
+                hits.fetch_add(1, Ordering::SeqCst);
+                let _ = client
+                    .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])
+                    .await;
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+
+    let _g_api = ScopedEnvVar::set("WP_GITHUB_API_BASE", format!("http://{api_addr}"));
+    let _g_iso = ScopedEnvVar::set("WP_ISOLATED_CLIENTS", "1");
+
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let app = build_router(AppState::new(core, None, true));
+
+    // Verify HTTP CONNECT tunnel
+    {
+        let _g_proxy = ScopedEnvVar::set("WP_GITHUB_PROXY", format!("http://{http_proxy_addr}"));
+        let (st, val) = send_req(
+            &app,
+            Method::PUT,
+            "/api/v1/github/token",
+            Some(json!({ "token": "wf_mock_http_proxy_tok_1" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "resp={val}");
+        assert_eq!(val["connected"], true);
+        assert_eq!(val["username"], "proxied-octo");
+        assert!(http_proxy_hits.load(Ordering::SeqCst) >= 1);
+    }
+
+    // Verify SOCKS5 tunnel
+    {
+        let _g_proxy =
+            ScopedEnvVar::set("WP_GITHUB_PROXY", format!("socks5h://{socks_proxy_addr}"));
+        let (st, val) = send_req(
+            &app,
+            Method::PUT,
+            "/api/v1/github/token",
+            Some(json!({ "token": "wf_mock_socks_proxy_tok_2" })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "resp={val}");
+        assert_eq!(val["connected"], true);
+        assert_eq!(val["username"], "proxied-octo");
+        assert!(socks_proxy_hits.load(Ordering::SeqCst) >= 1);
+    }
+
+    api_srv.abort();
+    http_proxy_srv.abort();
+    socks_proxy_srv.abort();
+}

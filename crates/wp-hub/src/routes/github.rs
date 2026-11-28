@@ -412,6 +412,7 @@ async fn start_native_device_flow(
     let mut poll_interval = Duration::from_secs(code_resp.interval.max(1));
 
     tokio::spawn(async move {
+        let mut consecutive_net_errors: u8 = 0;
         loop {
             if Instant::now() >= deadline {
                 update_oauth_flow(&bg_state, &bg_flow_id, |s| {
@@ -455,8 +456,11 @@ async fn start_native_device_flow(
                     }
                     break;
                 }
-                Ok(DeviceTokenPollOutcome::Pending) => {}
+                Ok(DeviceTokenPollOutcome::Pending) => {
+                    consecutive_net_errors = 0;
+                }
                 Ok(DeviceTokenPollOutcome::SlowDown(next_sec)) => {
+                    consecutive_net_errors = 0;
                     let secs = next_sec.unwrap_or_else(|| poll_interval.as_secs() + 5);
                     poll_interval = Duration::from_secs(secs.max(5));
                     update_oauth_flow(&bg_state, &bg_flow_id, |s| {
@@ -485,11 +489,14 @@ async fn start_native_device_flow(
                     break;
                 }
                 Err(err) => {
-                    update_oauth_flow(&bg_state, &bg_flow_id, |s| {
-                        s.status = "failed".to_string();
-                        s.error = Some(err.to_string());
-                    });
-                    break;
+                    consecutive_net_errors = consecutive_net_errors.saturating_add(1);
+                    if consecutive_net_errors >= 5 {
+                        update_oauth_flow(&bg_state, &bg_flow_id, |s| {
+                            s.status = "failed".to_string();
+                            s.error = Some(err.to_string());
+                        });
+                        break;
+                    }
                 }
             }
         }
@@ -505,6 +512,7 @@ async fn start_gh_cli_web_flow(
 ) -> Result<GitHubOAuthFlowStatusDto, ApiError> {
     let mut cmd = tokio::process::Command::new(&gh_bin);
     sys::configure_background_tokio_command(&mut cmd);
+    sys::apply_github_proxy_env_tokio(&mut cmd);
     cmd.args([
         "auth",
         "login",
@@ -757,13 +765,25 @@ async fn start_gh_cli_web_flow(
             }
             Ok(Ok(_)) => {
                 let last_msg = drain_task.await.unwrap_or_default();
+                let lower = last_msg.to_ascii_lowercase();
+                let is_net_err = lower.contains("wsarecv")
+                    || lower.contains("timed out")
+                    || lower.contains("connection reset")
+                    || lower.contains("dial tcp")
+                    || lower.contains("eof")
+                    || lower.contains("tls");
+                let friendly = if last_msg.is_empty() {
+                    "GitHub browser authorization did not complete".to_string()
+                } else if is_net_err {
+                    format!(
+                        "连接 GitHub 授权接口超时或中断，请确认系统代理正常后重试（若本机 gh 已登录可直接点击右侧「关联」按钮）。详情：{last_msg}"
+                    )
+                } else {
+                    last_msg
+                };
                 update_oauth_flow(&bg_state, &bg_flow_id, |s| {
                     s.status = "failed".to_string();
-                    s.error = Some(if last_msg.is_empty() {
-                        "GitHub browser authorization did not complete".to_string()
-                    } else {
-                        last_msg
-                    });
+                    s.error = Some(friendly);
                 });
             }
             Ok(Err(err)) => {

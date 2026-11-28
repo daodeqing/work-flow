@@ -8,6 +8,7 @@ use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
 use native_tls::TlsConnector as NativeTlsConnector;
 use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_native_tls::TlsConnector;
 use wp_core::dto::github::{
@@ -17,13 +18,15 @@ use wp_core::dto::github::{
 };
 
 use crate::error::ApiError;
+use crate::sys;
 
 const DEFAULT_GITHUB_API_BASE: &str = "https://api.github.com";
 const DEFAULT_GITHUB_OAUTH_BASE: &str = "https://github.com";
 const USER_AGENT_VALUE: &str = "Work-Flow/0.1";
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(12);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const MAX_RESPONSE_BYTES: usize = 6 * 1024 * 1024;
+const TRANSPORT_RETRY_ATTEMPTS: usize = 2;
 
 #[derive(Debug, Clone)]
 pub struct GitHubDeviceCodeResponse {
@@ -54,6 +57,20 @@ struct ParsedApiEndpoint {
     port: u16,
     host_header: String,
     base_path: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProxyScheme {
+    Http,
+    Socks5,
+}
+
+#[derive(Debug, Clone)]
+struct ParsedProxy {
+    scheme: ProxyScheme,
+    host: String,
+    port: u16,
+    auth: Option<(String, String)>,
 }
 
 fn env_truthy(name: &str) -> bool {
@@ -133,6 +150,296 @@ fn parse_api_endpoint(base_url: &str) -> Result<ParsedApiEndpoint, ApiError> {
     })
 }
 
+fn parse_proxy_url(raw: &str) -> Option<ParsedProxy> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let (scheme, rest, default_port) = if let Some(r) = trimmed.strip_prefix("http://") {
+        (ProxyScheme::Http, r, 80u16)
+    } else if let Some(r) = trimmed.strip_prefix("https://") {
+        (ProxyScheme::Http, r, 443u16)
+    } else {
+        let r = trimmed
+            .strip_prefix("socks5h://")
+            .or_else(|| trimmed.strip_prefix("socks5://"))
+            .or_else(|| trimmed.strip_prefix("socks://"))?;
+        (ProxyScheme::Socks5, r, 1080u16)
+    };
+
+    let authority = rest.split('/').next().unwrap_or("");
+    let (auth, host_port) = match authority.rsplit_once('@') {
+        Some((creds, hp)) => {
+            let pair = match creds.split_once(':') {
+                Some((u, p)) => (u.to_string(), p.to_string()),
+                None => (creds.to_string(), String::new()),
+            };
+            (Some(pair), hp)
+        }
+        None => (None, authority),
+    };
+
+    let (host, port) = if let Some(bracket_rest) = host_port.strip_prefix('[') {
+        let (h, tail) = bracket_rest.split_once(']')?;
+        let p = match tail.strip_prefix(':') {
+            Some(ps) => ps.parse::<u16>().ok()?,
+            None => default_port,
+        };
+        (h.to_string(), p)
+    } else if let Some((h, ps)) = host_port.rsplit_once(':') {
+        let p = ps.parse::<u16>().ok()?;
+        (h.to_string(), p)
+    } else {
+        (host_port.to_string(), default_port)
+    };
+
+    if host.is_empty() {
+        return None;
+    }
+
+    Some(ParsedProxy {
+        scheme,
+        host,
+        port,
+        auth,
+    })
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
+        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+async fn establish_http_connect_tunnel(
+    mut stream: TcpStream,
+    target_host: &str,
+    target_port: u16,
+    auth: Option<&(String, String)>,
+) -> Result<TcpStream, ApiError> {
+    let authority = if target_host.contains(':') && !target_host.starts_with('[') {
+        format!("[{target_host}]:{target_port}")
+    } else {
+        format!("{target_host}:{target_port}")
+    };
+    let mut req = format!(
+        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Connection: Keep-Alive\r\n"
+    );
+    if let Some((user, pass)) = auth {
+        let encoded = encode_base64(format!("{user}:{pass}").as_bytes());
+        req.push_str(&format!("Proxy-Authorization: Basic {encoded}\r\n"));
+    }
+    req.push_str("\r\n");
+
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|err| ApiError::internal(format!("GitHub proxy CONNECT write failed: {err}")))?;
+    stream
+        .flush()
+        .await
+        .map_err(|err| ApiError::internal(format!("GitHub proxy CONNECT flush failed: {err}")))?;
+
+    let mut header_buf = Vec::with_capacity(512);
+    let mut byte = [0u8; 1];
+    while header_buf.len() < 8192 {
+        let n = stream.read(&mut byte).await.map_err(|err| {
+            ApiError::internal(format!("GitHub proxy CONNECT read failed: {err}"))
+        })?;
+        if n == 0 {
+            return Err(ApiError::internal("GitHub proxy closed during CONNECT"));
+        }
+        header_buf.push(byte[0]);
+        if header_buf.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+
+    let head = String::from_utf8_lossy(&header_buf);
+    let status_line = head.lines().next().unwrap_or("");
+    let status_code = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if !(200..300).contains(&status_code) {
+        return Err(ApiError::internal(format!(
+            "GitHub proxy CONNECT rejected target ({status_line})"
+        )));
+    }
+
+    Ok(stream)
+}
+
+async fn establish_socks5_tunnel(
+    mut stream: TcpStream,
+    target_host: &str,
+    target_port: u16,
+    auth: Option<&(String, String)>,
+) -> Result<TcpStream, ApiError> {
+    let methods: &[u8] = if auth.is_some() {
+        &[0x05, 0x02, 0x00, 0x02]
+    } else {
+        &[0x05, 0x01, 0x00]
+    };
+    stream
+        .write_all(methods)
+        .await
+        .map_err(|err| ApiError::internal(format!("SOCKS5 greeting write failed: {err}")))?;
+
+    let mut choice = [0u8; 2];
+    stream
+        .read_exact(&mut choice)
+        .await
+        .map_err(|err| ApiError::internal(format!("SOCKS5 greeting read failed: {err}")))?;
+    if choice[0] != 0x05 {
+        return Err(ApiError::internal("Invalid SOCKS5 proxy greeting version"));
+    }
+    match choice[1] {
+        0x00 => {}
+        0x02 => {
+            let (user, pass) =
+                auth.ok_or_else(|| ApiError::internal("SOCKS5 proxy requested authentication"))?;
+            let ub = user.as_bytes();
+            let pb = pass.as_bytes();
+            if ub.len() > 255 || pb.len() > 255 {
+                return Err(ApiError::internal("SOCKS5 credentials exceed 255 bytes"));
+            }
+            let mut auth_req = Vec::with_capacity(3 + ub.len() + pb.len());
+            auth_req.push(0x01);
+            auth_req.push(ub.len() as u8);
+            auth_req.extend_from_slice(ub);
+            auth_req.push(pb.len() as u8);
+            auth_req.extend_from_slice(pb);
+            stream
+                .write_all(&auth_req)
+                .await
+                .map_err(|err| ApiError::internal(format!("SOCKS5 auth write failed: {err}")))?;
+            let mut auth_resp = [0u8; 2];
+            stream
+                .read_exact(&mut auth_resp)
+                .await
+                .map_err(|err| ApiError::internal(format!("SOCKS5 auth read failed: {err}")))?;
+            if auth_resp[1] != 0x00 {
+                return Err(ApiError::internal("SOCKS5 proxy authentication rejected"));
+            }
+        }
+        other => {
+            return Err(ApiError::internal(format!(
+                "SOCKS5 proxy rejected auth method (0x{other:02X})"
+            )));
+        }
+    }
+
+    let host_bytes = target_host.as_bytes();
+    if host_bytes.len() > 255 {
+        return Err(ApiError::internal("Target hostname exceeds 255 bytes"));
+    }
+    let mut req = Vec::with_capacity(7 + host_bytes.len());
+    req.extend_from_slice(&[0x05, 0x01, 0x00, 0x03, host_bytes.len() as u8]);
+    req.extend_from_slice(host_bytes);
+    req.extend_from_slice(&target_port.to_be_bytes());
+    stream
+        .write_all(&req)
+        .await
+        .map_err(|err| ApiError::internal(format!("SOCKS5 CONNECT write failed: {err}")))?;
+
+    let mut hdr = [0u8; 4];
+    stream
+        .read_exact(&mut hdr)
+        .await
+        .map_err(|err| ApiError::internal(format!("SOCKS5 CONNECT read failed: {err}")))?;
+    if hdr[0] != 0x05 || hdr[1] != 0x00 {
+        return Err(ApiError::internal(format!(
+            "SOCKS5 CONNECT failed with code 0x{:02X}",
+            hdr[1]
+        )));
+    }
+    let addr_len = match hdr[3] {
+        0x01 => 4usize,
+        0x04 => 16usize,
+        0x03 => {
+            let mut lb = [0u8; 1];
+            stream
+                .read_exact(&mut lb)
+                .await
+                .map_err(|err| ApiError::internal(format!("SOCKS5 atyp len read failed: {err}")))?;
+            lb[0] as usize
+        }
+        _ => return Err(ApiError::internal("Invalid SOCKS5 reply address type")),
+    };
+    let mut discard = vec![0u8; addr_len + 2];
+    stream
+        .read_exact(&mut discard)
+        .await
+        .map_err(|err| ApiError::internal(format!("SOCKS5 reply drain failed: {err}")))?;
+
+    Ok(stream)
+}
+
+async fn connect_tcp_for_endpoint(endpoint: &ParsedApiEndpoint) -> Result<TcpStream, ApiError> {
+    if let Some(proxy_raw) = sys::detect_outbound_proxy(&endpoint.host) {
+        if let Some(proxy) = parse_proxy_url(&proxy_raw) {
+            let stream = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                TcpStream::connect((proxy.host.as_str(), proxy.port)),
+            )
+            .await
+            .map_err(|_| ApiError::internal("GitHub proxy TCP connect timed out"))?
+            .map_err(|err| ApiError::internal(format!("GitHub proxy connection failed: {err}")))?;
+
+            let tunnel = match proxy.scheme {
+                ProxyScheme::Http => tokio::time::timeout(
+                    CONNECT_TIMEOUT,
+                    establish_http_connect_tunnel(
+                        stream,
+                        &endpoint.host,
+                        endpoint.port,
+                        proxy.auth.as_ref(),
+                    ),
+                )
+                .await
+                .map_err(|_| ApiError::internal("GitHub proxy CONNECT timed out"))??,
+                ProxyScheme::Socks5 => tokio::time::timeout(
+                    CONNECT_TIMEOUT,
+                    establish_socks5_tunnel(
+                        stream,
+                        &endpoint.host,
+                        endpoint.port,
+                        proxy.auth.as_ref(),
+                    ),
+                )
+                .await
+                .map_err(|_| ApiError::internal("GitHub SOCKS5 tunnel timed out"))??,
+            };
+            return Ok(tunnel);
+        }
+    }
+
+    tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
+    )
+    .await
+    .map_err(|_| ApiError::internal("GitHub TCP connect timed out"))?
+    .map_err(|err| ApiError::internal(format!("GitHub connection failed: {err}")))
+}
+
 async fn execute_http1<S, B>(stream: S, req: Request<B>) -> Result<(StatusCode, Bytes), ApiError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -192,13 +499,7 @@ impl GitHubHttpClient {
         B: hyper::body::Body<Data = Bytes> + Send + 'static,
         B::Error: std::error::Error + Send + Sync + 'static,
     {
-        let tcp = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
-        )
-        .await
-        .map_err(|_| ApiError::internal("GitHub TCP connect timed out"))?
-        .map_err(|err| ApiError::internal(format!("GitHub connection failed: {err}")))?;
+        let tcp = connect_tcp_for_endpoint(endpoint).await?;
 
         let fut = async {
             if endpoint.use_tls {
@@ -220,6 +521,32 @@ impl GitHubHttpClient {
             .map_err(|_| ApiError::internal("GitHub API request timed out"))?
     }
 
+    async fn send_with_retry<B, F>(
+        &self,
+        endpoint: &ParsedApiEndpoint,
+        build_req: F,
+    ) -> Result<(StatusCode, Bytes), ApiError>
+    where
+        B: hyper::body::Body<Data = Bytes> + Send + 'static,
+        B::Error: std::error::Error + Send + Sync + 'static,
+        F: Fn() -> Result<Request<B>, ApiError>,
+    {
+        let mut last_err: Option<ApiError> = None;
+        for attempt in 0..TRANSPORT_RETRY_ATTEMPTS {
+            let req = build_req()?;
+            match self.send_request(endpoint, req).await {
+                Ok(resp) => return Ok(resp),
+                Err(err) => {
+                    last_err = Some(err);
+                    if attempt + 1 < TRANSPORT_RETRY_ATTEMPTS {
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                    }
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| ApiError::internal("GitHub request failed")))
+    }
+
     async fn get_bytes(
         &self,
         token: &str,
@@ -233,20 +560,22 @@ impl GitHubHttpClient {
         let base = resolve_api_base()?;
         let endpoint = parse_api_endpoint(&base)?;
         let uri = format!("{}{}", endpoint.base_path, path_and_query);
+        let auth_header = format!("Bearer {clean_token}");
 
-        let req = Request::builder()
-            .method(Method::GET)
-            .uri(&uri)
-            .header(header::HOST, &endpoint.host_header)
-            .header(header::AUTHORIZATION, format!("Bearer {clean_token}"))
-            .header(header::ACCEPT, "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .header(header::USER_AGENT, USER_AGENT_VALUE)
-            .header(header::CONNECTION, "close")
-            .body(Empty::new())
-            .map_err(|err| ApiError::internal(format!("Failed to build GitHub request: {err}")))?;
-
-        self.send_request(&endpoint, req).await
+        self.send_with_retry(&endpoint, || {
+            Request::builder()
+                .method(Method::GET)
+                .uri(&uri)
+                .header(header::HOST, &endpoint.host_header)
+                .header(header::AUTHORIZATION, &auth_header)
+                .header(header::ACCEPT, "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header(header::USER_AGENT, USER_AGENT_VALUE)
+                .header(header::CONNECTION, "close")
+                .body(Empty::new())
+                .map_err(|err| ApiError::internal(format!("Failed to build GitHub request: {err}")))
+        })
+        .await
     }
 
     async fn post_oauth_form(
@@ -265,21 +594,22 @@ impl GitHubHttpClient {
             .join("&");
         let body_bytes = Bytes::from(form_body);
 
-        let req = Request::builder()
-            .method(Method::POST)
-            .uri(&uri)
-            .header(header::HOST, &endpoint.host_header)
-            .header(header::ACCEPT, "application/json")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(header::CONTENT_LENGTH, body_bytes.len())
-            .header(header::USER_AGENT, USER_AGENT_VALUE)
-            .header(header::CONNECTION, "close")
-            .body(Full::new(body_bytes))
-            .map_err(|err| {
-                ApiError::internal(format!("Failed to build GitHub OAuth request: {err}"))
-            })?;
-
-        self.send_request(&endpoint, req).await
+        self.send_with_retry(&endpoint, || {
+            Request::builder()
+                .method(Method::POST)
+                .uri(&uri)
+                .header(header::HOST, &endpoint.host_header)
+                .header(header::ACCEPT, "application/json")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::CONTENT_LENGTH, body_bytes.len())
+                .header(header::USER_AGENT, USER_AGENT_VALUE)
+                .header(header::CONNECTION, "close")
+                .body(Full::new(body_bytes.clone()))
+                .map_err(|err| {
+                    ApiError::internal(format!("Failed to build GitHub OAuth request: {err}"))
+                })
+        })
+        .await
     }
 
     pub async fn request_device_code(
