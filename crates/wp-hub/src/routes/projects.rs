@@ -44,6 +44,7 @@ pub struct ProgressDetailQuery {
 pub struct RecentAchievementsQuery {
     pub days: Option<u32>,
     pub limit: Option<usize>,
+    pub refresh: Option<bool>,
 }
 
 pub async fn list_projects(
@@ -255,8 +256,9 @@ pub async fn global_shipped_pulse(
     State(state): State<AppState>,
     AppQuery(q): AppQuery<RecentAchievementsQuery>,
 ) -> Result<Json<GlobalShippedPulseDto>, ApiError> {
+    let refresh = q.refresh.unwrap_or(false);
     let pulse = state
-        .run_core(move |core| core.get_global_shipped_pulse(q.days, q.limit))
+        .run_core(move |core| core.get_global_shipped_pulse_with_refresh(q.days, q.limit, refresh))
         .await?;
     Ok(Json(pulse))
 }

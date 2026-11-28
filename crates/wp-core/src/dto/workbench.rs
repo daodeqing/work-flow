@@ -35,7 +35,13 @@ pub struct ManagedSkillItemDto {
     pub readonly: bool,
     pub subfiles: Vec<String>,
     pub locations: Vec<SkillLocationDto>,
+    #[serde(default)]
+    pub installed_at: Option<String>,
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub source_repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -89,6 +95,14 @@ pub struct ManagedSkillDetailDto {
     pub readonly: bool,
     #[serde(default)]
     pub selected_client: Option<ClientSource>,
+    #[serde(default)]
+    pub installed_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub source_repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

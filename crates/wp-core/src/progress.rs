@@ -711,29 +711,52 @@ fn scan_local_repo(repo_path: &Path, force_refresh: bool) -> CachedLocalScan {
 fn snapshot_to_achievements(snap: &GitHubRepoSnapshotDto) -> Vec<AchievementItemDto> {
     let mut out = Vec::new();
     for pr in &snap.prs {
-        if !pr.merged {
-            continue;
+        if pr.merged {
+            let Some(ts) = pr
+                .merged_at
+                .as_deref()
+                .or(Some(pr.updated_at.as_str()))
+                .filter(|s| !s.trim().is_empty())
+            else {
+                continue;
+            };
+            out.push(AchievementItemDto {
+                id: format!("pr:{}", pr.number),
+                kind: AchievementKind::PrMerged,
+                title: pr.title.trim().chars().take(120).collect(),
+                badge: Some(format!("#{}", pr.number)),
+                scope: pr.head_ref.clone(),
+                url: Some(pr.html_url.clone()),
+                additions: None,
+                deletions: None,
+                timestamp: ts.to_string(),
+                source: "github_api".to_string(),
+            });
+        } else if pr.state.eq_ignore_ascii_case("open") {
+            let ts = if !pr.updated_at.trim().is_empty() {
+                pr.updated_at.as_str()
+            } else if !pr.created_at.trim().is_empty() {
+                pr.created_at.as_str()
+            } else {
+                continue;
+            };
+            out.push(AchievementItemDto {
+                id: format!("pr_open:{}", pr.number),
+                kind: AchievementKind::PrOpen,
+                title: pr.title.trim().chars().take(120).collect(),
+                badge: Some(format!("#{}", pr.number)),
+                scope: if pr.draft {
+                    Some("draft".to_string())
+                } else {
+                    pr.head_ref.clone()
+                },
+                url: Some(pr.html_url.clone()),
+                additions: None,
+                deletions: None,
+                timestamp: ts.to_string(),
+                source: "github_api".to_string(),
+            });
         }
-        let Some(ts) = pr
-            .merged_at
-            .as_deref()
-            .or(Some(pr.updated_at.as_str()))
-            .filter(|s| !s.trim().is_empty())
-        else {
-            continue;
-        };
-        out.push(AchievementItemDto {
-            id: format!("pr:{}", pr.number),
-            kind: AchievementKind::PrMerged,
-            title: pr.title.trim().chars().take(120).collect(),
-            badge: Some(format!("#{}", pr.number)),
-            scope: pr.head_ref.clone(),
-            url: Some(pr.html_url.clone()),
-            additions: None,
-            deletions: None,
-            timestamp: ts.to_string(),
-            source: "github_api".to_string(),
-        });
     }
     for rel in &snap.releases {
         let Some(ts) = rel.published_at.as_deref().filter(|s| !s.trim().is_empty()) else {
@@ -764,7 +787,7 @@ fn snapshot_to_achievements(snap: &GitHubRepoSnapshotDto) -> Vec<AchievementItem
 
 fn pr_open_count(prs: &[GitHubPrSummaryDto]) -> usize {
     prs.iter()
-        .filter(|p| p.state == "open" && !p.merged)
+        .filter(|p| p.state.eq_ignore_ascii_case("open") && !p.merged)
         .count()
 }
 
@@ -1320,6 +1343,16 @@ pub fn get_global_shipped_pulse(
     window_days: Option<u32>,
     limit: Option<usize>,
 ) -> WpResult<GlobalShippedPulseDto> {
+    get_global_shipped_pulse_with_refresh(conn, stale_threshold_days, window_days, limit, false)
+}
+
+pub fn get_global_shipped_pulse_with_refresh(
+    conn: &Connection,
+    stale_threshold_days: u32,
+    window_days: Option<u32>,
+    limit: Option<usize>,
+    force_refresh: bool,
+) -> WpResult<GlobalShippedPulseDto> {
     let w = window_days.unwrap_or(14).clamp(1, 90);
     let cap = limit.unwrap_or(18).clamp(1, 60);
     let cutoff_ms = (Utc::now() - Duration::days(w as i64)).timestamp_millis();
@@ -1386,6 +1419,7 @@ pub fn get_global_shipped_pulse(
 
     let mut project_summaries: HashMap<String, ProjectProgressSummaryDto> =
         HashMap::with_capacity(projects.len());
+    let mut open_prs: Vec<GlobalAchievementItemDto> = Vec::new();
     let mut all_achievements: Vec<GlobalAchievementItemDto> = Vec::new();
     let mut stats = ShippedPulseStatsDto::default();
 
@@ -1398,9 +1432,11 @@ pub fn get_global_shipped_pulse(
             .unwrap_or_default();
         let hs = handoffs_by_project.remove(&project.id).unwrap_or_default();
         let (summary, _, achievements, _) =
-            build_project_progress_bundle(conn, project, ms, hs, false);
+            build_project_progress_bundle(conn, project, ms, hs, force_refresh);
+        stats.open_prs_count += summary.open_prs_count;
         if summary.percent.is_some()
             || summary.git.merged_pr_count > 0
+            || summary.open_prs_count > 0
             || summary.git.latest_tag.is_some()
         {
             stats.tracked_with_progress += 1;
@@ -1411,6 +1447,7 @@ pub fn get_global_shipped_pulse(
             let ts_ms = parse_rfc3339_sort_key(&item.timestamp);
             if ts_ms >= cutoff_ms {
                 match item.kind {
+                    AchievementKind::PrOpen => {}
                     AchievementKind::PrMerged => stats.merged_prs_14d += 1,
                     AchievementKind::Release => stats.releases_14d += 1,
                     AchievementKind::MilestoneDone => stats.milestones_done_14d += 1,
@@ -1418,19 +1455,34 @@ pub fn get_global_shipped_pulse(
                     AchievementKind::Handoff => {}
                 }
             }
-            // Surface meaningful shipped deliverables globally (all milestones/PRs/releases/feats,
-            // plus recent handoffs when recent)
-            if item.kind != AchievementKind::Handoff || ts_ms >= cutoff_ms {
-                all_achievements.push(GlobalAchievementItemDto {
+            let is_open_pr = item.kind == AchievementKind::PrOpen;
+            // Surface meaningful shipped deliverables globally (all open/merged PRs, milestones,
+            // releases, feature commits, plus recent handoffs when within the window)
+            let include_in_recent = item.kind != AchievementKind::Handoff || ts_ms >= cutoff_ms;
+            if is_open_pr || include_in_recent {
+                let global_item = GlobalAchievementItemDto {
                     project_id: project.id.clone(),
                     project_name: project.name.clone(),
                     project_slug: project.slug.clone(),
                     project_status: project.status,
                     item,
-                });
+                };
+                if is_open_pr {
+                    open_prs.push(global_item.clone());
+                }
+                if include_in_recent {
+                    all_achievements.push(global_item);
+                }
             }
         }
     }
+
+    open_prs.sort_by(|a, b| {
+        parse_rfc3339_sort_key(&b.item.timestamp)
+            .cmp(&parse_rfc3339_sort_key(&a.item.timestamp))
+            .then_with(|| a.project_name.cmp(&b.project_name))
+            .then_with(|| a.item.id.cmp(&b.item.id))
+    });
 
     all_achievements.sort_by(|a, b| {
         parse_rfc3339_sort_key(&b.item.timestamp)
@@ -1443,6 +1495,7 @@ pub fn get_global_shipped_pulse(
     Ok(GlobalShippedPulseDto {
         window_days: w,
         stats,
+        open_prs,
         recent_achievements: all_achievements,
         project_summaries,
         generated_at: Utc::now().to_rfc3339(),
@@ -1747,5 +1800,241 @@ mod tests {
         assert_eq!(detail.summary.progress_breakdown.len(), 4);
         assert_eq!(detail.summary.open_prs_count, 1);
         assert_eq!(detail.summary.ci_conclusion.as_deref(), Some("success"));
+    }
+
+    #[test]
+    fn global_shipped_pulse_surfaces_open_prs_draft_scope_and_refresh() {
+        use crate::dto::github::{GitHubPrSummaryDto, GitHubRepoItemDto};
+        use crate::github::save_github_repo_snapshot;
+
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let conn = open_connection(&data_root.join("hub.db")).unwrap();
+
+        let active = create_project(
+            &conn,
+            &data_root,
+            7,
+            CreateProjectRequest {
+                name: "Pulse Demo".to_string(),
+                slug: None,
+                description: None,
+                status: Some(ProjectStatus::InProgress),
+                next_action: None,
+                local_path: None,
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+        crate::projects::update_project(
+            &conn,
+            &data_root,
+            7,
+            &active.id,
+            crate::dto::projects::UpdateProjectRequest {
+                github_repo: Some(Some("bob/pulse-demo".to_string())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let archived = create_project(
+            &conn,
+            &data_root,
+            7,
+            CreateProjectRequest {
+                name: "Archived Demo".to_string(),
+                slug: None,
+                description: None,
+                status: Some(ProjectStatus::Archived),
+                next_action: None,
+                local_path: None,
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+        crate::projects::update_project(
+            &conn,
+            &data_root,
+            7,
+            &archived.id,
+            crate::dto::projects::UpdateProjectRequest {
+                github_repo: Some(Some("bob/archived-demo".to_string())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let now = Utc::now();
+        let t_merged = (now - Duration::hours(5)).to_rfc3339();
+        let t_open_ready = (now - Duration::hours(2)).to_rfc3339();
+        let t_open_draft = (now - Duration::hours(1)).to_rfc3339();
+
+        save_github_repo_snapshot(
+            &conn,
+            &GitHubRepoSnapshotDto {
+                repo: GitHubRepoItemDto {
+                    full_name: "bob/pulse-demo".to_string(),
+                    name: "pulse-demo".to_string(),
+                    owner: "bob".to_string(),
+                    html_url: "https://github.com/bob/pulse-demo".to_string(),
+                    description: None,
+                    default_branch: "main".to_string(),
+                    private: false,
+                    stargazers_count: 1,
+                    forks_count: 0,
+                    open_issues_count: 0,
+                    language: Some("Rust".to_string()),
+                    pushed_at: Some(t_open_draft.clone()),
+                },
+                branches_count: 3,
+                prs: vec![
+                    GitHubPrSummaryDto {
+                        number: 10,
+                        title: "Merged foundation".to_string(),
+                        state: "closed".to_string(),
+                        draft: false,
+                        merged: true,
+                        merged_at: Some(t_merged.clone()),
+                        html_url: "https://github.com/bob/pulse-demo/pull/10".to_string(),
+                        user_login: Some("bob".to_string()),
+                        head_ref: Some("feat/base".to_string()),
+                        base_ref: Some("main".to_string()),
+                        labels: vec![],
+                        created_at: t_merged.clone(),
+                        updated_at: t_merged,
+                    },
+                    GitHubPrSummaryDto {
+                        number: 11,
+                        title: "Ready open PR".to_string(),
+                        state: "open".to_string(),
+                        draft: false,
+                        merged: false,
+                        merged_at: None,
+                        html_url: "https://github.com/bob/pulse-demo/pull/11".to_string(),
+                        user_login: Some("bob".to_string()),
+                        head_ref: Some("feat/open-pr".to_string()),
+                        base_ref: Some("main".to_string()),
+                        labels: vec![],
+                        created_at: t_open_ready.clone(),
+                        updated_at: t_open_ready,
+                    },
+                    GitHubPrSummaryDto {
+                        number: 12,
+                        title: "Draft open PR".to_string(),
+                        state: "open".to_string(),
+                        draft: true,
+                        merged: false,
+                        merged_at: None,
+                        html_url: "https://github.com/bob/pulse-demo/pull/12".to_string(),
+                        user_login: Some("bob".to_string()),
+                        head_ref: Some("wip/draft".to_string()),
+                        base_ref: Some("main".to_string()),
+                        labels: vec![],
+                        created_at: t_open_draft.clone(),
+                        updated_at: t_open_draft.clone(),
+                    },
+                ],
+                open_prs_count: 2,
+                merged_prs_count: 1,
+                issues: vec![],
+                open_issues_count: 0,
+                closed_issues_count: 0,
+                milestones: vec![],
+                ci_runs: vec![],
+                releases: vec![],
+                fetched_at: t_open_draft.clone(),
+            },
+        )
+        .unwrap();
+
+        save_github_repo_snapshot(
+            &conn,
+            &GitHubRepoSnapshotDto {
+                repo: GitHubRepoItemDto {
+                    full_name: "bob/archived-demo".to_string(),
+                    name: "archived-demo".to_string(),
+                    owner: "bob".to_string(),
+                    html_url: "https://github.com/bob/archived-demo".to_string(),
+                    description: None,
+                    default_branch: "main".to_string(),
+                    private: false,
+                    stargazers_count: 0,
+                    forks_count: 0,
+                    open_issues_count: 0,
+                    language: None,
+                    pushed_at: Some(t_open_draft.clone()),
+                },
+                branches_count: 1,
+                prs: vec![GitHubPrSummaryDto {
+                    number: 99,
+                    title: "Archived open PR".to_string(),
+                    state: "open".to_string(),
+                    draft: false,
+                    merged: false,
+                    merged_at: None,
+                    html_url: "https://github.com/bob/archived-demo/pull/99".to_string(),
+                    user_login: Some("bob".to_string()),
+                    head_ref: Some("old/pr".to_string()),
+                    base_ref: Some("main".to_string()),
+                    labels: vec![],
+                    created_at: t_open_draft.clone(),
+                    updated_at: t_open_draft.clone(),
+                }],
+                open_prs_count: 1,
+                merged_prs_count: 0,
+                issues: vec![],
+                open_issues_count: 0,
+                closed_issues_count: 0,
+                milestones: vec![],
+                ci_runs: vec![],
+                releases: vec![],
+                fetched_at: t_open_draft,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_value(AchievementKind::PrOpen).unwrap(),
+            serde_json::json!("pr_open")
+        );
+
+        let pulse =
+            get_global_shipped_pulse_with_refresh(&conn, 7, Some(14), Some(20), true).unwrap();
+        assert_eq!(pulse.stats.open_prs_count, 2);
+        assert_eq!(pulse.stats.merged_prs_14d, 1);
+        assert_eq!(pulse.open_prs.len(), 2);
+
+        // Sorted by timestamp descending: #12 (draft, 1h ago) before #11 (ready, 2h ago)
+        let draft_pr = &pulse.open_prs[0].item;
+        assert_eq!(draft_pr.id, "pr_open:12");
+        assert_eq!(draft_pr.kind, AchievementKind::PrOpen);
+        assert_eq!(draft_pr.badge.as_deref(), Some("#12"));
+        assert_eq!(draft_pr.scope.as_deref(), Some("draft"));
+        assert_eq!(draft_pr.source, "github_api");
+        assert_eq!(
+            draft_pr.url.as_deref(),
+            Some("https://github.com/bob/pulse-demo/pull/12")
+        );
+
+        let ready_pr = &pulse.open_prs[1].item;
+        assert_eq!(ready_pr.id, "pr_open:11");
+        assert_eq!(ready_pr.kind, AchievementKind::PrOpen);
+        assert_eq!(ready_pr.scope.as_deref(), Some("feat/open-pr"));
+
+        // Open PRs are also surfaced in recent_achievements alongside merged PRs
+        assert!(pulse
+            .recent_achievements
+            .iter()
+            .any(|a| a.item.id == "pr_open:12" && a.item.kind == AchievementKind::PrOpen));
+        assert!(pulse
+            .recent_achievements
+            .iter()
+            .any(|a| a.item.id == "pr_open:11" && a.item.kind == AchievementKind::PrOpen));
+        assert!(pulse
+            .recent_achievements
+            .iter()
+            .any(|a| a.item.id == "pr:10" && a.item.kind == AchievementKind::PrMerged));
+        assert!(!pulse.open_prs.iter().any(|a| a.item.id == "pr_open:99"));
     }
 }

@@ -728,6 +728,51 @@ fn accurate_14d_session_trends_eliminate_fake_today_spikes_and_filter_cindy_by_d
     assert_eq!(ga.daily_client_chats[13].codex, 0);
     assert_eq!(ga.daily_client_chats[13].total, 1);
 
+    // 14-day client_activity_14d sessions MUST match the exact sum of daily_client_chats
+    let sum_14d = |extract: fn(&wp_core::dto::analytics::DailyClientChatPoint) -> i64| -> u32 {
+        ga.daily_client_chats.iter().map(extract).sum::<i64>() as u32
+    };
+    let find_14d = |cs: ClientSource| {
+        ga.client_activity_14d
+            .iter()
+            .find(|c| c.client_source == cs)
+            .unwrap()
+    };
+    let ag_14d = find_14d(ClientSource::Antigravity);
+    let cx_14d = find_14d(ClientSource::Codex);
+    let cl_14d = find_14d(ClientSource::Claude);
+    let t3_14d = find_14d(ClientSource::T3);
+    assert_eq!(ag_14d.sessions, sum_14d(|p| p.antigravity));
+    assert_eq!(cx_14d.sessions, sum_14d(|p| p.codex));
+    assert_eq!(cl_14d.sessions, sum_14d(|p| p.claude));
+    assert_eq!(t3_14d.sessions, sum_14d(|p| p.t3));
+    assert_eq!(cx_14d.sessions, 1);
+    assert_eq!(cx_14d.total, 1);
+
+    // Recording a 14-day handoff adds to client_activity_14d.handoffs and total
+    let active_imported = imp
+        .imported
+        .iter()
+        .find(|p| p.name == "active-multi-client")
+        .unwrap();
+    core.handoff_update(wp_core::dto::mcp::HandoffUpdateInput {
+        project_slug_or_path: active_imported.id.clone(),
+        summary_lines: vec!["Verified 14d client distribution".to_string()],
+        next_action: Some("Check overview chart".to_string()),
+        client_source: ClientSource::Codex,
+        decision: None,
+    })
+    .unwrap();
+    let ga_after = core.global_analytics_enriched(Some(14)).unwrap();
+    let codex_14d = ga_after
+        .client_activity_14d
+        .iter()
+        .find(|c| c.client_source == ClientSource::Codex)
+        .unwrap();
+    assert_eq!(codex_14d.sessions, 1);
+    assert_eq!(codex_14d.handoffs, 1);
+    assert_eq!(codex_14d.total, 2);
+
     // Delete imported old project -> removes Hub tracking, backs up Hub project dir, NEVER deletes real repo!
     core.delete_project(&old_imported.id).unwrap();
     assert!(

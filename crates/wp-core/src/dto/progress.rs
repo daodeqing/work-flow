@@ -73,6 +73,7 @@ pub struct ApplyMilestoneTemplateRequest {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AchievementKind {
+    PrOpen,
     PrMerged,
     Release,
     MilestoneDone,
@@ -170,6 +171,8 @@ pub struct GlobalAchievementItemDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ShippedPulseStatsDto {
+    #[serde(default)]
+    pub open_prs_count: usize,
     pub merged_prs_14d: usize,
     pub releases_14d: usize,
     pub milestones_done_14d: usize,
@@ -181,6 +184,8 @@ pub struct ShippedPulseStatsDto {
 pub struct GlobalShippedPulseDto {
     pub window_days: u32,
     pub stats: ShippedPulseStatsDto,
+    #[serde(default)]
+    pub open_prs: Vec<GlobalAchievementItemDto>,
     pub recent_achievements: Vec<GlobalAchievementItemDto>,
     pub project_summaries: HashMap<String, ProjectProgressSummaryDto>,
     pub generated_at: String,

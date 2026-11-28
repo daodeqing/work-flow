@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection};
+use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::config::ResolvedClientRoots;
@@ -16,6 +18,7 @@ use crate::dto::workbench::{
     SyncWorkbenchSkillRequest, UpsertWorkbenchSkillRequest,
 };
 use crate::error::{WpError, WpResult};
+use crate::progress::parse_github_owner_repo;
 use crate::projects::{normalize_path_key, path_starts_with_boundary};
 use crate::skills::{
     copy_dir_backup_no_reparse, copy_dir_lossless, is_reparse_or_symlink, parse_skill_frontmatter,
@@ -88,6 +91,13 @@ pub(crate) fn effective_client_user_skills_dir(
     Ok(dir)
 }
 
+type TimestampPair = (DateTime<Utc>, String);
+
+struct SkillTimestamps {
+    installed_at: Option<TimestampPair>,
+    updated_at: Option<TimestampPair>,
+}
+
 #[derive(Debug, Clone)]
 struct DiscoveredLocation {
     slug: String,
@@ -98,8 +108,39 @@ struct DiscoveredLocation {
     display_path: String,
     readonly: bool,
     scope: SkillScopeKind,
-    updated_at: Option<String>,
+    installed_at: Option<TimestampPair>,
+    updated_at: Option<TimestampPair>,
+    source_url: Option<String>,
+    source_repo: Option<String>,
     subfiles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct SkillLockEntry {
+    source_url: Option<String>,
+    source_repo: Option<String>,
+    installed_at: Option<TimestampPair>,
+    updated_at: Option<TimestampPair>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawSkillLockFile {
+    #[serde(default)]
+    skills: HashMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct RawSkillLockEntry {
+    #[serde(default)]
+    source: Option<String>,
+    #[serde(default, rename = "sourceType", alias = "source_type")]
+    source_type: Option<String>,
+    #[serde(default, rename = "sourceUrl", alias = "source_url")]
+    source_url: Option<String>,
+    #[serde(default, rename = "installedAt", alias = "installed_at")]
+    installed_at: Option<String>,
+    #[serde(default, rename = "updatedAt", alias = "updated_at")]
+    updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -195,6 +236,10 @@ pub fn get_workbench_skill_detail(
         shared_agents_dir: found.dto.shared_agents_dir,
         readonly: chosen_loc.readonly,
         selected_client,
+        installed_at: found.dto.installed_at,
+        updated_at: found.dto.updated_at,
+        source_url: found.dto.source_url,
+        source_repo: found.dto.source_repo,
     })
 }
 
@@ -973,6 +1018,16 @@ fn collect_workbench_items(
         );
     }
 
+    let lockfile_paths = collect_lockfile_candidates(
+        data_root,
+        roots,
+        gemini_root.as_deref(),
+        codex_home.as_deref(),
+        claude_home.as_deref(),
+        &t3_skills,
+    );
+    let lock_entries = load_skill_lockfiles(&lockfile_paths);
+
     // Group & deduplicate by slug
     let mut grouped: BTreeMap<String, Vec<DiscoveredLocation>> = BTreeMap::new();
     for loc in raw_locations {
@@ -1014,11 +1069,56 @@ fn collect_workbench_items(
             .or_else(|| visible_locs.first().copied())
             .unwrap_or(&locs[0]);
 
-        let latest_updated_at = visible_locs
+        let lock_entry = lock_entries.get(&slug);
+
+        let installed_at = lock_entry
+            .and_then(|e| e.installed_at.as_ref().map(|(_, s)| s.clone()))
+            .or_else(|| {
+                visible_locs
+                    .iter()
+                    .filter_map(|l| l.installed_at.as_ref())
+                    .min_by_key(|(dt, _)| *dt)
+                    .map(|(_, s)| s.clone())
+            });
+
+        let fs_max_updated = visible_locs
             .iter()
             .filter_map(|l| l.updated_at.as_ref())
-            .max()
-            .cloned();
+            .max_by_key(|(dt, _)| *dt);
+        let lock_updated = lock_entry.and_then(|e| e.updated_at.as_ref());
+        let latest_updated_at = match (fs_max_updated, lock_updated) {
+            (Some(fs_pair), Some(lock_pair)) => {
+                if lock_pair.0 >= fs_pair.0 {
+                    Some(lock_pair.1.clone())
+                } else {
+                    Some(fs_pair.1.clone())
+                }
+            }
+            (Some(fs_pair), None) => Some(fs_pair.1.clone()),
+            (None, Some(lock_pair)) => Some(lock_pair.1.clone()),
+            (None, None) => None,
+        };
+
+        let (source_url, source_repo) = lock_entry
+            .and_then(|e| {
+                e.source_url
+                    .as_ref()
+                    .map(|url| (Some(url.clone()), e.source_repo.clone()))
+            })
+            .or_else(|| {
+                primary_loc
+                    .source_url
+                    .as_ref()
+                    .map(|url| (Some(url.clone()), primary_loc.source_repo.clone()))
+            })
+            .or_else(|| {
+                visible_locs.iter().find_map(|l| {
+                    l.source_url
+                        .as_ref()
+                        .map(|url| (Some(url.clone()), l.source_repo.clone()))
+                })
+            })
+            .unwrap_or((None, None));
 
         let mut merged_subfiles: BTreeMap<String, ()> = BTreeMap::new();
         for sf in &primary_loc.subfiles {
@@ -1049,7 +1149,10 @@ fn collect_workbench_items(
             readonly,
             subfiles: merged_subfiles.into_keys().collect(),
             locations: location_dtos,
+            installed_at,
             updated_at: latest_updated_at,
+            source_url,
+            source_repo,
         };
 
         out.push(WorkbenchSkillInternal {
@@ -1245,10 +1348,10 @@ fn build_discovered_location(
     }
     validate_slug(&slug).ok()?;
 
-    let updated_at = std::fs::metadata(&skill_md)
-        .and_then(|m| m.modified())
-        .ok()
-        .map(|t| DateTime::<Utc>::from(t).to_rfc3339());
+    let timestamps = scan_skill_dir_timestamps(skill_dir, &skill_md);
+    let (source_url, source_repo) = extract_location_source(skill_dir, &skill_md)
+        .map(|(url, repo)| (Some(url), repo))
+        .unwrap_or((None, None));
 
     let subfiles = list_companion_subfile_paths(skill_dir);
 
@@ -1261,9 +1364,548 @@ fn build_discovered_location(
         display_path: strip_verbatim_prefix(skill_dir),
         readonly,
         scope,
-        updated_at,
+        installed_at: timestamps.installed_at,
+        updated_at: timestamps.updated_at,
+        source_url,
+        source_repo,
         subfiles,
     })
+}
+
+fn parse_rfc3339_pair(raw: &str) -> Option<TimestampPair> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let dt = DateTime::parse_from_rfc3339(trimmed)
+        .ok()?
+        .with_timezone(&Utc);
+    Some((dt, trimmed.to_string()))
+}
+
+fn system_time_pair(st: SystemTime) -> TimestampPair {
+    let dt = DateTime::<Utc>::from(st);
+    let formatted = dt.to_rfc3339();
+    (dt, formatted)
+}
+
+fn collect_lockfile_candidates(
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    gemini_root: Option<&Path>,
+    codex_home: Option<&Path>,
+    claude_home: Option<&Path>,
+    t3_skills: &Path,
+) -> Vec<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut push_dir = |dir: &Path| {
+        candidates.push(dir.join(".skill-lock.json"));
+        if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            candidates.push(parent.join(".skill-lock.json"));
+        }
+    };
+
+    // Primary shared lockfile: ~/.agents/.skill-lock.json (parent of roots.agents_skills_dir)
+    if let Some(ref agents_dir) = roots.agents_skills_dir {
+        if let Some(parent) = agents_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            candidates.push(parent.join(".skill-lock.json"));
+        }
+        candidates.push(agents_dir.join(".skill-lock.json"));
+    }
+
+    if let Some(g) = gemini_root {
+        push_dir(&g.join("config").join("skills"));
+        candidates.push(g.join(".skill-lock.json"));
+    }
+    if let Some(ref ag) = roots.antigravity_root {
+        push_dir(&ag.join("skills"));
+    }
+    if let Some(c) = codex_home {
+        push_dir(&c.join("skills"));
+    }
+    if let Some(cl) = claude_home {
+        push_dir(&cl.join("skills"));
+    }
+    push_dir(t3_skills);
+    push_dir(&data_root.join("ssot").join("skills"));
+
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut deduped: Vec<PathBuf> = Vec::new();
+    for p in candidates {
+        if !p.is_file() {
+            continue;
+        }
+        let key = std::fs::canonicalize(&p)
+            .map(|c| normalize_path_key(&strip_verbatim_prefix(&c)))
+            .unwrap_or_else(|_| lexical_key(&p));
+        if seen.insert(key) {
+            deduped.push(p);
+        }
+    }
+    deduped
+}
+
+fn load_skill_lockfiles(paths: &[PathBuf]) -> HashMap<String, SkillLockEntry> {
+    let mut map: HashMap<String, SkillLockEntry> = HashMap::new();
+    for path in paths {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<RawSkillLockFile>(&raw) else {
+            continue;
+        };
+        for (raw_slug, val) in parsed.skills {
+            let Ok(entry) = serde_json::from_value::<RawSkillLockEntry>(val) else {
+                continue;
+            };
+            let is_github_type = entry
+                .source_type
+                .as_deref()
+                .is_none_or(|t| t.trim().is_empty() || t.trim().eq_ignore_ascii_case("github"));
+
+            let resolved_source = entry
+                .source_url
+                .as_deref()
+                .and_then(|u| normalize_skill_source(u, is_github_type, true))
+                .or_else(|| {
+                    entry
+                        .source
+                        .as_deref()
+                        .and_then(|s| normalize_skill_source(s, is_github_type, true))
+                });
+
+            let (source_url, source_repo) = match resolved_source {
+                Some((url, repo)) => (Some(url), repo),
+                None => (None, None),
+            };
+            let installed_at = entry.installed_at.as_deref().and_then(parse_rfc3339_pair);
+            let updated_at = entry.updated_at.as_deref().and_then(parse_rfc3339_pair);
+
+            let incoming = SkillLockEntry {
+                source_url,
+                source_repo,
+                installed_at,
+                updated_at,
+            };
+
+            let mut keys = Vec::new();
+            let lower_key = raw_slug.trim().to_ascii_lowercase();
+            if !lower_key.is_empty() {
+                keys.push(lower_key.clone());
+            }
+            let slug_key = slugify(&raw_slug, &raw_slug);
+            if !slug_key.is_empty() && slug_key != lower_key {
+                keys.push(slug_key);
+            }
+
+            for k in keys {
+                merge_lock_entry(map.entry(k).or_default(), &incoming);
+            }
+        }
+    }
+    map
+}
+
+fn merge_lock_entry(dst: &mut SkillLockEntry, src: &SkillLockEntry) {
+    if dst.source_url.is_none() && src.source_url.is_some() {
+        dst.source_url = src.source_url.clone();
+    }
+    if dst.source_repo.is_none() && src.source_repo.is_some() {
+        dst.source_repo = src.source_repo.clone();
+    }
+    if let Some(ref inc) = src.installed_at {
+        if dst.installed_at.as_ref().is_none_or(|cur| inc.0 < cur.0) {
+            dst.installed_at = Some(inc.clone());
+        }
+    }
+    if let Some(ref inc) = src.updated_at {
+        if dst.updated_at.as_ref().is_none_or(|cur| inc.0 > cur.0) {
+            dst.updated_at = Some(inc.clone());
+        }
+    }
+}
+
+fn extract_github_owner_repo_lenient(raw: &str, allow_bare_owner_repo: bool) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| matches!(c, '<' | '>' | '"' | '\''));
+    if trimmed.is_empty() {
+        return None;
+    }
+    let stripped = trimmed
+        .strip_prefix("git+")
+        .or_else(|| trimmed.strip_prefix("GIT+"))
+        .unwrap_or(trimmed);
+
+    if let Some(repo) = parse_github_owner_repo(stripped) {
+        return Some(repo);
+    }
+
+    // Handle full GitHub URLs with extra path segments (e.g. /tree/main/skills/foo)
+    let lower = stripped.to_ascii_lowercase();
+    if let Some(idx) = lower.find("github.com/") {
+        let after_host = &stripped[idx + "github.com/".len()..];
+        let path_only = after_host
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('/');
+        let mut parts = path_only.split('/').filter(|seg| !seg.is_empty());
+        let owner = parts.next()?.trim();
+        let raw_repo = parts.next()?.trim();
+        let repo = raw_repo.strip_suffix(".git").unwrap_or(raw_repo);
+        let candidate = format!("https://github.com/{owner}/{repo}");
+        if let Some(owner_repo) = parse_github_owner_repo(&candidate) {
+            return Some(owner_repo);
+        }
+    }
+
+    // Handle "github:owner/repo" shorthand (e.g. package.json)
+    if lower.starts_with("github:") {
+        let rest = &stripped["github:".len()..];
+        let path_only = rest
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_start_matches('/');
+        let mut parts = path_only.split('/').filter(|seg| !seg.is_empty());
+        let owner = parts.next()?.trim();
+        let raw_repo = parts.next()?.trim();
+        let repo = raw_repo.strip_suffix(".git").unwrap_or(raw_repo);
+        let candidate = format!("https://github.com/{owner}/{repo}");
+        if let Some(owner_repo) = parse_github_owner_repo(&candidate) {
+            return Some(owner_repo);
+        }
+    }
+
+    // Handle bare "owner/repo" (e.g. lockfile "source": "owner/repo")
+    if allow_bare_owner_repo && !stripped.contains("://") && !stripped.contains(':') {
+        let raw_clean = stripped
+            .split(['?', '#'])
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('/');
+        let clean = raw_clean.strip_suffix(".git").unwrap_or(raw_clean);
+        let candidate = format!("https://github.com/{clean}");
+        if let Some(owner_repo) = parse_github_owner_repo(&candidate) {
+            return Some(owner_repo);
+        }
+    }
+
+    None
+}
+
+fn normalize_skill_source(
+    raw: &str,
+    allow_bare_owner_repo: bool,
+    allow_non_github_http: bool,
+) -> Option<(String, Option<String>)> {
+    if let Some(owner_repo) = extract_github_owner_repo_lenient(raw, allow_bare_owner_repo) {
+        return Some((format!("https://github.com/{owner_repo}"), Some(owner_repo)));
+    }
+    if allow_non_github_http {
+        let trimmed = raw
+            .trim()
+            .trim_matches(|c| matches!(c, '<' | '>' | '"' | '\''));
+        let stripped = trimmed
+            .strip_prefix("git+")
+            .or_else(|| trimmed.strip_prefix("GIT+"))
+            .unwrap_or(trimmed);
+        let lower = stripped.to_ascii_lowercase();
+        if (lower.starts_with("https://") || lower.starts_with("http://"))
+            && !stripped.chars().any(char::is_whitespace)
+        {
+            let trimmed_slash = stripped.trim_end_matches('/');
+            let clean = trimmed_slash.strip_suffix(".git").unwrap_or(trimmed_slash);
+            if clean.len() > "https://".len() {
+                return Some((clean.to_string(), None));
+            }
+        }
+    }
+    None
+}
+
+fn extract_location_source(skill_dir: &Path, skill_md: &Path) -> Option<(String, Option<String>)> {
+    extract_frontmatter_github_source(skill_md)
+        .or_else(|| extract_json_file_source(skill_dir))
+        .or_else(|| extract_git_config_source(skill_dir))
+}
+
+fn unquote_yaml_value(val: &str) -> String {
+    if let Some(inner) = val.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner
+            .replace(r#"\""#, "\"")
+            .replace(r"\\", "\\")
+            .replace(r"\n", "\n");
+    }
+    if let Some(inner) = val.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return inner.replace("''", "'");
+    }
+    val.to_string()
+}
+
+fn extract_frontmatter_github_source(skill_md_path: &Path) -> Option<(String, Option<String>)> {
+    let raw_bytes = std::fs::read(skill_md_path).ok()?;
+    let raw_text = String::from_utf8_lossy(&raw_bytes);
+    let text = raw_text.strip_prefix('\u{feff}').unwrap_or(&raw_text);
+
+    let lines: Vec<&str> = text
+        .split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    let first_non_empty = lines.iter().position(|l| !l.trim().is_empty())?;
+    if lines[first_non_empty].trim() != "---" {
+        return None;
+    }
+    let end_idx = lines
+        .iter()
+        .enumerate()
+        .skip(first_non_empty + 1)
+        .find(|(_, l)| matches!(l.trim(), "---" | "..."))
+        .map(|(i, _)| i)?;
+
+    let mut kv: HashMap<String, String> = HashMap::new();
+    let mut in_metadata = false;
+    for line in &lines[first_non_empty + 1..end_idx] {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let is_indented = line.starts_with(' ') || line.starts_with('\t');
+        if !is_indented {
+            in_metadata = false;
+            if let Some((k_raw, v_raw)) = line.split_once(':') {
+                let key = k_raw.trim().to_ascii_lowercase();
+                let val = v_raw.trim();
+                if key == "metadata" && val.is_empty() {
+                    in_metadata = true;
+                    continue;
+                }
+                let unquoted = unquote_yaml_value(val);
+                if !unquoted.is_empty() {
+                    kv.insert(key, unquoted);
+                }
+            }
+        } else if in_metadata {
+            if let Some((k_raw, v_raw)) = trimmed.split_once(':') {
+                let key = k_raw.trim().to_ascii_lowercase();
+                let unquoted = unquote_yaml_value(v_raw.trim());
+                if !unquoted.is_empty() {
+                    kv.entry(key).or_insert(unquoted);
+                }
+            }
+        }
+    }
+
+    const PRIORITY_KEYS: [(&str, bool); 8] = [
+        ("source_url", true),
+        ("source-url", true),
+        ("repository", true),
+        ("repo", true),
+        ("github", true),
+        ("source", true),
+        ("homepage", false),
+        ("url", false),
+    ];
+    for (key, allow_bare) in PRIORITY_KEYS {
+        if let Some(val) = kv.get(key) {
+            if let Some(found) = normalize_skill_source(val, allow_bare, false) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+fn extract_json_field_source(
+    val: &serde_json::Value,
+    allow_bare: bool,
+    allow_non_github_http: bool,
+) -> Option<(String, Option<String>)> {
+    if let Some(s) = val.as_str() {
+        return normalize_skill_source(s, allow_bare, allow_non_github_http);
+    }
+    if let Some(obj) = val.as_object() {
+        if let Some(url) = obj.get("url").and_then(serde_json::Value::as_str) {
+            return normalize_skill_source(url, allow_bare, allow_non_github_http);
+        }
+    }
+    None
+}
+
+fn extract_json_file_source(skill_dir: &Path) -> Option<(String, Option<String>)> {
+    for filename in [".skill-source.json", "source.json"] {
+        let path = skill_dir.join(filename);
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let Some(obj) = json.as_object() else {
+            continue;
+        };
+        const KEYS: [(&str, bool, bool); 8] = [
+            ("sourceUrl", true, true),
+            ("source_url", true, true),
+            ("repository", true, false),
+            ("repo", true, false),
+            ("github", true, false),
+            ("source", true, false),
+            ("url", false, false),
+            ("homepage", false, false),
+        ];
+        for (key, allow_bare, allow_non_github) in KEYS {
+            if let Some(v) = obj.get(key) {
+                if let Some(found) = extract_json_field_source(v, allow_bare, allow_non_github) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+
+    let pkg_path = skill_dir.join("package.json");
+    if pkg_path.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&pkg_path) {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(obj) = json.as_object() {
+                    if let Some(repo_val) = obj.get("repository") {
+                        if let Some(found) = extract_json_field_source(repo_val, true, false) {
+                            return Some(found);
+                        }
+                    }
+                    if let Some(hp_val) = obj.get("homepage") {
+                        if let Some(found) = extract_json_field_source(hp_val, false, false) {
+                            return Some(found);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+fn extract_git_config_source(skill_dir: &Path) -> Option<(String, Option<String>)> {
+    let mut cur: Option<&Path> = Some(skill_dir);
+    for _ in 0..3 {
+        let dir = cur?;
+        let git_config = dir.join(".git").join("config");
+        if git_config.is_file() {
+            if let Ok(text) = std::fs::read_to_string(&git_config) {
+                if let Some(origin_url) = parse_git_config_origin_url(&text) {
+                    if let Some(owner_repo) = parse_github_owner_repo(&origin_url) {
+                        let url = format!("https://github.com/{owner_repo}");
+                        return Some((url, Some(owner_repo)));
+                    }
+                }
+            }
+        }
+        cur = dir.parent();
+    }
+    None
+}
+
+fn parse_git_config_origin_url(config_text: &str) -> Option<String> {
+    let mut in_origin = false;
+    for raw_line in config_text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        if let Some(section) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            in_origin = section.trim().eq_ignore_ascii_case(r#"remote "origin""#);
+            continue;
+        }
+        if in_origin {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim().eq_ignore_ascii_case("url") {
+                    let url = v.trim();
+                    if !url.is_empty() {
+                        return Some(url.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn scan_skill_dir_timestamps(skill_dir: &Path, skill_md: &Path) -> SkillTimestamps {
+    let mut min_mtime: Option<SystemTime> = None;
+    let mut max_mtime: Option<SystemTime> = None;
+    collect_dir_mtimes(skill_dir, 0, &mut min_mtime, &mut max_mtime);
+
+    if max_mtime.is_none() {
+        if let Ok(m) = std::fs::metadata(skill_md).and_then(|meta| meta.modified()) {
+            min_mtime = Some(m);
+            max_mtime = Some(m);
+        }
+    }
+
+    let mut created_candidates: Vec<SystemTime> = Vec::new();
+    if let Ok(t) = std::fs::metadata(skill_dir).and_then(|m| m.created()) {
+        created_candidates.push(t);
+    }
+    if let Ok(t) = std::fs::metadata(skill_md).and_then(|m| m.created()) {
+        created_candidates.push(t);
+    }
+    let fs_installed_st = created_candidates.into_iter().min().or(min_mtime);
+
+    SkillTimestamps {
+        installed_at: fs_installed_st.map(system_time_pair),
+        updated_at: max_mtime.map(system_time_pair),
+    }
+}
+
+fn collect_dir_mtimes(
+    dir: &Path,
+    depth: usize,
+    min_mtime: &mut Option<SystemTime>,
+    max_mtime: &mut Option<SystemTime>,
+) {
+    if depth > 5 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name == ".git" || name == "node_modules" || name == "__pycache__" {
+            continue;
+        }
+        let Ok(smeta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_reparse_or_symlink(&smeta) {
+            continue;
+        }
+        if smeta.is_dir() {
+            collect_dir_mtimes(&path, depth + 1, min_mtime, max_mtime);
+        } else if smeta.is_file() {
+            if let Ok(m) = smeta.modified() {
+                *min_mtime = Some(match *min_mtime {
+                    Some(cur) if cur <= m => cur,
+                    _ => m,
+                });
+                *max_mtime = Some(match *max_mtime {
+                    Some(cur) if cur >= m => cur,
+                    _ => m,
+                });
+            }
+        }
+    }
 }
 
 fn list_companion_subfile_paths(skill_dir: &Path) -> Vec<String> {
@@ -1803,4 +2445,154 @@ fn sync_copy_to_ssot(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn skill_provenance_and_timestamps_from_lockfile_frontmatter_json_and_git() {
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let clients = tmp.path().join("clients");
+
+        let agents_root = clients.join(".agents");
+        let agents_skills = agents_root.join("skills");
+        let codex_home = clients.join(".codex");
+        let claude_home = clients.join(".claude");
+        let gemini_root = clients.join(".gemini");
+        std::fs::create_dir_all(&agents_skills).unwrap();
+        std::fs::create_dir_all(codex_home.join("skills")).unwrap();
+        std::fs::create_dir_all(claude_home.join("skills")).unwrap();
+        std::fs::create_dir_all(gemini_root.join("config").join("skills")).unwrap();
+
+        // 1. Lockfile-backed skill in ~/.agents/skills + ~/.agents/.skill-lock.json (schema v3)
+        let locked_dir = agents_skills.join("locked-motion");
+        std::fs::create_dir_all(&locked_dir).unwrap();
+        std::fs::write(
+            locked_dir.join("SKILL.md"),
+            "---\nname: locked-motion\ndescription: Skill tracked in lockfile\n---\nBody\n",
+        )
+        .unwrap();
+        std::fs::write(
+            agents_root.join(".skill-lock.json"),
+            r#"{
+  "version": 3,
+  "skills": {
+    "locked-motion": {
+      "source": "acme/agent-skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/acme/agent-skills.git",
+      "installedAt": "2026-10-06T16:57:33.783Z",
+      "updatedAt": "2099-01-01T00:00:00.000Z"
+    }
+  }
+}"#,
+        )
+        .unwrap();
+
+        // 2. Frontmatter-backed GitHub URL (with /tree/main subpath)
+        let fm_dir = claude_home.join("skills").join("fm-skill");
+        std::fs::create_dir_all(&fm_dir).unwrap();
+        std::fs::write(
+            fm_dir.join("SKILL.md"),
+            "---\nname: fm-skill\ndescription: Frontmatter provenance\nrepository: https://github.com/octo/frontmatter-skills/tree/main/skills/fm-skill\n---\nSteps\n",
+        )
+        .unwrap();
+
+        // 3. package.json provenance (git+https://...git)
+        let pkg_dir = codex_home.join("skills").join("pkg-skill");
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(
+            pkg_dir.join("SKILL.md"),
+            "---\nname: pkg-skill\ndescription: Package json provenance\n---\nSteps\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pkg_dir.join("package.json"),
+            r#"{"name":"pkg-skill","repository":{"type":"git","url":"git+https://github.com/pkg-org/pkg-skills.git"}}"#,
+        )
+        .unwrap();
+
+        // 4. Parent .git/config provenance (2 parent directories up: plugin/skills/git-skill)
+        let plugin_repo = gemini_root.join("config").join("plugins").join("my-plugin");
+        let git_skill_dir = plugin_repo.join("skills").join("git-skill");
+        std::fs::create_dir_all(plugin_repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&git_skill_dir).unwrap();
+        std::fs::write(
+            plugin_repo.join(".git").join("config"),
+            "[core]\n\trepositoryformatversion = 0\n[remote \"origin\"]\n\turl = git@github.com:git-org/plugin-skills.git\n",
+        )
+        .unwrap();
+        std::fs::write(
+            git_skill_dir.join("SKILL.md"),
+            "---\nname: git-skill\ndescription: Git config provenance\n---\nSteps\n",
+        )
+        .unwrap();
+
+        let roots = ResolvedClientRoots {
+            use_system_defaults: false,
+            agents_skills_dir: Some(agents_skills),
+            gemini_root: Some(gemini_root),
+            codex_home: Some(codex_home),
+            claude_home: Some(claude_home),
+            ..ResolvedClientRoots::default()
+        };
+
+        let listed =
+            list_workbench_skills(&data_root, &roots, SkillWorkbenchListQuery::default()).unwrap();
+        let by_slug = |slug: &str| listed.skills.iter().find(|s| s.slug == slug).unwrap();
+
+        let locked = by_slug("locked-motion");
+        assert_eq!(
+            locked.installed_at.as_deref(),
+            Some("2026-10-06T16:57:33.783Z")
+        );
+        assert_eq!(
+            locked.updated_at.as_deref(),
+            Some("2099-01-01T00:00:00.000Z")
+        );
+        assert_eq!(
+            locked.source_url.as_deref(),
+            Some("https://github.com/acme/agent-skills")
+        );
+        assert_eq!(locked.source_repo.as_deref(), Some("acme/agent-skills"));
+
+        let locked_detail = get_workbench_skill_detail(
+            &data_root,
+            &roots,
+            "locked-motion",
+            SkillWorkbenchDetailQuery::default(),
+        )
+        .unwrap();
+        assert_eq!(locked_detail.installed_at, locked.installed_at);
+        assert_eq!(locked_detail.updated_at, locked.updated_at);
+        assert_eq!(locked_detail.source_url, locked.source_url);
+        assert_eq!(locked_detail.source_repo, locked.source_repo);
+
+        let fm = by_slug("fm-skill");
+        assert_eq!(
+            fm.source_url.as_deref(),
+            Some("https://github.com/octo/frontmatter-skills")
+        );
+        assert_eq!(fm.source_repo.as_deref(), Some("octo/frontmatter-skills"));
+        assert!(fm.installed_at.is_some());
+        assert!(fm.updated_at.is_some());
+
+        let pkg = by_slug("pkg-skill");
+        assert_eq!(
+            pkg.source_url.as_deref(),
+            Some("https://github.com/pkg-org/pkg-skills")
+        );
+        assert_eq!(pkg.source_repo.as_deref(), Some("pkg-org/pkg-skills"));
+
+        let gs = by_slug("git-skill");
+        assert_eq!(
+            gs.source_url.as_deref(),
+            Some("https://github.com/git-org/plugin-skills")
+        );
+        assert_eq!(gs.source_repo.as_deref(), Some("git-org/plugin-skills"));
+    }
 }

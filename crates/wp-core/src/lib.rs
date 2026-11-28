@@ -1071,9 +1071,24 @@ mod core_facade {
             window_days: Option<u32>,
             limit: Option<usize>,
         ) -> WpResult<GlobalShippedPulseDto> {
+            self.get_global_shipped_pulse_with_refresh(window_days, limit, false)
+        }
+
+        pub fn get_global_shipped_pulse_with_refresh(
+            &self,
+            window_days: Option<u32>,
+            limit: Option<usize>,
+            force_refresh: bool,
+        ) -> WpResult<GlobalShippedPulseDto> {
             let cfg = self.config()?;
             let conn = self.conn()?;
-            crate::progress::get_global_shipped_pulse(&conn, cfg.stale_days, window_days, limit)
+            crate::progress::get_global_shipped_pulse_with_refresh(
+                &conn,
+                cfg.stale_days,
+                window_days,
+                limit,
+                force_refresh,
+            )
         }
 
         // --- GitHub Integration ---

@@ -356,6 +356,10 @@ pub fn global_analytics_with_roots(
     sorted_project_canons.sort_by_key(|(c, _)| std::cmp::Reverse(c.len()));
 
     let day_14_keys = last_n_day_keys(Utc::now(), 14);
+    let start_date_14d = day_14_keys
+        .first()
+        .cloned()
+        .unwrap_or_else(|| start_date.clone());
     let day_14_set: HashSet<String> = day_14_keys.iter().cloned().collect();
 
     let mut discovered_per_project: HashMap<String, HashMap<ClientSource, u32>> = HashMap::new();
@@ -566,6 +570,55 @@ pub fn global_analytics_with_roots(
         })
         .collect();
 
+    // Build 14-day client activity breakdown directly from the same 14-day daily_client_chats
+    // window plus 14-day handoffs so Overview "客户端分布 (近 14 天)" matches "14 天对话趋势" exactly.
+    let mut handoffs_14d_map: HashMap<ClientSource, u32> = HashMap::new();
+    {
+        let mut stmt_ch14 = conn.prepare(
+            "SELECT client_source, COUNT(*)
+             FROM handoffs
+             WHERE substr(created_at, 1, 10) >= ?1
+             GROUP BY client_source",
+        )?;
+        for row in stmt_ch14.query_map([&start_date_14d], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?))
+        })? {
+            let (cs_str, cnt) = row?;
+            if let Some(cs) = ClientSource::from_db_str(&cs_str) {
+                *handoffs_14d_map.entry(cs).or_insert(0) += cnt;
+            }
+        }
+    }
+
+    let mut sessions_14d_map: HashMap<ClientSource, u32> = HashMap::new();
+    for pt in &daily_client_chats {
+        for (cs, cnt) in [
+            (ClientSource::Antigravity, pt.antigravity),
+            (ClientSource::Codex, pt.codex),
+            (ClientSource::Claude, pt.claude),
+            (ClientSource::T3, pt.t3),
+        ] {
+            if cnt > 0 {
+                let entry = sessions_14d_map.entry(cs).or_insert(0);
+                *entry = entry.saturating_add(cnt.min(u32::MAX as i64) as u32);
+            }
+        }
+    }
+
+    let client_activity_14d = ClientSource::ALL
+        .iter()
+        .map(|&cs| {
+            let handoffs = handoffs_14d_map.get(&cs).copied().unwrap_or(0);
+            let sessions = sessions_14d_map.get(&cs).copied().unwrap_or(0);
+            ClientActivityCount {
+                client_source: cs,
+                handoffs,
+                sessions,
+                total: handoffs.saturating_add(sessions),
+            }
+        })
+        .collect();
+
     Ok(EnrichedGlobalAnalyticsDto {
         base: GlobalAnalyticsDto {
             window_days: w,
@@ -579,6 +632,7 @@ pub fn global_analytics_with_roots(
             client_activity,
         },
         daily_client_chats,
+        client_activity_14d,
     })
 }
 

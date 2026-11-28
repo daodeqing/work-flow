@@ -68,6 +68,8 @@ pub struct EnrichedGlobalAnalyticsDto {
     pub base: GlobalAnalyticsDto,
     #[serde(default)]
     pub daily_client_chats: Vec<DailyClientChatPoint>,
+    #[serde(default)]
+    pub client_activity_14d: Vec<ClientActivityCount>,
 }
 
 impl std::ops::Deref for EnrichedGlobalAnalyticsDto {

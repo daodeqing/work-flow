@@ -4675,3 +4675,210 @@ async fn http_github_client_tunnels_through_http_connect_and_socks5_proxies() {
     http_proxy_srv.abort();
     socks_proxy_srv.abort();
 }
+
+#[tokio::test]
+async fn tauri_cors_origins_and_recent_achievements_open_prs_refresh() {
+    use wp_core::dto::github::{GitHubPrSummaryDto, GitHubRepoItemDto, GitHubRepoSnapshotDto};
+
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+
+    // Seed a project linked to a GitHub snapshot with 1 open PR + 1 merged PR
+    let now = chrono::Utc::now().to_rfc3339();
+    let proj = core
+        .create_project(wp_core::dto::projects::CreateProjectRequest {
+            name: "CORS Pulse Project".to_string(),
+            slug: Some("cors-pulse".to_string()),
+            description: None,
+            status: Some(wp_core::dto::common::ProjectStatus::InProgress),
+            next_action: None,
+            local_path: None,
+            quick_commands: vec![],
+        })
+        .unwrap();
+    core.update_project(
+        &proj.id,
+        wp_core::dto::projects::UpdateProjectRequest {
+            github_repo: Some(Some("alice/cors-pulse".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    core.save_github_repo_snapshot(&GitHubRepoSnapshotDto {
+        repo: GitHubRepoItemDto {
+            full_name: "alice/cors-pulse".to_string(),
+            name: "cors-pulse".to_string(),
+            owner: "alice".to_string(),
+            html_url: "https://github.com/alice/cors-pulse".to_string(),
+            description: None,
+            default_branch: "main".to_string(),
+            private: false,
+            stargazers_count: 1,
+            forks_count: 0,
+            open_issues_count: 0,
+            language: Some("Rust".to_string()),
+            pushed_at: Some(now.clone()),
+        },
+        branches_count: 2,
+        prs: vec![GitHubPrSummaryDto {
+            number: 7,
+            title: "Open Tauri CORS PR".to_string(),
+            state: "open".to_string(),
+            draft: false,
+            merged: false,
+            merged_at: None,
+            html_url: "https://github.com/alice/cors-pulse/pull/7".to_string(),
+            user_login: Some("alice".to_string()),
+            head_ref: Some("feat/tauri-cors".to_string()),
+            base_ref: Some("main".to_string()),
+            labels: vec![],
+            created_at: now.clone(),
+            updated_at: now.clone(),
+        }],
+        open_prs_count: 1,
+        merged_prs_count: 0,
+        issues: vec![],
+        open_issues_count: 0,
+        closed_issues_count: 0,
+        milestones: vec![],
+        ci_runs: vec![],
+        releases: vec![],
+        fetched_at: now,
+    })
+    .unwrap();
+
+    let app = build_router(AppState::new(core, None, true));
+
+    // 1. Verify all Tauri v2 + local loopback origins receive Access-Control-Allow-Origin
+    for origin in [
+        "tauri://localhost",
+        "http://tauri.localhost",
+        "https://tauri.localhost",
+        "http://127.0.0.1:18420",
+        "http://localhost:5173",
+    ] {
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri("/api/v1/health")
+            .header(header::ORIGIN, origin)
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .and_then(|v| v.to_str().ok()),
+            Some(origin),
+            "expected CORS allow-origin for {origin}"
+        );
+    }
+
+    // 2. Verify untrusted origin is NOT echoed in Access-Control-Allow-Origin
+    let untrusted_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/health")
+        .header(header::ORIGIN, "https://evil.example.com")
+        .body(Body::empty())
+        .unwrap();
+    let untrusted_resp = app.clone().oneshot(untrusted_req).await.unwrap();
+    assert!(
+        untrusted_resp
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .is_none(),
+        "untrusted origin must not receive Access-Control-Allow-Origin"
+    );
+
+    // 3. Verify preflight OPTIONS covers GET/POST/PUT/PATCH/DELETE, custom headers, and PNA
+    let preflight_req = Request::builder()
+        .method(Method::OPTIONS)
+        .uri("/api/v1/projects")
+        .header(header::ORIGIN, "http://tauri.localhost")
+        .header(header::ACCESS_CONTROL_REQUEST_METHOD, "PATCH")
+        .header(
+            header::ACCESS_CONTROL_REQUEST_HEADERS,
+            "content-type, x-wp-client",
+        )
+        .header("access-control-request-private-network", "true")
+        .body(Body::empty())
+        .unwrap();
+    let preflight_resp = app.clone().oneshot(preflight_req).await.unwrap();
+    assert_eq!(preflight_resp.status(), StatusCode::OK);
+    assert_eq!(
+        preflight_resp
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("http://tauri.localhost")
+    );
+    let methods = preflight_resp
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_METHODS)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    for expected in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+        assert!(
+            methods.contains(expected),
+            "preflight allow-methods '{methods}' missing {expected}"
+        );
+    }
+    let allow_headers_lc = preflight_resp
+        .headers()
+        .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    assert!(allow_headers_lc.contains("content-type"));
+    assert!(allow_headers_lc.contains("x-wp-client"));
+    assert_eq!(
+        preflight_resp
+            .headers()
+            .get("access-control-allow-private-network")
+            .and_then(|v| v.to_str().ok()),
+        Some("true")
+    );
+
+    // 4. Verify SSE /api/v1/events returns CORS header (do not collect infinite stream body)
+    let sse_req = Request::builder()
+        .method(Method::GET)
+        .uri("/api/v1/events")
+        .header(header::ORIGIN, "tauri://localhost")
+        .body(Body::empty())
+        .unwrap();
+    let sse_resp = app.clone().oneshot(sse_req).await.unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert_eq!(
+        sse_resp
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|v| v.to_str().ok()),
+        Some("tauri://localhost")
+    );
+    assert!(sse_resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|ct| ct.contains("text/event-stream")));
+
+    // 5. Verify GET /api/v1/achievements/recent?refresh=true returns open_prs & open_prs_count
+    let (st, pulse) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/achievements/recent?days=14&limit=20&refresh=true",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pulse["stats"]["open_prs_count"], 1);
+    let open_prs = pulse["open_prs"].as_array().unwrap();
+    assert_eq!(open_prs.len(), 1);
+    assert_eq!(open_prs[0]["item"]["kind"], "pr_open");
+    assert_eq!(open_prs[0]["item"]["badge"], "#7");
+
+    // 6. Verify GET /api/v1/analytics/global exposes client_activity_14d
+    let (st, ga) = send_req(&app, Method::GET, "/api/v1/analytics/global", None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(ga["client_activity_14d"].is_array());
+}
