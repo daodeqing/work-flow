@@ -1,0 +1,88 @@
+/* Embedded Work Flow host overrides for EasyCLIProxyAPI */
+:root {
+  display: block;
+  width: 100%;
+  height: calc(100vh - 57px);
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.app-shell {
+  height: 100%;
+  min-height: 0;
+}
+
+.sidebar {
+  height: 100%;
+}
+
+.app-error-boundary {
+  min-height: 100%;
+}
+
+.ecpa-embed-loading {
+  display: grid;
+  height: 100%;
+  place-items: center;
+  padding: 24px;
+  background: var(--color-workspace);
+  color: var(--color-text-secondary);
+}
+
+.ecpa-mcp-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.ecpa-mcp-scope-switcher {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+}
+
+.ecpa-mcp-scope-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: var(--font-size-meta);
+  font-weight: var(--font-weight-medium);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.ecpa-mcp-scope-btn:hover {
+  color: var(--color-text-primary);
+}
+
+.ecpa-mcp-scope-btn.active {
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--tab-shadow-active, var(--shadow-xs));
+}
+
+.ecpa-workflow-embed-panel {
+  width: 100%;
+  min-width: 0;
+  padding: 20px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 14px;
+  background: #f7f8fa;
+  color: #0f172a;
+  color-scheme: light;
+  box-shadow: var(--shadow-sm);
+}
