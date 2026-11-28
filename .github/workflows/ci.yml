@@ -248,7 +248,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build WorkPlatform.exe and wp-mcp.exe
-        run: cargo build --release -p wp-desktop -p wp-mcp
+        run: cargo build --release -p wp-desktop -p wp-mcp --features wp-desktop/custom-protocol
 
       - name: Upload Windows desktop artifacts
         uses: actions/upload-artifact@v4
