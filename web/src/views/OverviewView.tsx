@@ -697,7 +697,7 @@ export function OverviewView({
                   : tx('暂无近期交付', 'No shipped items yet')}
               </div>
             ) : (
-              <div className="divide-y divide-[#EEF2F7]">
+              <div className="relative divide-y divide-[#EEF2F7]">
                 <AnimatePresence initial={false} mode="popLayout">
                   {visiblePulseItems.map((row) => {
                     const refBadge = formatAchievementRefBadge(row.item);

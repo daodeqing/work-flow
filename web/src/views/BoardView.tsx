@@ -2041,7 +2041,7 @@ export function BoardView({
         <AnimatePresence>
           {drawerVisible && selectedProject && (
             <motion.aside
-              key={selectedProject.id}
+              key="project-detail-drawer"
               data-testid="project-detail-drawer"
               initial={{ opacity: 0, x: 22 }}
               animate={{ opacity: 1, x: 0, transition: SPRING_DRAWER_TRANSITION }}

@@ -30,9 +30,9 @@ export const SPRING_DRAWER_TRANSITION = {
   mass: 0.85,
 };
 
-/** Snappy 80ms exit transition so Escape-dismissal finishes well within 120ms E2E checks. */
+/** Snappy 50ms exit transition so Escape-dismissal finishes well within 100-120ms CI E2E checks. */
 export const FAST_EXIT_TRANSITION = {
-  duration: 0.08,
+  duration: 0.05,
   ease: [0.22, 1, 0.36, 1] as const,
 };
 
