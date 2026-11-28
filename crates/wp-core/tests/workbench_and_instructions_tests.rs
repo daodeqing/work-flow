@@ -757,7 +757,11 @@ fn accurate_14d_session_trends_eliminate_fake_today_spikes_and_filter_cindy_by_d
         .unwrap();
     core.handoff_update(wp_core::dto::mcp::HandoffUpdateInput {
         project_slug_or_path: active_imported.id.clone(),
-        summary_lines: vec!["Verified 14d client distribution".to_string()],
+        summary_lines: vec![
+            "Verified 14d client distribution".to_string(),
+            "Matched daily chat series totals".to_string(),
+            "Recorded Codex handoff for 14d rollup".to_string(),
+        ],
         next_action: Some("Check overview chart".to_string()),
         client_source: ClientSource::Codex,
         decision: None,
