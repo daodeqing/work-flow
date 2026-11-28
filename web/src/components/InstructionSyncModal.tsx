@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRightLeft, Check, Plus, ShieldCheck, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { hubApi } from '../api/client';
 import { useI18n } from '../i18n';
 import type { ClientInstructionDto, PrimaryClient } from '../types/api';
@@ -8,6 +9,7 @@ import { PRIMARY_CLIENT_IDS } from '../utils/projects';
 import { CLIENT_BRAND_THEMES } from './StatusBadge';
 import { Button } from './ui/Button';
 import { useModalLayer } from './ui/modalStack';
+import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
 export interface InstructionSyncModalProps {
   open: boolean;
@@ -28,16 +30,21 @@ export function InstructionSyncModal({
   onSynced,
   onNotice,
 }: InstructionSyncModalProps) {
-  if (!open) return null;
-  return (
-    <InstructionSyncDialog
-      clients={clients}
-      initialSource={initialSource}
-      customDraftContent={customDraftContent}
-      onClose={onClose}
-      onSynced={onSynced}
-      onNotice={onNotice}
-    />
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <InstructionSyncDialog
+          key="instruction-sync-dialog"
+          clients={clients}
+          initialSource={initialSource}
+          customDraftContent={customDraftContent}
+          onClose={onClose}
+          onSynced={onSynced}
+          onNotice={onNotice}
+        />
+      )}
+    </AnimatePresence>,
+    document.body,
   );
 }
 
@@ -141,19 +148,25 @@ function InstructionSyncDialog({
     }
   };
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 px-3 py-4 sm:px-6"
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+      className="fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-4 sm:px-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
+      <motion.div
         data-testid="instruction-sync-modal"
         role="dialog"
         aria-modal="true"
         aria-label={tx('同步个人指令', 'Sync Instructions')}
-        className="panel-enter relative flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
+        exit={{ opacity: 0, scale: 0.97, y: 4, transition: FAST_EXIT_TRANSITION }}
+        className="relative flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
       >
         <div className="flex items-center justify-between gap-2 border-b border-[#E3E8F0] bg-[#FAFBFD] px-5 py-3.5">
           <div className="flex items-center gap-2.5">
@@ -333,8 +346,7 @@ function InstructionSyncDialog({
             </Button>
           </div>
         </form>
-      </div>
-    </div>,
-    document.body,
+      </motion.div>
+    </motion.div>
   );
 }

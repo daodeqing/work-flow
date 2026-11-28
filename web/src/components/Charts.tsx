@@ -1,6 +1,7 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { animate } from 'animejs/animation';
 import { stagger } from 'animejs/utils';
+import Ola from 'ola';
 import { useI18n } from '../i18n';
 import type {
   ClientActivityCount,
@@ -184,16 +185,20 @@ export function StatusDistributionChart({
   useEffect(() => {
     const el = svgRef.current;
     if (!el || prefersReducedMotion()) return;
-    const segs = el.querySelectorAll<SVGCircleElement>('.donut-seg-anim');
+    const segs = Array.from(el.querySelectorAll<SVGCircleElement>('.donut-seg-anim'));
     if (segs.length === 0) return;
-    const anim = animate(segs, {
-      opacity: [0.25, 1],
-      duration: 340,
-      delay: stagger(40),
-      ease: 'outCubic',
+    const anims = segs.map((seg, idx) => {
+      const targetOffset = Number(seg.dataset.targetOffset ?? '0');
+      return animate(seg, {
+        strokeDashoffset: [targetOffset + 26, targetOffset],
+        opacity: [0.22, 1],
+        duration: 460,
+        delay: idx * 55,
+        ease: 'outCubic',
+      });
     });
     return () => {
-      anim.pause();
+      for (const a of anims) a.pause();
     };
   }, [total]);
 
@@ -286,6 +291,7 @@ export function StatusDistributionChart({
                       strokeLinecap="round"
                       strokeDasharray={`${seg.arcLen} ${circumference}`}
                       strokeDashoffset={seg.dashOffset}
+                      data-target-offset={seg.dashOffset}
                       opacity={dimmed ? 0.35 : 1}
                       className="donut-segment donut-seg-anim cursor-pointer"
                       onMouseEnter={() => setHovered(seg.key)}
@@ -405,6 +411,18 @@ export function ActivityTimelineChart({
   const uid = useId().replace(/:/g, '');
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [focusClient, setFocusClient] = useState<'all' | PrimaryClient>('all');
+  const svgRef = useRef<SVGSVGElement>(null);
+  const guideLineRef = useRef<SVGLineElement>(null);
+  const tooltipGroupRef = useRef<SVGGElement>(null);
+  const scrubberRef = useRef<
+    (Record<'x' | 'alpha', number> & {
+      get: (name: 'x' | 'alpha', now?: Date) => number;
+      set: (values: Record<'x' | 'alpha', number>, time?: number) => void;
+    }) | null
+  >(null);
+  const scrubberTargetRef = useRef({ x: 34, alpha: 0 });
+  const scrubberRafRef = useRef<number | null>(null);
+  const lastHoveredDayRef = useRef<NormalizedDayPoint | null>(null);
 
   const days = useMemo<NormalizedDayPoint[]>(() => {
     const fallbackDates = fallbackLastNDates(14);
@@ -576,7 +594,111 @@ export function ActivityTimelineChart({
   );
 
   const hoveredDay = hoverIdx !== null ? days[hoverIdx] ?? null : null;
-  const hoveredX = hoverIdx !== null ? chartLeft + hoverIdx * stepX : null;
+  if (hoveredDay) {
+    lastHoveredDayRef.current = hoveredDay;
+  }
+  const displayHoveredDay = hoveredDay ?? lastHoveredDayRef.current;
+
+  // animejs v4 staggered SVG path draw-in for multi-client splines
+  useEffect(() => {
+    const svgEl = svgRef.current;
+    if (!svgEl || prefersReducedMotion() || clientSums.grandTotal === 0) return;
+    const paths = svgEl.querySelectorAll<SVGPathElement>('.spline-draw-path');
+    if (paths.length === 0) return;
+    const anim = animate(paths, {
+      strokeDashoffset: [104, 0],
+      opacity: [0.3, 1],
+      duration: 540,
+      delay: stagger(70),
+      ease: 'outCubic',
+    });
+    return () => {
+      anim.pause();
+      paths.forEach((p) => {
+        p.style.strokeDashoffset = '0';
+        p.style.opacity = '';
+      });
+    };
+  }, [clientSums.grandTotal, focusClient]);
+
+  // Self-stopping ola physics loop for silky SVG crosshair + tooltip scrubbing
+  const startScrubberLoop = useCallback(() => {
+    if (scrubberRafRef.current !== null) return;
+    const tick = () => {
+      const sp = scrubberRef.current;
+      if (!sp) {
+        scrubberRafRef.current = null;
+        return;
+      }
+      const cx = sp.get('x');
+      const ca = sp.get('alpha');
+      if (guideLineRef.current) {
+        guideLineRef.current.setAttribute('x1', cx.toFixed(1));
+        guideLineRef.current.setAttribute('x2', cx.toFixed(1));
+        guideLineRef.current.setAttribute('opacity', (ca * 0.75).toFixed(3));
+      }
+      if (tooltipGroupRef.current) {
+        const clampedX = Math.min(Math.max(cx, chartLeft + 92), chartRight - 92);
+        tooltipGroupRef.current.setAttribute(
+          'transform',
+          `translate(${clampedX.toFixed(1)}, ${chartTop + 2})`,
+        );
+        tooltipGroupRef.current.setAttribute('opacity', ca.toFixed(3));
+      }
+      const tgt = scrubberTargetRef.current;
+      if (Math.abs(cx - tgt.x) < 0.35 && Math.abs(ca - tgt.alpha) < 0.01) {
+        if (guideLineRef.current) {
+          guideLineRef.current.setAttribute('x1', tgt.x.toFixed(1));
+          guideLineRef.current.setAttribute('x2', tgt.x.toFixed(1));
+          guideLineRef.current.setAttribute('opacity', (tgt.alpha * 0.75).toFixed(3));
+        }
+        if (tooltipGroupRef.current) {
+          const clampedX = Math.min(Math.max(tgt.x, chartLeft + 92), chartRight - 92);
+          tooltipGroupRef.current.setAttribute(
+            'transform',
+            `translate(${clampedX.toFixed(1)}, ${chartTop + 2})`,
+          );
+          tooltipGroupRef.current.setAttribute('opacity', tgt.alpha.toFixed(3));
+        }
+        scrubberRafRef.current = null;
+        return;
+      }
+      scrubberRafRef.current = window.requestAnimationFrame(tick);
+    };
+    scrubberRafRef.current = window.requestAnimationFrame(tick);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (scrubberRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubberRafRef.current);
+        scrubberRafRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (hoverIdx !== null) {
+      const targetX = chartLeft + hoverIdx * stepX;
+      if (!scrubberRef.current) {
+        scrubberRef.current = Ola({ x: targetX, alpha: 0 }, 150);
+      }
+      scrubberTargetRef.current = { x: targetX, alpha: 1 };
+      if (prefersReducedMotion()) {
+        scrubberRef.current.set({ x: targetX, alpha: 1 }, 1);
+      } else {
+        scrubberRef.current.set({ x: targetX, alpha: 1 }, 145);
+      }
+      startScrubberLoop();
+    } else if (scrubberRef.current) {
+      scrubberTargetRef.current = { ...scrubberTargetRef.current, alpha: 0 };
+      scrubberRef.current.set(
+        { x: scrubberTargetRef.current.x, alpha: 0 },
+        prefersReducedMotion() ? 1 : 140,
+      );
+      startScrubberLoop();
+    }
+  }, [hoverIdx, startScrubberLoop, stepX]);
 
   return (
     <div data-testid="multi-client-spline-chart" className="space-y-3 select-none">
@@ -624,6 +746,7 @@ export function ActivityTimelineChart({
       </div>
 
       <svg
+        ref={svgRef}
         viewBox="0 0 564 214"
         className="w-full h-[212px] min-h-[204px] block overflow-visible"
         role="img"
@@ -690,7 +813,9 @@ export function ActivityTimelineChart({
                 stroke={`url(#${uid}-total-stroke)`}
                 strokeWidth="2.4"
                 strokeLinecap="round"
-                className="chat-line-draw"
+                strokeDasharray="104"
+                strokeDashoffset="0"
+                className="spline-draw-path"
               />
             )}
             {clientSums.hasClientBreakdown && (
@@ -753,25 +878,27 @@ export function ActivityTimelineChart({
                 strokeWidth={isFocused ? '2.5' : '2.1'}
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className="chat-line-draw"
+                strokeDasharray="104"
+                strokeDashoffset="0"
+                className="spline-draw-path"
               />
             </g>
           );
         })}
 
-        {/* Vertical interactive hover guide line */}
-        {hoveredX !== null && (
-          <line
-            x1={hoveredX}
-            y1={chartTop}
-            x2={hoveredX}
-            y2={chartBottom}
-            stroke="#3B82F6"
-            strokeWidth="1.2"
-            strokeDasharray="3 3"
-            opacity="0.7"
-          />
-        )}
+        {/* Vertical interactive ola-interpolated hover guide line */}
+        <line
+          ref={guideLineRef}
+          x1={chartLeft}
+          y1={chartTop}
+          x2={chartLeft}
+          y2={chartBottom}
+          stroke="#2563EB"
+          strokeWidth="1.25"
+          strokeDasharray="3 3"
+          opacity="0"
+          className="pointer-events-none"
+        />
 
         {/* Active data dots on curves */}
         {days.map((day, idx) => {
@@ -855,45 +982,49 @@ export function ActivityTimelineChart({
           );
         })}
 
-        {/* Floating Glass Pill Tooltip */}
-        {hoveredDay && hoveredX !== null && (
-          <g
-            transform={`translate(${Math.min(Math.max(hoveredX, chartLeft + 92), chartRight - 92)}, ${chartTop + 2})`}
-            className="pointer-events-none"
-          >
-            <rect
-              x="-90"
-              y="0"
-              width="180"
-              height={clientSums.hasClientBreakdown ? '38' : '22'}
-              rx="8"
-              fill="#0F172A"
-              opacity="0.93"
-            />
-            <text
-              x="0"
-              y="14"
-              textAnchor="middle"
-              fill="#FFFFFF"
-              fontSize="10.5"
-              fontWeight="700"
-            >
-              {`${hoveredDay.dateLabel} · ${tx('合计', 'Total')} ${hoveredDay.total} ${tx('次对话', 'chats')}`}
-            </text>
-            {clientSums.hasClientBreakdown && (
+        {/* Floating Ink Pill Tooltip — smoothly scrubbed via ola physics */}
+        <g
+          ref={tooltipGroupRef}
+          transform={`translate(${chartLeft + 92}, ${chartTop + 2})`}
+          opacity="0"
+          className="pointer-events-none"
+        >
+          {displayHoveredDay && (
+            <>
+              <rect
+                x="-90"
+                y="0"
+                width="180"
+                height={clientSums.hasClientBreakdown ? '38' : '22'}
+                rx="8"
+                fill="#0F172A"
+                opacity="0.94"
+              />
               <text
                 x="0"
-                y="29"
+                y="14"
                 textAnchor="middle"
-                fill="#CBD5E1"
-                fontSize="9.5"
-                fontWeight="500"
+                fill="#FFFFFF"
+                fontSize="10.5"
+                fontWeight="700"
               >
-                {`AG ${hoveredDay.antigravity} · GPT ${hoveredDay.codex} · Claude ${hoveredDay.claude} · T3 ${hoveredDay.t3}`}
+                {`${displayHoveredDay.dateLabel} · ${tx('合计', 'Total')} ${displayHoveredDay.total} ${tx('次对话', 'chats')}`}
               </text>
-            )}
-          </g>
-        )}
+              {clientSums.hasClientBreakdown && (
+                <text
+                  x="0"
+                  y="29"
+                  textAnchor="middle"
+                  fill="#CBD5E1"
+                  fontSize="9.5"
+                  fontWeight="500"
+                >
+                  {`AG ${displayHoveredDay.antigravity} · GPT ${displayHoveredDay.codex} · Claude ${displayHoveredDay.claude} · T3 ${displayHoveredDay.t3}`}
+                </text>
+              )}
+            </>
+          )}
+        </g>
       </svg>
     </div>
   );

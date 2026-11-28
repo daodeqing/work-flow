@@ -15,6 +15,15 @@ import {
   StalledBadge,
   StatusAnimatedIcon,
 } from './StatusBadge';
+import { OlaSpotlightSurface } from './ui/OlaSpotlight';
+
+const STATUS_SPOT_RGB: Record<ProjectStatus, string> = {
+  in_progress: '37 99 235',
+  incubating: '124 58 237',
+  completed: '5 150 105',
+  paused: '217 119 6',
+  archived: '100 116 139',
+};
 
 const ALL_STATUSES: ProjectStatus[] = [
   'in_progress',
@@ -118,7 +127,10 @@ export function ProjectShowcaseCard({
         <div className={`h-full w-full ${theme.barCls}`} />
       </div>
 
-      <div className="relative z-10 p-4 space-y-2.5 flex-1 flex flex-col">
+      <OlaSpotlightSurface
+        spotRgb={STATUS_SPOT_RGB[project.status] ?? '37 99 235'}
+        className="relative z-10 p-4 space-y-2.5 flex-1 flex flex-col rounded-2xl"
+      >
         {/* Row 1: SVG Project Portrait + Name + Status Pill */}
         <div className="flex items-center justify-between gap-2.5 min-w-0">
           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -357,7 +369,7 @@ export function ProjectShowcaseCard({
             label={`${project.name} ${tx('近7天聊天次数', '7d chat count')}`}
           />
         </div>
-      </div>
+      </OlaSpotlightSurface>
     </article>
   );
 }

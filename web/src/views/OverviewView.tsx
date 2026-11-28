@@ -3,9 +3,9 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpDown,
+  Clock,
   ExternalLink,
   Flag,
-  FolderKanban,
   GitPullRequest,
   Layers,
   Radar,
@@ -13,8 +13,8 @@ import {
   Sparkles,
   Tag,
 } from 'lucide-react';
-import { motion } from 'motion/react';
-import { hubApi } from '../api/client';
+import { AnimatePresence, motion } from 'motion/react';
+import { hubApi, openExternalUrl } from '../api/client';
 import {
   AchievementBadge,
   formatAchievementRefBadge,
@@ -34,7 +34,14 @@ import {
   StatusAnimatedIcon,
 } from '../components/StatusBadge';
 import { Button, OdometerNumber } from '../components/ui/Button';
-import { SPRING_PILL_TRANSITION, useCardStagger } from '../components/ui/motion';
+import { LottieEmptyOrbit, LottieSuccessBurst } from '../components/ui/LottieMicro';
+import { OlaSpotlightSurface } from '../components/ui/OlaSpotlight';
+import {
+  FAST_EXIT_TRANSITION,
+  SPRING_CARD_LAYOUT,
+  SPRING_PILL_TRANSITION,
+  useCardStagger,
+} from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type {
   AchievementKind,
@@ -61,10 +68,23 @@ const FILTER_STATUSES: ('all' | ProjectStatus)[] = [
 
 type PulseFilter = 'all' | AchievementKind;
 
+function formatLastSynced(iso: string | null | undefined, lang: 'zh' | 'en'): string | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (Number.isNaN(ts)) return null;
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return lang === 'zh' ? '刚刚同步' : 'Synced just now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return lang === 'zh' ? `${mins} 分钟前同步` : `Synced ${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  return lang === 'zh' ? `${hrs} 小时前同步` : `Synced ${hrs}h ago`;
+}
+
 interface OverviewViewProps {
   analytics: GlobalAnalyticsDto | null;
   projects: ProjectDto[];
   shippedPulse?: GlobalShippedPulseDto | null;
+  lastSyncAt?: string | null;
   onOpenProject: (project: ProjectDto) => void;
   onGoBoard: () => void;
   onOpenDiscovery: () => void;
@@ -76,18 +96,20 @@ export function OverviewView({
   analytics,
   projects,
   shippedPulse,
+  lastSyncAt,
   onOpenProject,
   onGoBoard,
   onOpenDiscovery,
   onRefresh,
   onNotice,
 }: OverviewViewProps) {
-  const { tx, statusLabel } = useI18n();
+  const { tx, lang, statusLabel } = useI18n();
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
   const [sortMode, setSortMode] = useState<ProjectSortMode>('smart');
   const [pulseFilter, setPulseFilter] = useState<PulseFilter>('all');
   const [clientRange, setClientRange] = useState<'14d' | 'all' | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshPulseKey, setRefreshPulseKey] = useState(0);
 
   const rootRef = useRef<HTMLDivElement>(null);
   // Subtle initial entrance on mount only — never re-fade cards on filter/sort clicks
@@ -219,6 +241,7 @@ export function OverviewView({
         ghSynced = ghRes?.synced ?? 0;
       }
       await onRefresh({ force: true });
+      setRefreshPulseKey((prev) => prev + 1);
       onNotice(
         ghSynced > 0
           ? tx(
@@ -252,11 +275,13 @@ export function OverviewView({
   const sharePct = (count: number) =>
     totalProjects > 0 ? `${Math.round((count / totalProjects) * 100)}%` : '0%';
 
+  const syncLabel = formatLastSynced(lastSyncAt ?? shippedPulse?.generated_at, lang);
+
   return (
     <div ref={rootRef} className="space-y-6">
-      {/* Unified Single-Row Masthead */}
+      {/* Decluttered Studio Masthead (no duplicate topbar Discover/Projects buttons) */}
       <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-wrap items-center gap-3 min-w-0">
           <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[#0F172A]">
             {tx('总览', 'Overview')}
           </h1>
@@ -268,7 +293,17 @@ export function OverviewView({
           </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2.5">
+          {syncLabel && (
+            <span className="hidden md:inline-flex items-center gap-1.5 text-[12px] font-medium text-[#64748B] tabular-nums">
+              {refreshPulseKey > 0 ? (
+                <LottieSuccessBurst playKey={refreshPulseKey} size={18} />
+              ) : (
+                <Clock className="h-3.5 w-3.5 text-[#94A3B8]" />
+              )}
+              <span>{syncLabel}</span>
+            </span>
+          )}
           <Button
             data-testid="overview-refresh-btn"
             variant="secondary"
@@ -283,43 +318,27 @@ export function OverviewView({
           >
             {refreshing ? tx('刷新中…', 'Refreshing...') : tx('刷新', 'Refresh')}
           </Button>
-          <Button
-            data-testid="overview-discover-btn"
-            variant="secondary"
-            size="sm"
-            leadingIcon={<Radar className="h-3.5 w-3.5 text-[#2563EB]" />}
-            onClick={onOpenDiscovery}
-          >
-            {tx('扫描项目', 'Discover')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<FolderKanban className="h-3.5 w-3.5 text-[#475569]" />}
-            onClick={onGoBoard}
-          >
-            {tx('项目', 'Projects')}
-          </Button>
         </div>
       </div>
 
-      {/* 5 Clean Architectural KPI Tiles */}
+      {/* 5 Architectural KPI Tiles with Ola Physics Hover Spotlight */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-        <div
+        <OlaSpotlightSurface
+          spotRgb="37 99 235"
           onClick={() => setStatusFilter('all')}
           className={`stagger-card surface-card card-interactive relative overflow-hidden cursor-pointer rounded-2xl border p-5 ${
             statusFilter === 'all' ? 'border-[#2563EB] ring-1 ring-[#2563EB]/25' : 'border-[#E3E8F0]'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="relative z-10 flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-[#475569]">
               {tx('全部项目', 'All Projects')}
             </span>
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#F1F4F9] text-[#2563EB]">
+            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#EFF6FF] text-[#2563EB]">
               <Layers className="h-3.5 w-3.5" />
             </span>
           </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
+          <div className="relative z-10 mt-3 flex items-baseline justify-between gap-2">
             <span className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-[#0F172A]">
               <OdometerNumber value={totalProjects} />
             </span>
@@ -327,9 +346,10 @@ export function OverviewView({
               {tx('100%', '100%')}
             </span>
           </div>
-        </div>
+        </OlaSpotlightSurface>
 
-        <div
+        <OlaSpotlightSurface
+          spotRgb="37 99 235"
           onClick={() => setStatusFilter((s) => (s === 'in_progress' ? 'all' : 'in_progress'))}
           className={`stagger-card surface-card card-interactive relative overflow-hidden cursor-pointer rounded-2xl border p-5 ${
             statusFilter === 'in_progress'
@@ -337,7 +357,7 @@ export function OverviewView({
               : 'border-[#E3E8F0]'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="relative z-10 flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-[#475569]">
               {statusLabel('in_progress')}
             </span>
@@ -347,7 +367,7 @@ export function OverviewView({
               <StatusAnimatedIcon status="in_progress" size="sm" />
             </span>
           </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
+          <div className="relative z-10 mt-3 flex items-baseline justify-between gap-2">
             <span className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-[#0F172A]">
               <OdometerNumber value={statusCounts.in_progress} />
             </span>
@@ -355,9 +375,10 @@ export function OverviewView({
               {sharePct(statusCounts.in_progress)}
             </span>
           </div>
-        </div>
+        </OlaSpotlightSurface>
 
-        <div
+        <OlaSpotlightSurface
+          spotRgb="124 58 237"
           onClick={() => setStatusFilter((s) => (s === 'incubating' ? 'all' : 'incubating'))}
           className={`stagger-card surface-card card-interactive relative overflow-hidden cursor-pointer rounded-2xl border p-5 ${
             statusFilter === 'incubating'
@@ -365,7 +386,7 @@ export function OverviewView({
               : 'border-[#E3E8F0]'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="relative z-10 flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-[#475569]">
               {statusLabel('incubating')}
             </span>
@@ -375,7 +396,7 @@ export function OverviewView({
               <StatusAnimatedIcon status="incubating" size="sm" />
             </span>
           </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
+          <div className="relative z-10 mt-3 flex items-baseline justify-between gap-2">
             <span className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-[#0F172A]">
               <OdometerNumber value={statusCounts.incubating} />
             </span>
@@ -383,9 +404,10 @@ export function OverviewView({
               {sharePct(statusCounts.incubating)}
             </span>
           </div>
-        </div>
+        </OlaSpotlightSurface>
 
-        <div
+        <OlaSpotlightSurface
+          spotRgb="5 150 105"
           onClick={() => setStatusFilter((s) => (s === 'completed' ? 'all' : 'completed'))}
           className={`stagger-card surface-card card-interactive relative overflow-hidden cursor-pointer rounded-2xl border p-5 ${
             statusFilter === 'completed'
@@ -393,7 +415,7 @@ export function OverviewView({
               : 'border-[#E3E8F0]'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="relative z-10 flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-[#475569]">
               {statusLabel('completed')}
             </span>
@@ -403,7 +425,7 @@ export function OverviewView({
               <StatusAnimatedIcon status="completed" size="sm" />
             </span>
           </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
+          <div className="relative z-10 mt-3 flex items-baseline justify-between gap-2">
             <span className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-[#0F172A]">
               <OdometerNumber value={statusCounts.completed} />
             </span>
@@ -411,14 +433,15 @@ export function OverviewView({
               {sharePct(statusCounts.completed)}
             </span>
           </div>
-        </div>
+        </OlaSpotlightSurface>
 
-        <div
+        <OlaSpotlightSurface
+          spotRgb={stalledProjects > 0 ? '225 29 72' : '109 40 217'}
           className={`stagger-card surface-card card-interactive relative overflow-hidden rounded-2xl border p-5 col-span-2 sm:col-span-1 ${
             stalledProjects > 0 ? 'border-[#FDA4AF]' : 'border-[#E3E8F0]'
           }`}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="relative z-10 flex items-center justify-between gap-2">
             <span className="text-[13px] font-medium text-[#475569]">
               {stalledProjects > 0 ? tx('停滞', 'Stalled') : tx('灵感', 'Ideas')}
             </span>
@@ -436,7 +459,7 @@ export function OverviewView({
               )}
             </span>
           </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
+          <div className="relative z-10 mt-3 flex items-baseline justify-between gap-2">
             <span
               className={`text-[30px] font-semibold leading-none tracking-[-0.03em] ${
                 stalledProjects > 0 ? 'text-[#BE123C]' : 'text-[#0F172A]'
@@ -448,7 +471,7 @@ export function OverviewView({
               {stalledProjects > 0 ? tx('预警', 'Alert') : tx('待处理', 'Inbox')}
             </span>
           </div>
-        </div>
+        </OlaSpotlightSurface>
       </div>
 
       {/* 3 Cohesive Analytical Charts */}
@@ -541,7 +564,7 @@ export function OverviewView({
                         layoutId="overview-client-range-pill"
                         aria-hidden="true"
                         transition={SPRING_PILL_TRANSITION}
-                        className="pointer-events-none absolute inset-0 rounded-md border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                        className="pointer-events-none absolute inset-0 rounded-md bg-white shadow-[0_1px_2px_rgb(15_23_42/0.09)]"
                       />
                     )}
                     <span className="relative z-10">{tx(opt.zh, opt.en)}</span>
@@ -620,7 +643,7 @@ export function OverviewView({
                 </div>
               </div>
 
-              <div className="relative inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
+              <div className="relative inline-flex flex-wrap items-center gap-0.5 rounded-xl bg-[#F1F5F9]/90 p-1 ring-1 ring-inset ring-[#E2E8F0]/80">
                 {(
                   [
                     { id: 'all', zh: '全部', en: 'All' },
@@ -650,7 +673,7 @@ export function OverviewView({
                           layoutId="overview-pulse-pill"
                           aria-hidden="true"
                           transition={SPRING_PILL_TRANSITION}
-                          className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                          className="pointer-events-none absolute inset-0 rounded-lg bg-white shadow-[0_1px_3px_rgb(15_23_42/0.08)]"
                         />
                       )}
                       <span className="relative z-10 inline-flex items-center gap-1">
@@ -674,95 +697,110 @@ export function OverviewView({
                   : tx('暂无近期交付', 'No shipped items yet')}
               </div>
             ) : (
-              <div className="divide-y divide-[#EEF2F7]">
-                {visiblePulseItems.map((row) => {
-                  const refBadge = formatAchievementRefBadge(row.item);
-                  const dateLabel = formatAchievementShortDate(row.item.timestamp);
-                  const matchedProject = projects.find((p) => p.id === row.project_id);
-                  const isOpenPr = row.item.kind === 'pr_open';
-                  return (
-                    <div
-                      key={`${row.project_id}:${row.item.id}`}
-                      className={`flex flex-wrap items-center justify-between gap-2.5 py-2.5 ${
-                        isOpenPr ? 'bg-[#ECFDF5]/35 -mx-2 px-2 rounded-lg' : ''
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                        <AchievementBadge kind={row.item.kind} scope={row.item.scope} />
-                        {refBadge && (
-                          <span className="rounded bg-[#F1F4F9] px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-[#334155]">
-                            {refBadge}
+              <div className="relative divide-y divide-[#EEF2F7]">
+                <AnimatePresence initial={false} mode="popLayout">
+                  {visiblePulseItems.map((row) => {
+                    const refBadge = formatAchievementRefBadge(row.item);
+                    const dateLabel = formatAchievementShortDate(row.item.timestamp);
+                    const matchedProject = projects.find((p) => p.id === row.project_id);
+                    const isOpenPr = row.item.kind === 'pr_open';
+                    const itemUrl = row.item.url;
+                    return (
+                      <motion.div
+                        key={`${row.project_id}:${row.item.id}`}
+                        layout="position"
+                        initial={{ opacity: 0, y: 4 }}
+                        animate={{ opacity: 1, y: 0, transition: { duration: 0.16 } }}
+                        exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+                        className={`flex flex-wrap items-center justify-between gap-2.5 py-2.5 ${
+                          isOpenPr ? 'bg-[#ECFDF5]/35 -mx-2 px-2 rounded-lg' : ''
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                          <AchievementBadge kind={row.item.kind} scope={row.item.scope} />
+                          {refBadge && (
+                            <span className="rounded bg-[#F1F4F9] px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-[#334155]">
+                              {refBadge}
+                            </span>
+                          )}
+                          {itemUrl ? (
+                            <a
+                              href={itemUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              title={itemUrl}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void openExternalUrl(itemUrl);
+                              }}
+                              className="inline-flex items-center gap-1 text-[13.5px] font-medium text-[#0F172A] hover:text-[#2563EB] hover:underline min-w-0 max-w-full"
+                            >
+                              <span className="truncate">{row.item.title}</span>
+                              <ExternalLink className="h-3 w-3 shrink-0 text-[#64748B]" />
+                            </a>
+                          ) : (
+                            <span className="text-[13.5px] font-medium text-[#0F172A] truncate">
+                              {row.item.title}
+                            </span>
+                          )}
+                          <span className="rounded-md border border-[#E3E8F0] bg-[#FAFBFD] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] truncate max-w-[160px]">
+                            {row.project_name}
                           </span>
-                        )}
-                        {row.item.url ? (
-                          <a
-                            href={row.item.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            title={row.item.url}
-                            className="inline-flex items-center gap-1 text-[13.5px] font-medium text-[#0F172A] hover:text-[#2563EB] hover:underline min-w-0 max-w-full"
-                          >
-                            <span className="truncate">{row.item.title}</span>
-                            <ExternalLink className="h-3 w-3 shrink-0 text-[#64748B]" />
-                          </a>
-                        ) : (
-                          <span className="text-[13.5px] font-medium text-[#0F172A] truncate">
-                            {row.item.title}
-                          </span>
-                        )}
-                        <span className="rounded-md border border-[#E3E8F0] bg-[#FAFBFD] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] truncate max-w-[160px]">
-                          {row.project_name}
-                        </span>
-                      </div>
+                        </div>
 
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {(row.item.additions !== null || row.item.deletions !== null) && (
-                          <span className="font-mono text-[11.5px] tabular-nums">
-                            {row.item.additions !== null && (
-                              <span className="text-[#059669]">+{row.item.additions}</span>
-                            )}
-                            {row.item.deletions !== null && (
-                              <span className="ml-1 text-[#DC2626]">-{row.item.deletions}</span>
-                            )}
-                          </span>
-                        )}
-                        {dateLabel && (
-                          <span className="text-[12px] text-[#526074] tabular-nums">
-                            {dateLabel}
-                          </span>
-                        )}
-                        {row.item.url && (
-                          <a
-                            href={row.item.url}
-                            target="_blank"
-                            rel="noreferrer"
-                            aria-label={tx('在 GitHub 打开', 'Open on GitHub')}
-                            title={tx('在 GitHub 打开', 'Open on GitHub')}
-                            className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#E3E8F0] bg-white px-2 py-0.5 text-[11.5px] font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8]"
-                          >
-                            <span>GitHub</span>
-                            <ExternalLink className="h-3 w-3" />
-                          </a>
-                        )}
-                        {matchedProject && (
-                          <Button
-                            variant="subtle"
-                            size="xs"
-                            onClick={() => onOpenProject(matchedProject)}
-                          >
-                            {tx('查看', 'Open')}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                        <div className="flex items-center gap-2.5 shrink-0">
+                          {(row.item.additions !== null || row.item.deletions !== null) && (
+                            <span className="font-mono text-[11.5px] tabular-nums">
+                              {row.item.additions !== null && (
+                                <span className="text-[#059669]">+{row.item.additions}</span>
+                              )}
+                              {row.item.deletions !== null && (
+                                <span className="ml-1 text-[#DC2626]">-{row.item.deletions}</span>
+                              )}
+                            </span>
+                          )}
+                          {dateLabel && (
+                            <span className="text-[12px] text-[#526074] tabular-nums">
+                              {dateLabel}
+                            </span>
+                          )}
+                          {itemUrl && (
+                            <a
+                              href={itemUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label={tx('在 GitHub 打开', 'Open on GitHub')}
+                              title={tx('在 GitHub 打开', 'Open on GitHub')}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void openExternalUrl(itemUrl);
+                              }}
+                              className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#E3E8F0] bg-white px-2 py-0.5 text-[11.5px] font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8]"
+                            >
+                              <span>GitHub</span>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                          {matchedProject && (
+                            <Button
+                              variant="subtle"
+                              size="xs"
+                              onClick={() => onOpenProject(matchedProject)}
+                            >
+                              {tx('查看', 'Open')}
+                            </Button>
+                          )}
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </AnimatePresence>
               </div>
             )}
           </section>
         )}
 
-      {/* High-Density Smart-Sorted Project Portrait Grid */}
+      {/* High-Density Smart-Sorted Project Portrait Grid with Fluid Motion Layout */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
@@ -780,7 +818,7 @@ export function OverviewView({
               data-testid="overview-sort-control"
               role="group"
               aria-label={tx('排序', 'Sort')}
-              className="relative inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+              className="relative inline-flex items-center gap-0.5 rounded-xl bg-[#F1F5F9]/90 p-1 ring-1 ring-inset ring-[#E2E8F0]/80"
             >
               <ArrowUpDown className="ml-1.5 mr-0.5 h-3.5 w-3.5 text-[#526074]" />
               {(
@@ -808,7 +846,7 @@ export function OverviewView({
                         layoutId="overview-sort-pill"
                         aria-hidden="true"
                         transition={SPRING_PILL_TRANSITION}
-                        className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                        className="pointer-events-none absolute inset-0 rounded-lg bg-white shadow-[0_1px_3px_rgb(15_23_42/0.08)]"
                       />
                     )}
                     <span className="relative z-10">{tx(opt.zh, opt.en)}</span>
@@ -821,7 +859,7 @@ export function OverviewView({
             <div
               role="group"
               aria-label={tx('状态筛选', 'Status filter')}
-              className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+              className="relative flex flex-wrap items-center gap-0.5 rounded-xl bg-[#F1F5F9]/90 p-1 ring-1 ring-inset ring-[#E2E8F0]/80"
             >
               {FILTER_STATUSES.map((st) => {
                 const active = statusFilter === st;
@@ -843,7 +881,7 @@ export function OverviewView({
                         layoutId="overview-status-pill"
                         aria-hidden="true"
                         transition={SPRING_PILL_TRANSITION}
-                        className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                        className="pointer-events-none absolute inset-0 rounded-lg bg-white shadow-[0_1px_3px_rgb(15_23_42/0.08)]"
                       />
                     )}
                     <span className="relative z-10 inline-flex items-center gap-1">
@@ -859,9 +897,7 @@ export function OverviewView({
 
         {projects.length === 0 ? (
           <div className="surface-card rounded-2xl p-8 text-center space-y-4">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2563EB] text-white shadow-[var(--shadow-btn-primary)]">
-              <Radar className="h-6 w-6" />
-            </div>
+            <LottieEmptyOrbit tone="blue" size={56} />
             <div>
               <h3 className="text-[17px] font-semibold text-[#0F172A]">
                 {tx('发现本地项目', 'Discover Local Projects')}
@@ -889,6 +925,7 @@ export function OverviewView({
           </div>
         ) : filteredProjects.length === 0 ? (
           <div className="surface-card rounded-2xl p-8 text-center space-y-3">
+            <LottieEmptyOrbit tone="violet" size={48} />
             <div className="text-[14px] font-semibold text-[#0F172A]">
               {tx('暂无项目', 'No projects')}
             </div>
@@ -899,15 +936,23 @@ export function OverviewView({
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
             {filteredProjects.map((p) => (
-              <ProjectShowcaseCard
+              <motion.div
                 key={p.id}
-                project={p}
-                progress={shippedPulse?.project_summaries?.[p.id]}
-                subtitleHint={disambiguationMap.get(p.id)}
-                testId={`overview-project-card-${p.slug}`}
-                onInspect={onOpenProject}
-                onStatusChange={handleStatusChange}
-              />
+                layout="position"
+                transition={SPRING_CARD_LAYOUT}
+                className="min-w-0 flex"
+              >
+                <div className="w-full flex flex-col">
+                  <ProjectShowcaseCard
+                    project={p}
+                    progress={shippedPulse?.project_summaries?.[p.id]}
+                    subtitleHint={disambiguationMap.get(p.id)}
+                    testId={`overview-project-card-${p.slug}`}
+                    onInspect={onOpenProject}
+                    onStatusChange={handleStatusChange}
+                  />
+                </div>
+              </motion.div>
             ))}
           </div>
         )}

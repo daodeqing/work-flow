@@ -18,7 +18,7 @@ import {
   Unlink,
   X,
 } from 'lucide-react';
-import { ApiClientError, hubApi } from '../api/client';
+import { ApiClientError, hubApi, openExternalUrl } from '../api/client';
 import { Button, MorphButton, StretchToggle } from '../components/ui/Button';
 import { useI18n } from '../i18n';
 import type {
@@ -710,6 +710,10 @@ export function SettingsView({
                 href={ghFlow.verification_uri}
                 target="_blank"
                 rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(ghFlow.verification_uri);
+                }}
                 className="inline-flex items-center gap-1 font-medium text-[#2563EB] hover:underline"
               >
                 <span>{ghFlow.verification_uri}</span>

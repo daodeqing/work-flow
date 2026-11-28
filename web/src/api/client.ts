@@ -121,6 +121,12 @@ function normalizeHubBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '');
 }
 
+/**
+ * Capture native Tauri runtime presence once at module startup — BEFORE lazy-loaded
+ * ECPA browser-mode mockIPC can install a synthetic `window.__TAURI_INTERNALS__`.
+ */
+const STARTED_IN_NATIVE_TAURI = Boolean(getTauriInternals());
+
 let cachedHubBaseUrl: string | null = null;
 let pendingHubBaseUrl: Promise<string> | null = null;
 
@@ -128,17 +134,36 @@ export function getHubBaseUrlSync(): string {
   if (cachedHubBaseUrl !== null) {
     return cachedHubBaseUrl;
   }
-  if (getTauriInternals()) {
+  if (STARTED_IN_NATIVE_TAURI && getTauriInternals()) {
     return DEFAULT_TAURI_HUB_URL;
   }
   return '';
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  const clean = url.trim();
+  if (!clean) return;
+  if (STARTED_IN_NATIVE_TAURI) {
+    const internals = getTauriInternals();
+    if (internals && typeof internals.invoke === 'function') {
+      try {
+        await internals.invoke('open_external_url', { url: clean });
+        return;
+      } catch {
+        // fall through to window.open if invoke fails
+      }
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.open(clean, '_blank', 'noopener,noreferrer');
+  }
 }
 
 export async function resolveHubBaseUrl(): Promise<string> {
   if (cachedHubBaseUrl !== null) {
     return cachedHubBaseUrl;
   }
-  const internals = getTauriInternals();
+  const internals = STARTED_IN_NATIVE_TAURI ? getTauriInternals() : null;
   if (!internals || typeof internals.invoke !== 'function') {
     cachedHubBaseUrl = '';
     return cachedHubBaseUrl;

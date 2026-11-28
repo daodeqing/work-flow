@@ -28,8 +28,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { motion } from 'motion/react';
-import { hubApi } from '../api/client';
+import { AnimatePresence, motion } from 'motion/react';
+import { hubApi, openExternalUrl } from '../api/client';
 import {
   AchievementBadge,
   achievementKindMeta,
@@ -51,7 +51,13 @@ import {
   OdometerNumber,
   StretchToggle,
 } from '../components/ui/Button';
-import { SPRING_PILL_TRANSITION } from '../components/ui/motion';
+import { LottieEmptyOrbit } from '../components/ui/LottieMicro';
+import {
+  FAST_EXIT_TRANSITION,
+  SPRING_CARD_LAYOUT,
+  SPRING_DRAWER_TRANSITION,
+  SPRING_PILL_TRANSITION,
+} from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type {
   AchievementKind,
@@ -743,6 +749,10 @@ export function BoardView({
                           href={`https://github.com/${effectiveRepo}`}
                           target="_blank"
                           rel="noreferrer"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void openExternalUrl(`https://github.com/${effectiveRepo}`);
+                          }}
                           className="inline-flex items-center gap-1 font-mono text-[12px] font-semibold text-[#2563EB] hover:underline truncate"
                         >
                           <span className="truncate">{effectiveRepo}</span>
@@ -1177,6 +1187,10 @@ export function BoardView({
                                 target="_blank"
                                 rel="noreferrer"
                                 aria-label="GitHub"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  if (ach.url) void openExternalUrl(ach.url);
+                                }}
                                 className="text-[#2563EB] hover:underline"
                               >
                                 <ExternalLink className="h-3 w-3" />
@@ -1303,6 +1317,10 @@ export function BoardView({
                                     href={prDetail.html_url}
                                     target="_blank"
                                     rel="noreferrer"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      void openExternalUrl(prDetail.html_url);
+                                    }}
                                     className="inline-flex items-center gap-1 font-semibold text-[#2563EB] hover:underline"
                                   >
                                     <span>GitHub</span>
@@ -1356,6 +1374,10 @@ export function BoardView({
                             target="_blank"
                             rel="noreferrer"
                             aria-label="GitHub Issue"
+                            onClick={(e) => {
+                              e.preventDefault();
+                              void openExternalUrl(issue.html_url);
+                            }}
                             className="shrink-0 text-[#2563EB] hover:underline pt-0.5"
                           >
                             <ExternalLink className="h-3.5 w-3.5" />
@@ -1397,6 +1419,10 @@ export function BoardView({
                               target="_blank"
                               rel="noreferrer"
                               aria-label="Workflow Run"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void openExternalUrl(run.html_url);
+                              }}
                               className="shrink-0 text-[#2563EB] hover:underline"
                             >
                               <ExternalLink className="h-3.5 w-3.5" />
@@ -1431,6 +1457,10 @@ export function BoardView({
                               href={r.html_url}
                               target="_blank"
                               rel="noreferrer"
+                              onClick={(e) => {
+                                e.preventDefault();
+                                void openExternalUrl(r.html_url);
+                              }}
                               className="inline-flex items-center gap-1 rounded-md border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-mono text-[11.5px] font-semibold text-[#1D4ED8] hover:underline"
                             >
                               <Tag className="h-3 w-3" />
@@ -1958,6 +1988,7 @@ export function BoardView({
         <div className="min-w-0 flex-1 w-full">
           {filtered.length === 0 ? (
             <div className="surface-card rounded-2xl p-10 text-center space-y-3">
+              <LottieEmptyOrbit tone="blue" size={50} />
               <div className="text-[14.5px] font-semibold text-[#0F172A]">
                 {tx('暂无项目', 'No projects')}
               </div>
@@ -1980,32 +2011,45 @@ export function BoardView({
               }
             >
               {filtered.map((p) => (
-                <ProjectShowcaseCard
+                <motion.div
                   key={p.id}
-                  project={p}
-                  progress={progressSummaries?.[p.id]}
-                  subtitleHint={disambiguationMap.get(p.id)}
-                  batchMode={batchMode}
-                  batchChecked={batchIds.has(p.id)}
-                  onToggleBatch={toggleBatchItem}
-                  selected={selectedProject?.id === p.id}
-                  testId={`project-card-${p.slug}`}
-                  onInspect={handleSelectCard}
-                  onStatusChange={handleStatusChange}
-                />
+                  layout="position"
+                  transition={SPRING_CARD_LAYOUT}
+                  className="min-w-0 flex"
+                >
+                  <div className="w-full flex flex-col">
+                    <ProjectShowcaseCard
+                      project={p}
+                      progress={progressSummaries?.[p.id]}
+                      subtitleHint={disambiguationMap.get(p.id)}
+                      batchMode={batchMode}
+                      batchChecked={batchIds.has(p.id)}
+                      onToggleBatch={toggleBatchItem}
+                      selected={selectedProject?.id === p.id}
+                      testId={`project-card-${p.slug}`}
+                      onInspect={handleSelectCard}
+                      onStatusChange={handleStatusChange}
+                    />
+                  </div>
+                </motion.div>
               ))}
             </div>
           )}
         </div>
 
-        {/* Right Pinned Independent-Scroll Detail Drawer */}
-        {drawerVisible && selectedProject && (
-          <aside
-            data-testid="project-detail-drawer"
-            className={`drawer-slide-in w-full lg:w-[416px] xl:w-[450px] shrink-0 lg:sticky lg:top-[68px] lg:h-[calc(100vh-88px)] flex flex-col surface-card overflow-hidden rounded-2xl border border-[#CBD5E1] shadow-[0_14px_38px_-14px_rgb(15_23_42/0.14)] ${
-              detailBurst ? 'status-switch-burst' : ''
-            }`}
-          >
+        {/* Right Pinned Independent-Scroll Detail Drawer with AnimatePresence Spring */}
+        <AnimatePresence>
+          {drawerVisible && selectedProject && (
+            <motion.aside
+              key="project-detail-drawer"
+              data-testid="project-detail-drawer"
+              initial={{ opacity: 0, x: 22 }}
+              animate={{ opacity: 1, x: 0, transition: SPRING_DRAWER_TRANSITION }}
+              exit={{ opacity: 0, x: 16, transition: FAST_EXIT_TRANSITION }}
+              className={`w-full lg:w-[416px] xl:w-[450px] shrink-0 lg:sticky lg:top-[68px] lg:h-[calc(100vh-88px)] flex flex-col surface-card overflow-hidden rounded-2xl border border-[#CBD5E1] shadow-[0_14px_38px_-14px_rgb(15_23_42/0.14)] ${
+                detailBurst ? 'status-switch-burst' : ''
+              }`}
+            >
             {/* Subtle 2px top status bar */}
             <div
               aria-hidden="true"
@@ -2074,8 +2118,9 @@ export function BoardView({
             >
               {renderDetailBody(selectedProject, false)}
             </div>
-          </aside>
-        )}
+            </motion.aside>
+          )}
+        </AnimatePresence>
 
         {/* Slim Floating Re-open Rail on Desktop when Collapsed */}
         {selectedProject && drawerCollapsed && !fullPageDetail && (

@@ -123,11 +123,112 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Self-contained Work Flow surface when embedded inside EasyCLIProxyAPI's themed shell */
-.wf-embedded-surface {
-  background-color: var(--bg-canvas);
+/* Self-contained Work Flow surfaces when embedded inside EasyCLIProxyAPI's themed shell */
+.wf-embedded-light {
+  background: transparent;
   color: var(--ink-primary);
   color-scheme: light;
+}
+
+.wf-embedded-dark {
+  --bg-canvas: transparent;
+  --bg-surface: rgb(255 255 255 / 0.045);
+  --bg-subtle: rgb(255 255 255 / 0.07);
+  --border-hairline: rgb(148 163 184 / 0.18);
+  --border-strong: rgb(148 163 184 / 0.34);
+  --ink-primary: #F1F5F9;
+  --ink-secondary: #CBD5E1;
+  --ink-muted: #94A3B8;
+  --ink-soft: #94A3B8;
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.24), 0 4px 14px -8px rgb(0 0 0 / 0.35);
+  --shadow-card-hover: 0 2px 8px rgb(0 0 0 / 0.32), 0 12px 26px -10px rgb(0 0 0 / 0.45);
+  background: transparent;
+  color: #F1F5F9;
+  color-scheme: dark;
+}
+
+.wf-embedded-dark .surface-card {
+  background: rgb(15 23 42 / 0.56);
+  border-color: rgb(148 163 184 / 0.18);
+}
+
+.wf-embedded-dark h1,
+.wf-embedded-dark h2,
+.wf-embedded-dark h3,
+.wf-embedded-dark strong,
+.wf-embedded-dark .text-\[\#0F172A\] {
+  color: #F1F5F9;
+}
+
+.wf-embedded-dark .text-\[\#334155\] {
+  color: #E2E8F0;
+}
+
+.wf-embedded-dark .text-\[\#475569\],
+.wf-embedded-dark .text-\[\#526074\],
+.wf-embedded-dark .text-\[\#64748B\] {
+  color: #94A3B8;
+}
+
+.wf-embedded-dark .bg-white {
+  background-color: rgb(30 41 59 / 0.72);
+}
+
+.wf-embedded-dark .bg-\[\#F8FAFC\],
+.wf-embedded-dark .bg-\[\#FAFBFD\],
+.wf-embedded-dark .bg-\[\#F8FAFD\] {
+  background-color: rgb(15 23 42 / 0.52);
+}
+
+.wf-embedded-dark .bg-\[\#F1F4F9\] {
+  background-color: rgb(15 23 42 / 0.72);
+}
+
+.wf-embedded-dark .border-\[\#E3E8F0\],
+.wf-embedded-dark .border-\[\#E2E8F0\],
+.wf-embedded-dark .border-\[\#D6DCE6\],
+.wf-embedded-dark .border-\[\#DCE4F0\],
+.wf-embedded-dark .border-\[\#CBD5E1\],
+.wf-embedded-dark .border-\[\#EEF2F7\],
+.wf-embedded-dark .border-\[\#EEF3FA\] {
+  border-color: rgb(148 163 184 / 0.2);
+}
+
+.wf-embedded-dark .divide-\[\#EEF2F7\] > :not(:last-child) {
+  border-color: rgb(148 163 184 / 0.16);
+}
+
+.wf-embedded-dark input,
+.wf-embedded-dark textarea,
+.wf-embedded-dark select {
+  background-color: rgb(15 23 42 / 0.76);
+  border-color: rgb(148 163 184 / 0.26);
+  color: #F1F5F9;
+}
+
+.wf-embedded-dark input::placeholder,
+.wf-embedded-dark textarea::placeholder {
+  color: #64748B;
+}
+
+/* Ola physics interactive pointer spotlight layer (GPU opacity + radial gradient, 0 idle cost) */
+.ola-spotlight-card {
+  position: relative;
+}
+
+.ola-spotlight-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: var(--spot-alpha, 0);
+  background: radial-gradient(
+    240px circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    rgb(var(--spot-rgb, 37 99 235) / 0.095),
+    transparent 68%
+  );
+  z-index: 0;
 }
 
 /* Crisp architectural card surface */

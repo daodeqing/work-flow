@@ -11,6 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { hubApi } from '../api/client';
 import { useI18n } from '../i18n';
 import type {
@@ -28,7 +29,9 @@ import {
   PROJECT_STATUS_THEMES,
 } from './StatusBadge';
 import { Button, MorphButton, OdometerNumber } from './ui/Button';
+import { LottieEmptyOrbit } from './ui/LottieMicro';
 import { useModalLayer } from './ui/modalStack';
+import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
 const STATUS_CHOICES: ProjectStatus[] = [
   'in_progress',
@@ -66,15 +69,19 @@ export function ProjectDiscoveryModal({
   onImported,
   onNotice,
 }: ProjectDiscoveryModalProps) {
-  if (!open) return null;
   return (
-    <ProjectDiscoveryDialog
-      watcherStatus={watcherStatus}
-      onSyncNow={onSyncNow}
-      onClose={onClose}
-      onImported={onImported}
-      onNotice={onNotice}
-    />
+    <AnimatePresence>
+      {open && (
+        <ProjectDiscoveryDialog
+          key="project-discovery-dialog"
+          watcherStatus={watcherStatus}
+          onSyncNow={onSyncNow}
+          onClose={onClose}
+          onImported={onImported}
+          onNotice={onNotice}
+        />
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -250,18 +257,24 @@ function ProjectDiscoveryDialog({
   ).length;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 px-3 py-4 sm:px-6"
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+      className="fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-4 sm:px-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
+      <motion.div
         data-testid="project-discovery-modal"
         role="dialog"
         aria-modal="true"
         aria-label={tx('扫描项目', 'Discover Projects')}
-        className="panel-enter relative flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
+        exit={{ opacity: 0, scale: 0.97, y: 4, transition: FAST_EXIT_TRANSITION }}
+        className="relative flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
       >
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E9F0] bg-[#FAFBFD] px-6 py-4">
@@ -444,8 +457,8 @@ function ProjectDiscoveryDialog({
               ))}
             </div>
           ) : filteredProjects.length === 0 ? (
-            <div className="rounded-xl border border-[#DCE4F0] bg-white p-8 text-center space-y-2">
-              <Sparkles className="mx-auto h-7 w-7 text-[#6366F1]" />
+            <div className="rounded-xl border border-[#DCE4F0] bg-white p-8 text-center space-y-2.5">
+              <LottieEmptyOrbit tone="violet" size={50} />
               <div className="text-[14px] font-semibold text-[#0F172A]">
                 {allProjects.length === 0
                   ? tx('未发现项目', 'No projects found')
@@ -624,7 +637,7 @@ function ProjectDiscoveryDialog({
             />
           </div>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
