@@ -26,10 +26,12 @@ BINARY_EXTENSIONS = frozenset(
         ".jpeg",
         ".gif",
         ".ico",
+        ".icns",
         ".webp",
         ".woff",
         ".woff2",
         ".ttf",
+        ".otf",
         ".db",
         ".sqlite",
         ".zst",
@@ -145,6 +147,17 @@ def scan_text_decoupling(text: str, label: str = "<text>", *, is_manifest: bool 
 
 DECOUPLING_SKIP_DIRS = SECRET_SKIP_DIRS | {"tests"}
 
+# First-class embedded EasyCLIProxyAPI fork paths exempt from legacy anti-CPA/LLM-proxy
+# decoupling rules (still strictly scanned by scan_secrets).
+ECPA_EMBED_EXEMPT_PREFIXES = (
+    "crates/wp-desktop/",
+    "web/src/ecpa/",
+)
+
+
+def _is_ecpa_exempt(rel_posix: str) -> bool:
+    return any(rel_posix.startswith(prefix) for prefix in ECPA_EMBED_EXEMPT_PREFIXES)
+
 
 def scan_decoupling(repo_root: Path) -> DecouplingReport:
     roots: list[Path] = [
@@ -162,6 +175,8 @@ def scan_decoupling(repo_root: Path) -> DecouplingReport:
     if crates_dir.is_dir():
         for crate_dir in sorted(crates_dir.iterdir()):
             if not crate_dir.is_dir():
+                continue
+            if crate_dir.name == "wp-desktop":
                 continue
             crate_manifest = crate_dir / "Cargo.toml"
             if crate_manifest.is_file():
@@ -181,15 +196,20 @@ def scan_decoupling(repo_root: Path) -> DecouplingReport:
         if ef.is_file():
             files_to_scan.append((ef, False))
 
+    ecpa_web_dir = (repo_root / "web" / "src" / "ecpa").resolve()
     for base in roots:
         if not base.exists():
             continue
         for root_str, dirs, filenames in os.walk(base):
-            dirs[:] = sorted(d for d in dirs if d not in DECOUPLING_SKIP_DIRS)
+            cur_dir = Path(root_str).resolve()
+            dirs[:] = sorted(
+                d for d in dirs
+                if d not in DECOUPLING_SKIP_DIRS and (cur_dir / d) != ecpa_web_dir
+            )
             for fname in sorted(filenames):
                 fpath = Path(root_str) / fname
                 rel_posix = fpath.relative_to(repo_root).as_posix()
-                if rel_posix == "scripts/check_decoupling.py":
+                if rel_posix == "scripts/check_decoupling.py" or _is_ecpa_exempt(rel_posix):
                     continue
                 if fpath.suffix.lower() not in DECOUPLING_EXTENSIONS:
                     continue
