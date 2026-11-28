@@ -1012,6 +1012,7 @@ export function ClientActivityChart({ items }: { items: ClientActivityCount[] })
                 rx="4.5"
                 fill={`url(#${uid}-client-${row.key})`}
                 className="chart-bar-fill chart-bar-h"
+                style={{ transition: 'width 240ms cubic-bezier(0.22, 1, 0.36, 1)' }}
               />
             )}
           </g>

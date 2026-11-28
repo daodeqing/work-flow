@@ -3,14 +3,17 @@ import {
   Activity,
   AlertTriangle,
   ArrowUpDown,
+  ExternalLink,
   Flag,
   FolderKanban,
   GitPullRequest,
   Layers,
   Radar,
+  RefreshCw,
   Sparkles,
   Tag,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { hubApi } from '../api/client';
 import {
   AchievementBadge,
@@ -31,11 +34,11 @@ import {
   StatusAnimatedIcon,
 } from '../components/StatusBadge';
 import { Button, OdometerNumber } from '../components/ui/Button';
-import { useSlidingPill } from '../components/ui/SlidingPill';
-import { useCardStagger } from '../components/ui/motion';
+import { SPRING_PILL_TRANSITION, useCardStagger } from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type {
   AchievementKind,
+  GlobalAchievementItemDto,
   GlobalAnalyticsDto,
   GlobalShippedPulseDto,
   ProjectDto,
@@ -56,6 +59,8 @@ const FILTER_STATUSES: ('all' | ProjectStatus)[] = [
   'archived',
 ];
 
+type PulseFilter = 'all' | AchievementKind;
+
 interface OverviewViewProps {
   analytics: GlobalAnalyticsDto | null;
   projects: ProjectDto[];
@@ -63,7 +68,7 @@ interface OverviewViewProps {
   onOpenProject: (project: ProjectDto) => void;
   onGoBoard: () => void;
   onOpenDiscovery: () => void;
-  onRefresh: () => void;
+  onRefresh: (opts?: { force?: boolean }) => Promise<void> | void;
   onNotice: (msg: string) => void;
 }
 
@@ -77,18 +82,16 @@ export function OverviewView({
   onRefresh,
   onNotice,
 }: OverviewViewProps) {
-  const { tx, lang, statusLabel } = useI18n();
+  const { tx, statusLabel } = useI18n();
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
   const [sortMode, setSortMode] = useState<ProjectSortMode>('smart');
-  const [pulseFilter, setPulseFilter] = useState<'all' | AchievementKind>('all');
+  const [pulseFilter, setPulseFilter] = useState<PulseFilter>('all');
+  const [clientRange, setClientRange] = useState<'14d' | 'all' | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const rootRef = useRef<HTMLDivElement>(null);
-  const filterNavRef = useRef<HTMLDivElement>(null);
-  const showcaseRef = useRef<HTMLDivElement>(null);
-
-  const filterPill = useSlidingPill(filterNavRef, `${statusFilter}-${lang}`);
+  // Subtle initial entrance on mount only — never re-fade cards on filter/sort clicks
   useCardStagger(rootRef, '.stagger-card', 'overview');
-  useCardStagger(showcaseRef, '.showcase-card', `${statusFilter}-${sortMode}-${projects.length}`);
 
   const disambiguationMap = useMemo(
     () => buildProjectDisambiguationMap(projects),
@@ -133,6 +136,104 @@ export function OverviewView({
     return sortProjects(base, sortMode);
   }, [projects, sortMode, statusFilter]);
 
+  // Client activity distribution: toggle cleanly between 14d (matching 14d trend) and all-time
+  const has14dClientActivity = useMemo(
+    () => (analytics?.client_activity_14d ?? []).some((row) => row.total > 0),
+    [analytics?.client_activity_14d],
+  );
+  const activeClientRange: '14d' | 'all' =
+    clientRange ?? (has14dClientActivity ? '14d' : 'all');
+  const activeClientItems = useMemo(() => {
+    if (activeClientRange === '14d' && analytics?.client_activity_14d) {
+      return analytics.client_activity_14d;
+    }
+    return analytics?.client_activity ?? [];
+  }, [activeClientRange, analytics?.client_activity, analytics?.client_activity_14d]);
+
+  // Open PRs & Recent Achievements merged cleanly with open PRs pinned prominently at top
+  const { openPrItems, openPrCount, mergedPulseFeed } = useMemo(() => {
+    if (!shippedPulse) {
+      return {
+        openPrItems: [] as GlobalAchievementItemDto[],
+        openPrCount: 0,
+        mergedPulseFeed: [] as GlobalAchievementItemDto[],
+      };
+    }
+    const seen = new Set<string>();
+    const opens: GlobalAchievementItemDto[] = [];
+    const pushOpen = (row: GlobalAchievementItemDto) => {
+      const key = `${row.project_id}:${row.item.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      opens.push(row);
+    };
+
+    for (const row of shippedPulse.open_prs ?? []) {
+      pushOpen(row);
+    }
+    for (const row of shippedPulse.recent_achievements) {
+      if (row.item.kind === 'pr_open') {
+        pushOpen(row);
+      }
+    }
+    opens.sort((a, b) => b.item.timestamp.localeCompare(a.item.timestamp));
+
+    const others: GlobalAchievementItemDto[] = [];
+    for (const row of shippedPulse.recent_achievements) {
+      const key = `${row.project_id}:${row.item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      others.push(row);
+    }
+
+    return {
+      openPrItems: opens,
+      openPrCount: Math.max(shippedPulse.stats.open_prs_count ?? 0, opens.length),
+      mergedPulseFeed: [...opens, ...others],
+    };
+  }, [shippedPulse]);
+
+  const visiblePulseItems = useMemo(() => {
+    if (pulseFilter === 'all') {
+      return mergedPulseFeed.slice(0, 8);
+    }
+    if (pulseFilter === 'pr_open') {
+      return openPrItems.slice(0, 8);
+    }
+    return mergedPulseFeed
+      .filter((row) => row.item.kind === pulseFilter)
+      .slice(0, 8);
+  }, [mergedPulseFeed, openPrItems, pulseFilter]);
+
+  const handleFullRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const [, ghStatus] = await Promise.all([
+        hubApi.triggerAutoSync().catch(() => null),
+        hubApi.getGitHubStatus().catch(() => null),
+      ]);
+      let ghSynced = 0;
+      if (ghStatus?.connected) {
+        const ghRes = await hubApi.syncAllGitHubRepos(projects).catch(() => null);
+        ghSynced = ghRes?.synced ?? 0;
+      }
+      await onRefresh({ force: true });
+      onNotice(
+        ghSynced > 0
+          ? tx(
+              `已刷新总览并同步 ${ghSynced} 个 GitHub 仓库`,
+              `Overview refreshed & synced ${ghSynced} GitHub repo(s)`,
+            )
+          : tx('总览数据已刷新', 'Overview refreshed'),
+      );
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const handleStatusChange = async (project: ProjectDto, next: ProjectStatus) => {
     try {
       await hubApi.updateProject(project.id, { status: next });
@@ -142,7 +243,7 @@ export function OverviewView({
           `"${project.name}" marked ${statusLabel(next)}`,
         ),
       );
-      onRefresh();
+      await onRefresh();
     } catch (err) {
       onNotice(err instanceof Error ? err.message : tx('更新状态失败', 'Status update failed'));
     }
@@ -168,6 +269,20 @@ export function OverviewView({
         </div>
 
         <div className="flex items-center gap-2">
+          <Button
+            data-testid="overview-refresh-btn"
+            variant="secondary"
+            size="sm"
+            disabled={refreshing}
+            leadingIcon={
+              <RefreshCw
+                className={`h-3.5 w-3.5 text-[#2563EB] ${refreshing ? 'animate-spin' : ''}`}
+              />
+            }
+            onClick={() => void handleFullRefresh()}
+          >
+            {refreshing ? tx('刷新中…', 'Refreshing...') : tx('刷新', 'Refresh')}
+          </Button>
           <Button
             data-testid="overview-discover-btn"
             variant="secondary"
@@ -361,11 +476,19 @@ export function OverviewView({
         </section>
 
         <section className="stagger-card surface-card relative overflow-hidden rounded-2xl p-5 min-w-0 xl:col-span-5 flex flex-col">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
-              {tx('14 天对话趋势', '14d Chat Trend')}
-            </h2>
-            <Activity className="h-4 w-4 text-[#526074] shrink-0" />
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
+                {tx('14 天对话趋势', '14d Chat Trend')}
+              </h2>
+              <p className="mt-0.5 text-[11.5px] text-[#64748B]">
+                {tx(
+                  '近 14 天每日活跃会话数（按会话最后更新时间）',
+                  'Active sessions/day (last 14d)',
+                )}
+              </p>
+            </div>
+            <Activity className="mt-0.5 h-4 w-4 text-[#526074] shrink-0" />
           </div>
           <div className="mt-3 flex-1 flex items-center">
             <div className="w-full">
@@ -378,104 +501,215 @@ export function OverviewView({
         </section>
 
         <section className="stagger-card surface-card relative overflow-hidden rounded-2xl p-5 min-w-0 xl:col-span-3 flex flex-col">
-          <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
-            {tx('客户端分布', 'Clients')}
-          </h2>
-          <div className="mt-4 flex-1 flex items-center">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
+                {tx('客户端分布', 'Clients')}
+              </h2>
+              <p className="mt-0.5 text-[11.5px] text-[#64748B]">
+                {tx('会话次数 · 占比', 'Sessions · Share')}
+              </p>
+            </div>
+
+            <div
+              role="group"
+              aria-label={tx('客户端统计窗口', 'Client activity range')}
+              className="relative inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-[#E3E8F0] bg-[#F1F4F9] p-0.5"
+            >
+              {(
+                [
+                  { id: '14d', testId: 'client-range-14d', zh: '近 14 天', en: '14d' },
+                  { id: 'all', testId: 'client-range-all', zh: '全部历史', en: 'All' },
+                ] as const
+              ).map((opt) => {
+                const active = activeClientRange === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    data-testid={opt.testId}
+                    aria-pressed={active}
+                    onClick={() => setClientRange(opt.id)}
+                    className={`tactile-press relative rounded-md px-2 py-0.5 text-[11px] font-semibold ${
+                      active
+                        ? 'text-[#0F172A]'
+                        : 'text-[#475569] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="overview-client-range-pill"
+                        aria-hidden="true"
+                        transition={SPRING_PILL_TRANSITION}
+                        className="pointer-events-none absolute inset-0 rounded-md border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                      />
+                    )}
+                    <span className="relative z-10">{tx(opt.zh, opt.en)}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="mt-3 flex-1 flex items-center">
             <div className="w-full">
-              <ClientActivityChart items={analytics?.client_activity ?? []} />
+              <ClientActivityChart items={activeClientItems} />
             </div>
           </div>
         </section>
       </div>
 
-      {/* Shipped Pulse: Recent Merged PRs, Releases, Milestones & Features */}
-      {shippedPulse && (projects.length > 0 || shippedPulse.recent_achievements.length > 0) && (
-        <section
-          data-testid="overview-shipped-pulse"
-          className="surface-card rounded-2xl p-5 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3 min-w-0">
-              <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-                {tx('近期成果', 'Recent Shipped')}
-              </h2>
-              <div className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-[#475569] tabular-nums">
-                <span className="inline-flex items-center gap-1 text-[#6D28D9]">
-                  <GitPullRequest className="h-3.5 w-3.5" />
-                  <span>{tx(`PR ${shippedPulse.stats.merged_prs_14d}`, `${shippedPulse.stats.merged_prs_14d} PRs`)}</span>
-                </span>
-                <span className="text-[#CBD5E1]">·</span>
-                <span className="inline-flex items-center gap-1 text-[#1D4ED8]">
-                  <Tag className="h-3.5 w-3.5" />
-                  <span>{tx(`版本 ${shippedPulse.stats.releases_14d}`, `${shippedPulse.stats.releases_14d} tags`)}</span>
-                </span>
-                <span className="text-[#CBD5E1]">·</span>
-                <span className="inline-flex items-center gap-1 text-[#047857]">
-                  <Flag className="h-3.5 w-3.5" />
-                  <span>{tx(`里程碑 ${shippedPulse.stats.milestones_done_14d}`, `${shippedPulse.stats.milestones_done_14d} milestones`)}</span>
-                </span>
+      {/* Shipped Pulse: Open PRs, Merged PRs, Releases, Milestones & Features */}
+      {shippedPulse &&
+        (projects.length > 0 ||
+          shippedPulse.recent_achievements.length > 0 ||
+          openPrItems.length > 0) && (
+          <section
+            data-testid="overview-shipped-pulse"
+            className="surface-card rounded-2xl p-5 space-y-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 min-w-0">
+                <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[#0F172A]">
+                  {tx('近期成果', 'Recent Shipped')}
+                </h2>
+                <div className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-[#475569] tabular-nums">
+                  {openPrCount > 0 && (
+                    <button
+                      type="button"
+                      data-testid="overview-open-prs-badge"
+                      onClick={() =>
+                        setPulseFilter((prev) => (prev === 'pr_open' ? 'all' : 'pr_open'))
+                      }
+                      className="tactile-press inline-flex items-center gap-1 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#047857] hover:border-[#6EE7B7]"
+                    >
+                      <GitPullRequest className="h-3 w-3" />
+                      <span>
+                        {tx(`待合并 PR ${openPrCount}`, `${openPrCount} open PR`)}
+                      </span>
+                    </button>
+                  )}
+                  <span className="inline-flex items-center gap-1 text-[#6D28D9]">
+                    <GitPullRequest className="h-3.5 w-3.5" />
+                    <span>
+                      {tx(
+                        `已合并 PR ${shippedPulse.stats.merged_prs_14d}`,
+                        `${shippedPulse.stats.merged_prs_14d} merged`,
+                      )}
+                    </span>
+                  </span>
+                  <span className="text-[#CBD5E1]">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#1D4ED8]">
+                    <Tag className="h-3.5 w-3.5" />
+                    <span>
+                      {tx(
+                        `版本 ${shippedPulse.stats.releases_14d}`,
+                        `${shippedPulse.stats.releases_14d} tags`,
+                      )}
+                    </span>
+                  </span>
+                  <span className="text-[#CBD5E1]">·</span>
+                  <span className="inline-flex items-center gap-1 text-[#047857]">
+                    <Flag className="h-3.5 w-3.5" />
+                    <span>
+                      {tx(
+                        `里程碑 ${shippedPulse.stats.milestones_done_14d}`,
+                        `${shippedPulse.stats.milestones_done_14d} milestones`,
+                      )}
+                    </span>
+                  </span>
+                </div>
+              </div>
+
+              <div className="relative inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
+                {(
+                  [
+                    { id: 'all', zh: '全部', en: 'All' },
+                    { id: 'pr_open', zh: '待合并 PR', en: 'Open PR' },
+                    { id: 'pr_merged', zh: '已合并 PR', en: 'Merged' },
+                    { id: 'release', zh: '版本', en: 'Release' },
+                    { id: 'milestone_done', zh: '里程碑', en: 'Stage' },
+                    { id: 'feature_commit', zh: '功能', en: 'Feat' },
+                  ] as const
+                ).map((tabOpt) => {
+                  const active = pulseFilter === tabOpt.id;
+                  return (
+                    <button
+                      key={tabOpt.id}
+                      type="button"
+                      data-testid={`pulse-filter-${tabOpt.id}`}
+                      aria-pressed={active}
+                      onClick={() => setPulseFilter(tabOpt.id)}
+                      className={`tactile-press relative inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
+                        active
+                          ? 'text-[#0F172A]'
+                          : 'text-[#475569] hover:text-[#0F172A]'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="overview-pulse-pill"
+                          aria-hidden="true"
+                          transition={SPRING_PILL_TRANSITION}
+                          className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                        />
+                      )}
+                      <span className="relative z-10 inline-flex items-center gap-1">
+                        <span>{tx(tabOpt.zh, tabOpt.en)}</span>
+                        {tabOpt.id === 'pr_open' && openPrCount > 0 && (
+                          <span className="rounded-full bg-[#ECFDF5] px-1.5 text-[10.5px] font-bold text-[#047857] tabular-nums">
+                            {openPrCount}
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            <div className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
-              {(
-                [
-                  { id: 'all', zh: '全部', en: 'All' },
-                  { id: 'pr_merged', zh: 'PR', en: 'PR' },
-                  { id: 'release', zh: '版本', en: 'Release' },
-                  { id: 'milestone_done', zh: '里程碑', en: 'Stage' },
-                  { id: 'feature_commit', zh: '功能', en: 'Feat' },
-                ] as const
-              ).map((tabOpt) => (
-                <button
-                  key={tabOpt.id}
-                  type="button"
-                  onClick={() => setPulseFilter(tabOpt.id)}
-                  className={`tactile-press rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                    pulseFilter === tabOpt.id
-                      ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                      : 'text-[#475569] hover:text-[#0F172A]'
-                  }`}
-                >
-                  {tx(tabOpt.zh, tabOpt.en)}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {(() => {
-            const visibleItems = shippedPulse.recent_achievements
-              .filter((row) => pulseFilter === 'all' || row.item.kind === pulseFilter)
-              .slice(0, 6);
-            if (visibleItems.length === 0) {
-              return (
-                <div className="py-4 text-[13px] text-[#526074]">
-                  {tx('暂无近期交付', 'No shipped items yet')}
-                </div>
-              );
-            }
-            return (
+            {visiblePulseItems.length === 0 ? (
+              <div className="py-4 text-[13px] text-[#526074]">
+                {pulseFilter === 'pr_open'
+                  ? tx('当前没有待合并 PR', 'No open pull requests')
+                  : tx('暂无近期交付', 'No shipped items yet')}
+              </div>
+            ) : (
               <div className="divide-y divide-[#EEF2F7]">
-                {visibleItems.map((row) => {
+                {visiblePulseItems.map((row) => {
                   const refBadge = formatAchievementRefBadge(row.item);
                   const dateLabel = formatAchievementShortDate(row.item.timestamp);
                   const matchedProject = projects.find((p) => p.id === row.project_id);
+                  const isOpenPr = row.item.kind === 'pr_open';
                   return (
                     <div
                       key={`${row.project_id}:${row.item.id}`}
-                      className="flex flex-wrap items-center justify-between gap-2.5 py-2.5"
+                      className={`flex flex-wrap items-center justify-between gap-2.5 py-2.5 ${
+                        isOpenPr ? 'bg-[#ECFDF5]/35 -mx-2 px-2 rounded-lg' : ''
+                      }`}
                     >
                       <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                        <AchievementBadge kind={row.item.kind} />
+                        <AchievementBadge kind={row.item.kind} scope={row.item.scope} />
                         {refBadge && (
                           <span className="rounded bg-[#F1F4F9] px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-[#334155]">
                             {refBadge}
                           </span>
                         )}
-                        <span className="text-[13.5px] font-medium text-[#0F172A] truncate">
-                          {row.item.title}
-                        </span>
+                        {row.item.url ? (
+                          <a
+                            href={row.item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={row.item.url}
+                            className="inline-flex items-center gap-1 text-[13.5px] font-medium text-[#0F172A] hover:text-[#2563EB] hover:underline min-w-0 max-w-full"
+                          >
+                            <span className="truncate">{row.item.title}</span>
+                            <ExternalLink className="h-3 w-3 shrink-0 text-[#64748B]" />
+                          </a>
+                        ) : (
+                          <span className="text-[13.5px] font-medium text-[#0F172A] truncate">
+                            {row.item.title}
+                          </span>
+                        )}
                         <span className="rounded-md border border-[#E3E8F0] bg-[#FAFBFD] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] truncate max-w-[160px]">
                           {row.project_name}
                         </span>
@@ -497,6 +731,19 @@ export function OverviewView({
                             {dateLabel}
                           </span>
                         )}
+                        {row.item.url && (
+                          <a
+                            href={row.item.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label={tx('在 GitHub 打开', 'Open on GitHub')}
+                            title={tx('在 GitHub 打开', 'Open on GitHub')}
+                            className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#E3E8F0] bg-white px-2 py-0.5 text-[11.5px] font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8]"
+                          >
+                            <span>GitHub</span>
+                            <ExternalLink className="h-3 w-3" />
+                          </a>
+                        )}
                         {matchedProject && (
                           <Button
                             variant="subtle"
@@ -511,10 +758,9 @@ export function OverviewView({
                   );
                 })}
               </div>
-            );
-          })()}
-        </section>
-      )}
+            )}
+          </section>
+        )}
 
       {/* High-Density Smart-Sorted Project Portrait Grid */}
       <section className="space-y-4">
@@ -529,12 +775,12 @@ export function OverviewView({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            {/* Smart Sort Segmented Pill */}
+            {/* Smart Sort Spring Pill */}
             <div
               data-testid="overview-sort-control"
               role="group"
               aria-label={tx('排序', 'Sort')}
-              className="inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+              className="relative inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
             >
               <ArrowUpDown className="ml-1.5 mr-0.5 h-3.5 w-3.5 text-[#526074]" />
               {(
@@ -543,39 +789,40 @@ export function OverviewView({
                   { id: 'recent', zh: '活跃', en: 'Recent' },
                   { id: 'chats', zh: '聊天', en: 'Chats' },
                 ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setSortMode(opt.id)}
-                  className={`tactile-press rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                    sortMode === opt.id
-                      ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                      : 'text-[#475569] hover:text-[#0F172A]'
-                  }`}
-                >
-                  {tx(opt.zh, opt.en)}
-                </button>
-              ))}
+              ).map((opt) => {
+                const active = sortMode === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setSortMode(opt.id)}
+                    className={`tactile-press relative rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
+                      active
+                        ? 'text-[#0F172A]'
+                        : 'text-[#475569] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="overview-sort-pill"
+                        aria-hidden="true"
+                        transition={SPRING_PILL_TRANSITION}
+                        className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                      />
+                    )}
+                    <span className="relative z-10">{tx(opt.zh, opt.en)}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Status Filter Sliding Pill */}
+            {/* Status Filter Spring Pill */}
             <div
-              ref={filterNavRef}
               role="group"
               aria-label={tx('状态筛选', 'Status filter')}
               className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
             >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute left-0 top-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)] transition-[transform,width,height,opacity] duration-200 ease-[var(--ease-out)]"
-                style={{
-                  opacity: filterPill.ready ? 1 : 0,
-                  width: filterPill.width,
-                  height: filterPill.height,
-                  transform: `translate3d(${filterPill.left}px, ${filterPill.top}px, 0)`,
-                }}
-              />
               {FILTER_STATUSES.map((st) => {
                 const active = statusFilter === st;
                 const count = st === 'all' ? projects.length : statusCounts[st] ?? 0;
@@ -583,17 +830,26 @@ export function OverviewView({
                   <button
                     key={st}
                     type="button"
-                    data-pill-key={`${st}-${lang}`}
                     aria-pressed={active}
                     onClick={() => setStatusFilter(st)}
-                    className={`tactile-press relative z-10 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
+                    className={`tactile-press relative inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
                       active
-                        ? `${filterPill.ready ? 'bg-transparent' : 'bg-white'} text-[#0F172A]`
+                        ? 'text-[#0F172A]'
                         : 'text-[#475569] hover:text-[#0F172A]'
                     }`}
                   >
-                    <span>{st === 'all' ? tx('全部', 'All') : statusLabel(st)}</span>
-                    <span className="text-[11.5px] text-[#526074] tabular-nums">{count}</span>
+                    {active && (
+                      <motion.span
+                        layoutId="overview-status-pill"
+                        aria-hidden="true"
+                        transition={SPRING_PILL_TRANSITION}
+                        className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                      />
+                    )}
+                    <span className="relative z-10 inline-flex items-center gap-1">
+                      <span>{st === 'all' ? tx('全部', 'All') : statusLabel(st)}</span>
+                      <span className="text-[11.5px] text-[#526074] tabular-nums">{count}</span>
+                    </span>
                   </button>
                 );
               })}
@@ -641,10 +897,7 @@ export function OverviewView({
             </Button>
           </div>
         ) : (
-          <div
-            ref={showcaseRef}
-            className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4"
-          >
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
             {filteredProjects.map((p) => (
               <ProjectShowcaseCard
                 key={p.id}

@@ -13,11 +13,11 @@ import {
   ShieldAlert,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { hubApi } from '../api/client';
 import { CLIENT_BRAND_THEMES, ClientSourceBadge } from '../components/StatusBadge';
 import { Button, MorphButton } from '../components/ui/Button';
-import { useSlidingPill } from '../components/ui/SlidingPill';
-import { useCardStagger } from '../components/ui/motion';
+import { SPRING_PILL_TRANSITION } from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type {
   ClientSource,
@@ -36,6 +36,7 @@ const SESSION_CLIENT_FILTERS: ('' | PrimaryClient)[] = [
 ];
 
 interface SessionsViewProps {
+  embeddedInEcpa?: boolean;
   initialSessions?: SessionSearchResponse | null;
   hasAutoIndexed?: boolean;
   projects?: ProjectDto[];
@@ -47,6 +48,7 @@ interface SessionsViewProps {
 }
 
 export function SessionsView({
+  embeddedInEcpa = false,
   initialSessions,
   hasAutoIndexed = false,
   projects = [],
@@ -56,7 +58,7 @@ export function SessionsView({
   onIndexSessions,
   onNotice,
 }: SessionsViewProps) {
-  const { tx, lang, clientLabel } = useI18n();
+  const { tx, clientLabel } = useI18n();
   const [query, setQuery] = useState('');
   const [client, setClient] = useState<'' | PrimaryClient>('');
   const [hits, setHits] = useState<SessionHitDto[]>(() => initialSessions?.hits ?? []);
@@ -78,10 +80,6 @@ export function SessionsView({
   const autoIndexedOnceRef = useRef(false);
   const didMountFetchRef = useRef(false);
   const detailSeqRef = useRef(0);
-  const filterNavRef = useRef<HTMLDivElement>(null);
-  const filterPill = useSlidingPill(filterNavRef, `${client || 'all'}-${lang}`);
-  const hitsRef = useRef<HTMLDivElement>(null);
-  useCardStagger(hitsRef, '.session-hit-card', `${hits.length}-${client}`);
 
   useEffect(() => {
     if (initialSessions && !query && !client) {
@@ -367,7 +365,13 @@ export function SessionsView({
   const activeDetail = detail && detail.id === selectedHit?.id ? detail : null;
 
   return (
-    <div className="space-y-6">
+    <div
+      className={
+        embeddedInEcpa
+          ? 'wf-embedded-surface rounded-2xl border border-[#E5E9F0] bg-[#F7F8FA] p-5 sm:p-6 text-[#0F172A] shadow-[0_2px_12px_rgb(15_23_42/0.08)] space-y-6'
+          : 'space-y-6'
+      }
+    >
       {/* Unified Single-Row Masthead */}
       <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
@@ -414,22 +418,11 @@ export function SessionsView({
         </form>
 
         <div
-          ref={filterNavRef}
           data-testid="session-client-filter"
           role="group"
           aria-label={tx('按客户端筛选', 'Filter by client')}
           className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
         >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute left-0 top-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)] transition-[transform,width,height,opacity] duration-200 ease-[var(--ease-out)]"
-            style={{
-              opacity: filterPill.ready ? 1 : 0,
-              width: filterPill.width,
-              height: filterPill.height,
-              transform: `translate3d(${filterPill.left}px, ${filterPill.top}px, 0)`,
-            }}
-          />
           {SESSION_CLIENT_FILTERS.map((c) => {
             const key = c || 'all';
             const active = client === c;
@@ -438,16 +431,26 @@ export function SessionsView({
               <button
                 key={key}
                 type="button"
-                data-pill-key={`${key}-${lang}`}
+                aria-pressed={active}
                 onClick={() => handleSelectClient(c)}
-                className={`tactile-press relative z-10 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12.5px] font-semibold ${
+                className={`tactile-press relative inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12.5px] font-semibold ${
                   active
-                    ? `${filterPill.ready ? 'bg-transparent' : 'bg-white'} text-[#0F172A]`
+                    ? 'text-[#0F172A]'
                     : 'text-[#475569] hover:text-[#0F172A]'
                 }`}
               >
-                {brand && <span className={`h-2 w-2 rounded-full ${brand.dotCls}`} />}
-                <span>{c ? clientLabel(c) : tx('全部', 'All')}</span>
+                {active && (
+                  <motion.span
+                    layoutId="sessions-client-pill"
+                    aria-hidden="true"
+                    transition={SPRING_PILL_TRANSITION}
+                    className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                  />
+                )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  {brand && <span className={`h-2 w-2 rounded-full ${brand.dotCls}`} />}
+                  <span>{c ? clientLabel(c) : tx('全部', 'All')}</span>
+                </span>
               </button>
             );
           })}
@@ -509,7 +512,7 @@ export function SessionsView({
 
       {/* Split-Pane Session List + Preview Drawer */}
       <div className="flex flex-col lg:flex-row items-start gap-5">
-        <div ref={hitsRef} className="min-w-0 flex-1 w-full space-y-3">
+        <div className="min-w-0 flex-1 w-full space-y-3">
           {hits.length === 0 ? (
             <div className="surface-card rounded-2xl p-10 text-center text-[14px] text-[#526074]">
               {autoIndexing
@@ -577,7 +580,11 @@ export function SessionsView({
         {selectedHit && (
           <aside
             data-testid="session-preview-drawer"
-            className="drawer-slide-in w-full lg:w-[440px] xl:w-[500px] shrink-0 min-w-0 lg:sticky lg:top-[68px] lg:max-h-[calc(100vh-88px)] flex flex-col surface-card overflow-hidden rounded-2xl border border-[#CBD5E1] shadow-[0_14px_38px_-14px_rgb(15_23_42/0.14)]"
+            className={`drawer-slide-in w-full lg:w-[440px] xl:w-[500px] shrink-0 min-w-0 lg:sticky flex flex-col surface-card overflow-hidden rounded-2xl border border-[#CBD5E1] shadow-[0_14px_38px_-14px_rgb(15_23_42/0.14)] ${
+              embeddedInEcpa
+                ? 'lg:top-4 lg:max-h-[calc(100vh-140px)]'
+                : 'lg:top-[68px] lg:max-h-[calc(100vh-88px)]'
+            }`}
           >
             <div className="flex items-start justify-between gap-2 border-b border-[#E3E8F0] bg-white px-5 py-4">
               <div className="min-w-0 flex-1 space-y-1.5">

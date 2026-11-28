@@ -3,9 +3,12 @@ import { createPortal } from 'react-dom';
 import {
   Check,
   CheckCircle2,
+  Clock,
   Code2,
   Copy,
+  ExternalLink,
   FileCode2,
+  GitBranch,
   Lock,
   Plus,
   RefreshCw,
@@ -164,6 +167,27 @@ Focus on real defects, edge cases, and security rather than style nitpicks:
 3. **Performance**: Avoid N+1 queries and layout thrashing.`,
   },
 ];
+
+export function formatSkillTimestamp(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const trimmed = iso.trim();
+  if (!trimmed) return null;
+  const d = new Date(trimmed);
+  if (Number.isNaN(d.getTime())) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(trimmed);
+    return m ? `${m[1]}/${m[2]}/${m[3]}` : trimmed.slice(0, 10);
+  }
+  const ageMs = Date.now() - d.getTime();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  if (ageMs >= 0 && ageMs < 7 * 24 * 60 * 60 * 1000) {
+    const hh = String(d.getHours()).padStart(2, '0');
+    const min = String(d.getMinutes()).padStart(2, '0');
+    return `${mm}/${dd} ${hh}:${min}`;
+  }
+  return `${yyyy}/${mm}/${dd}`;
+}
 
 function sanitizeSkillSlug(raw: string): string {
   return raw
@@ -585,6 +609,62 @@ function SkillStudioDialog({
                 ))}
               </div>
             )}
+
+            {/* Provenance metadata strip (Inspect Mode: installed_at, updated_at, GitHub source) */}
+            {mode === 'inspect' && (() => {
+              const installedIso = detail?.installed_at ?? skill?.installed_at ?? null;
+              const updatedIso = detail?.updated_at ?? skill?.updated_at ?? null;
+              const sourceUrl = detail?.source_url ?? skill?.source_url ?? null;
+              const sourceRepo = detail?.source_repo ?? skill?.source_repo ?? null;
+              const installedLabel = formatSkillTimestamp(installedIso);
+              const updatedLabel = formatSkillTimestamp(updatedIso);
+              if (!installedLabel && !updatedLabel && !sourceUrl) return null;
+
+              return (
+                <div
+                  data-testid="skill-modal-provenance"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E6EDF7] bg-[#F8FAFD] px-3.5 py-2 text-[12px] text-[#475569]"
+                >
+                  <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                    {installedLabel && (
+                      <span
+                        title={installedIso ?? undefined}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <Clock className="h-3 w-3 text-[#64748B]" />
+                        <span className="text-[#64748B]">{tx('安装', 'Installed')}</span>
+                        <span className="font-medium text-[#0F172A]">{installedLabel}</span>
+                      </span>
+                    )}
+                    {updatedLabel && (
+                      <span
+                        title={updatedIso ?? undefined}
+                        className="inline-flex items-center gap-1"
+                      >
+                        <RefreshCw className="h-3 w-3 text-[#64748B]" />
+                        <span className="text-[#64748B]">{tx('更新', 'Updated')}</span>
+                        <span className="font-medium text-[#0F172A]">{updatedLabel}</span>
+                      </span>
+                    )}
+                  </div>
+                  {sourceUrl && (
+                    <a
+                      href={sourceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      title={sourceUrl}
+                      className="inline-flex items-center gap-1 rounded-full border border-[#CBD5E1] bg-white px-2.5 py-0.5 text-[11.5px] font-semibold text-[#1E293B] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors max-w-full"
+                    >
+                      <GitBranch className="h-3 w-3 shrink-0" />
+                      <span className="truncate">
+                        {sourceRepo ? `GitHub · ${sourceRepo}` : tx('GitHub 源', 'GitHub')}
+                      </span>
+                      <ExternalLink className="h-3 w-3 shrink-0 opacity-75" />
+                    </a>
+                  )}
+                </div>
+              );
+            })()}
 
           {loadingDetail ? (
             <div className="py-12 text-center text-[13px] text-[#64748B]">
