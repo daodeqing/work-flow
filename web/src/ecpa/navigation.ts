@@ -5,7 +5,6 @@ const alwaysAvailablePages = new Set([
   'config',
   'config-management',
   'usage-records',
-  'sessions',
   'mcp-skills',
   'agents',
 ]);

@@ -197,6 +197,21 @@ export function createThemeController(environment: ThemeEnvironment, registry: T
       if (disposed) return;
       apply(preference === 'system' ? systemAppearance : manualAppearance());
     },
+    syncFromEnvironment() {
+      if (disposed) return;
+      const nextPreference = environment.readPreference();
+      const nextSystemThemes: SystemThemes = {
+        light: 'light',
+        dark: 'dark',
+        ...environment.readSystemThemes?.(),
+      };
+      preference = nextPreference;
+      systemThemes = nextSystemThemes;
+      ++generation;
+      ++observation;
+      apply(preference === 'system' ? environment.readMediaTheme() : manualAppearance());
+      subscribers.forEach((listener) => listener());
+    },
     dispose() {
       disposed = true;
       ++generation;

@@ -171,6 +171,9 @@ export async function initializeThemePreferences(): Promise<void> {
     load: () => getThemeSelection(),
     save: (selection) => saveThemeSelection({ selection }),
   }), loadCustomThemes(), detectWindowMaterial()]);
+  if (controller) {
+    controller.syncFromEnvironment();
+  }
 }
 
 export const reloadCustomThemes = loadCustomThemes;
@@ -272,12 +275,18 @@ export function useThemeRegistry() {
   return useSyncExternalStore(themeController.subscribe, themeController.getRegistry);
 }
 
+export function useResolvedThemeAppearance(): 'light' | 'dark' {
+  const resolvedId = useResolvedThemeId();
+  const registry = useThemeRegistry();
+  return registry.get(resolvedId)?.appearance === 'dark' ? 'dark' : 'light';
+}
+
 export function setSystemTheme(id: string) {
   initializeTheme().setSystemTheme(id);
 }
 
 export function reapplyActiveTheme() {
-  initializeTheme().reapply();
+  controller?.reapply();
 }
 
 if (import.meta.hot) {

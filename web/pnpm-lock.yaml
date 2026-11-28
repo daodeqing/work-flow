@@ -41,12 +41,18 @@ importers:
       diff:
         specifier: ^8.0.2
         version: 8.0.4
+      lottie-web:
+        specifier: ^5.13.0
+        version: 5.13.0
       lucide-react:
         specifier: ^1.24.0
         version: 1.81.0(@types/react@19.3.1)(react@19.3.1)
       motion:
         specifier: ^12.0.0
         version: 12.43.0(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      ola:
+        specifier: ^1.2.2
+        version: 1.2.2
       react:
         specifier: ^19.1.0
         version: 19.3.1
@@ -66,6 +72,9 @@ importers:
       '@tailwindcss/vite':
         specifier: ^4.1.0
         version: 4.3.5(vite@6.4.6(jiti@2.7.0)(lightningcss@1.33.0)(sass@1.108.2)(yaml@2.9.1))
+      '@types/ola':
+        specifier: ^1.2.3
+        version: 1.2.3
       '@types/react':
         specifier: ^19.1.0
         version: 19.3.1
@@ -772,6 +781,9 @@ packages:
   '@types/ms@2.1.0':
     resolution: {integrity: sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA==}
 
+  '@types/ola@1.2.3':
+    resolution: {integrity: sha512-JNi8iyzyj5kf5iEEtq5Oes2Mv2vc380c4ZtmcnrPfHx4cjTr35qiA32MGs0pisOtCBFwVqXCUJVryu3EN1Zkyg==}
+
   '@types/react-dom@19.3.0':
     resolution: {integrity: sha512-ZI7bU42mZXXKHn/qNLEw2IrbiINU7X5+vfgdixBHkCNpYWXjKgfQ/P+uyGb5CjOLB9UcnTeg3rylQtV2hym44Q==}
     peerDependencies:
@@ -1099,6 +1111,9 @@ packages:
   longest-streak@3.1.0:
     resolution: {integrity: sha512-9Ri+o0JYgehTaVBBDoMqIl8GXtbWg711O3srftcHhZ0dqnETqLaoIK0x17fUw9rFSlK/0NlsKe0Ahhyl5pXE2g==}
 
+  lottie-web@5.13.0:
+    resolution: {integrity: sha512-+gfBXl6sxXMPe8tKQm7qzLnUy5DUPJPKIyRHwtpCpyUEYjHYRJC/5gjUvdkuO2c3JllrPtHXH5UJJK8LRYl5yQ==}
+
   lru-cache@5.1.1:
     resolution: {integrity: sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w==}
 
@@ -1238,6 +1253,9 @@ packages:
   node-releases@2.0.65:
     resolution: {integrity: sha512-PfvofsGQ+MiOQIPkX9fU8ELUWmy5zL74CdQaph/ismKszfFkfwXaw0cGiwbwym2hT9k5+mdyl8O5WQ1MD8EHmA==}
     engines: {node: '>=18'}
+
+  ola@1.2.2:
+    resolution: {integrity: sha512-E+3ZlvrLLKjwnBpqgAGtDObLr+VFe9715gAiRExa5hAnGGD//cWUTLJugUB9MmAf+TQdWDmCegkqqgk51om1lg==}
 
   parse-entities@4.0.2:
     resolution: {integrity: sha512-GG2AQYWoLgL877gQIKeRPGO1xF9+eG1ujIb5soS5gPvLQ1y2o8FL90w2QWNdf9I361Mpp7726c+lj3U0qK1uGw==}
@@ -2011,6 +2029,8 @@ snapshots:
 
   '@types/ms@2.1.0': {}
 
+  '@types/ola@1.2.3': {}
+
   '@types/react-dom@19.3.0(@types/react@19.3.1)':
     dependencies:
       '@types/react': 19.3.1
@@ -2304,6 +2324,8 @@ snapshots:
 
   longest-streak@3.1.0: {}
 
+  lottie-web@5.13.0: {}
+
   lru-cache@5.1.1:
     dependencies:
       yallist: 3.1.1
@@ -2570,6 +2592,8 @@ snapshots:
     optional: true
 
   node-releases@2.0.65: {}
+
+  ola@1.2.2: {}
 
   parse-entities@4.0.2:
     dependencies:

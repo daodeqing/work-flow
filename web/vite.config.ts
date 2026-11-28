@@ -223,9 +223,13 @@ export default defineConfig(({ mode }) => ({
           if (
             normalized.includes('/node_modules/animejs/') ||
             normalized.includes('/node_modules/motion/') ||
-            normalized.includes('/node_modules/framer-motion/')
+            normalized.includes('/node_modules/framer-motion/') ||
+            normalized.includes('/node_modules/ola/')
           ) {
             return 'vendor-motion';
+          }
+          if (normalized.includes('/node_modules/lottie-web/')) {
+            return 'vendor-lottie';
           }
           if (normalized.includes('/node_modules/@tauri-apps/')) {
             return 'vendor-tauri';
