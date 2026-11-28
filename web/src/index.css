@@ -123,6 +123,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Self-contained Work Flow surface when embedded inside EasyCLIProxyAPI's themed shell */
+.wf-embedded-surface {
+  background-color: var(--bg-canvas);
+  color: var(--ink-primary);
+  color-scheme: light;
+}
+
 /* Crisp architectural card surface */
 .surface-card {
   background: var(--bg-surface);

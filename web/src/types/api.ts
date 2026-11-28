@@ -289,6 +289,7 @@ export interface GlobalAnalyticsDto {
   projects_by_status: StatusCount[];
   activity_over_time: DailyActivityPoint[];
   client_activity: ClientActivityCount[];
+  client_activity_14d?: ClientActivityCount[];
   daily_client_chats?: DailyClientChatPoint[];
 }
 
@@ -466,7 +467,10 @@ export interface ManagedSkillItemDto {
   readonly: boolean;
   subfiles: string[];
   locations: SkillLocationDto[];
+  installed_at?: string | null;
   updated_at: string | null;
+  source_url?: string | null;
+  source_repo?: string | null;
 }
 
 export interface SkillWorkbenchResponse {
@@ -493,7 +497,13 @@ export interface SkillDetailDto {
   shared_agents_dir: boolean;
   readonly: boolean;
   selected_client: ClientSource | null;
+  installed_at?: string | null;
+  updated_at?: string | null;
+  source_url?: string | null;
+  source_repo?: string | null;
 }
+
+export type ManagedSkillDetailDto = SkillDetailDto;
 
 export interface ExtraSkillFileInput {
   rel_path: string;
@@ -866,6 +876,7 @@ export interface ProjectMilestoneDto {
 }
 
 export type AchievementKind =
+  | 'pr_open'
   | 'pr_merged'
   | 'release'
   | 'milestone_done'
@@ -1120,6 +1131,7 @@ export interface GlobalAchievementItemDto {
 }
 
 export interface ShippedPulseStatsDto {
+  open_prs_count?: number;
   merged_prs_14d: number;
   releases_14d: number;
   milestones_done_14d: number;
@@ -1130,6 +1142,7 @@ export interface ShippedPulseStatsDto {
 export interface GlobalShippedPulseDto {
   window_days: number;
   stats: ShippedPulseStatsDto;
+  open_prs?: GlobalAchievementItemDto[];
   recent_achievements: GlobalAchievementItemDto[];
   project_summaries: Record<string, ProjectProgressSummaryDto>;
   generated_at: string;

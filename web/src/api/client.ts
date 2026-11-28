@@ -101,16 +101,85 @@ interface ErrorEnvelope {
   };
 }
 
+const DEFAULT_TAURI_HUB_URL = 'http://127.0.0.1:18420';
+
+interface TauriInternalsLike {
+  invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+}
+
+function getTauriInternals(): TauriInternalsLike | null {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window)) {
+    return null;
+  }
+  const candidate = (
+    window as unknown as { __TAURI_INTERNALS__?: TauriInternalsLike }
+  ).__TAURI_INTERNALS__;
+  return candidate && typeof candidate === 'object' ? candidate : null;
+}
+
+function normalizeHubBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
+}
+
+let cachedHubBaseUrl: string | null = null;
+let pendingHubBaseUrl: Promise<string> | null = null;
+
+export function getHubBaseUrlSync(): string {
+  if (cachedHubBaseUrl !== null) {
+    return cachedHubBaseUrl;
+  }
+  if (getTauriInternals()) {
+    return DEFAULT_TAURI_HUB_URL;
+  }
+  return '';
+}
+
+export async function resolveHubBaseUrl(): Promise<string> {
+  if (cachedHubBaseUrl !== null) {
+    return cachedHubBaseUrl;
+  }
+  const internals = getTauriInternals();
+  if (!internals || typeof internals.invoke !== 'function') {
+    cachedHubBaseUrl = '';
+    return cachedHubBaseUrl;
+  }
+  if (!pendingHubBaseUrl) {
+    pendingHubBaseUrl = Promise.resolve()
+      .then(() => internals.invoke?.('wp_get_hub_url'))
+      .then((res) => {
+        const resolved =
+          typeof res === 'string' && res.trim().length > 0
+            ? normalizeHubBaseUrl(res)
+            : DEFAULT_TAURI_HUB_URL;
+        cachedHubBaseUrl = resolved;
+        return resolved;
+      })
+      .catch(() => {
+        cachedHubBaseUrl = DEFAULT_TAURI_HUB_URL;
+        return cachedHubBaseUrl;
+      });
+  }
+  return pendingHubBaseUrl;
+}
+
+function buildApiUrl(baseUrl: string, path: string): string {
+  if (/^https?:\/\//i.test(path) || !baseUrl) {
+    return path;
+  }
+  return path.startsWith('/') ? `${baseUrl}${path}` : `${baseUrl}/${path}`;
+}
+
 async function requestJson<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {
+  const baseUrl = await resolveHubBaseUrl();
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(path, { ...init, headers });
+  const response = await fetch(buildApiUrl(baseUrl, path), { ...init, headers });
 
   if (!response.ok) {
     let kind = 'http_error';
@@ -169,7 +238,8 @@ async function downloadBinary(
   init: RequestInit,
   fallbackFilename: string,
 ): Promise<string> {
-  const response = await fetch(path, init);
+  const baseUrl = await resolveHubBaseUrl();
+  const response = await fetch(buildApiUrl(baseUrl, path), init);
   if (!response.ok) {
     let kind = 'http_error';
     let code: string | undefined;
@@ -222,7 +292,10 @@ function normalizeManagedSkill(raw: Partial<ManagedSkillItemDto>): ManagedSkillI
           scope: loc.scope,
         }))
       : [],
+    installed_at: raw.installed_at ?? null,
     updated_at: raw.updated_at ?? null,
+    source_url: raw.source_url ?? null,
+    source_repo: raw.source_repo ?? null,
   };
 }
 
@@ -462,6 +535,10 @@ export const hubApi = {
       shared_agents_dir: Boolean(raw.shared_agents_dir),
       readonly: Boolean(raw.readonly),
       selected_client: raw.selected_client ?? null,
+      installed_at: raw.installed_at ?? null,
+      updated_at: raw.updated_at ?? null,
+      source_url: raw.source_url ?? null,
+      source_repo: raw.source_repo ?? null,
     };
   },
   upsertSkill: (body: UpsertSkillRequest) =>
@@ -658,10 +735,11 @@ export const hubApi = {
       { signal },
     ),
 
-  getRecentAchievements: (opts?: { days?: number; limit?: number }) => {
+  getRecentAchievements: (opts?: { days?: number; limit?: number; refresh?: boolean }) => {
     const qs = new URLSearchParams();
     if (opts?.days) qs.set('days', String(opts.days));
     if (opts?.limit) qs.set('limit', String(opts.limit));
+    if (opts?.refresh) qs.set('refresh', 'true');
     const q = qs.toString();
     return requestJson<GlobalShippedPulseDto>(`/api/v1/achievements/recent${q ? `?${q}` : ''}`);
   },
@@ -722,6 +800,28 @@ export const hubApi = {
       `/api/v1/projects/${encodeURIComponent(id)}/github/sync`,
       { method: 'POST', body: JSON.stringify({}) },
     ),
+  syncAllGitHubRepos: async (
+    projectsHint?: ProjectDto[],
+  ): Promise<{ synced: number; failed: number }> => {
+    await hubApi.listGitHubRepos(true).catch(() => null);
+    const list = projectsHint ?? (await hubApi.listProjects().catch(() => []));
+    const linked = list
+      .filter((p) => Boolean(p.github_repo) && p.status !== 'archived')
+      .slice(0, 12);
+    if (linked.length === 0) {
+      return { synced: 0, failed: 0 };
+    }
+    const outcomes = await Promise.allSettled(
+      linked.map((p) => hubApi.syncProjectGitHub(p.id)),
+    );
+    let synced = 0;
+    let failed = 0;
+    for (const outcome of outcomes) {
+      if (outcome.status === 'fulfilled') synced += 1;
+      else failed += 1;
+    }
+    return { synced, failed };
+  },
   getGitHubPrDetail: (ownerRepo: string, prNumber: number) => {
     const [owner, repo] = ownerRepo.split('/');
     return requestJson<GitHubPrDetailDto>(

@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type FormEvent,
 } from 'react';
@@ -10,11 +9,14 @@ import {
   ArrowRight,
   ArrowRightLeft,
   Check,
+  Clock,
   Copy,
   Edit3,
+  ExternalLink,
   FileCode2,
   FileText,
   FolderTree,
+  GitBranch,
   Globe2,
   Layers,
   Loader2,
@@ -27,12 +29,16 @@ import {
   Trash2,
   Wand2,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { hubApi } from '../api/client';
 import { InstructionSyncModal } from '../components/InstructionSyncModal';
-import { SkillStudioModal } from '../components/SkillStudioModal';
+import {
+  SkillStudioModal,
+  formatSkillTimestamp,
+} from '../components/SkillStudioModal';
 import { CLIENT_BRAND_THEMES } from '../components/StatusBadge';
 import { Button, MorphButton, StretchToggle } from '../components/ui/Button';
-import { useSlidingPill } from '../components/ui/SlidingPill';
+import { SPRING_PILL_TRANSITION } from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type {
   BatchDeleteSkillItem,
@@ -143,28 +149,35 @@ function isClientSkillReadonly(
 }
 
 export interface SyncViewProps {
+  embeddedInEcpa?: boolean;
   workbench?: SkillWorkbenchResponse | null;
   instructions?: InstructionsOverviewResponse | null;
   intent?: SyncNavigationIntent | null;
   onConsumeIntent?: () => void;
   onRefreshWorkbench?: () => Promise<void>;
+  onDataUpdated?: (
+    workbench: SkillWorkbenchResponse,
+    instructions: InstructionsOverviewResponse,
+  ) => void;
   onNotice: (msg: string) => void;
 }
 
 export function SyncView({
+  embeddedInEcpa = false,
   workbench: externalWorkbench,
   instructions: externalInstructions,
   intent,
   onConsumeIntent,
   onRefreshWorkbench,
+  onDataUpdated,
   onNotice,
 }: SyncViewProps) {
   const { tx, lang, clientLabel } = useI18n();
 
-  const [localWorkbench, setLocalWorkbench] = useState<SkillWorkbenchResponse | null>(
+  const [workbench, setWorkbench] = useState<SkillWorkbenchResponse | null>(
     externalWorkbench ?? null,
   );
-  const [localInstructions, setLocalInstructions] =
+  const [instructions, setInstructions] =
     useState<InstructionsOverviewResponse | null>(externalInstructions ?? null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -213,40 +226,38 @@ export function SyncView({
   const [promptClients, setPromptClients] = useState<ClientSource[]>(PRIMARY_CLIENT_IDS);
   const [savingPrompt, setSavingPrompt] = useState(false);
 
-  const scopeNavRef = useRef<HTMLDivElement>(null);
-  const scopePill = useSlidingPill(scopeNavRef, `${scope}-${lang}`);
-
   useEffect(() => {
     if (externalWorkbench) {
-      setLocalWorkbench(externalWorkbench);
+      setWorkbench(externalWorkbench);
     }
   }, [externalWorkbench]);
 
   useEffect(() => {
     if (externalInstructions) {
-      setLocalInstructions(externalInstructions);
+      setInstructions(externalInstructions);
     }
   }, [externalInstructions]);
 
   const reloadStudioData = useCallback(async () => {
     setRefreshing(true);
     try {
-      if (onRefreshWorkbench) {
-        await onRefreshWorkbench();
-      } else {
-        const [wb, ins] = await Promise.all([
-          hubApi.getSkillsWorkbench(),
-          hubApi.getInstructions(),
-        ]);
-        setLocalWorkbench(wb);
-        setLocalInstructions(ins);
+      const [wb, ins] = await Promise.all([
+        hubApi.getSkillsWorkbench(),
+        hubApi.getInstructions(),
+      ]);
+      setWorkbench(wb);
+      setInstructions(ins);
+      if (onDataUpdated) {
+        onDataUpdated(wb, ins);
+      } else if (onRefreshWorkbench) {
+        void onRefreshWorkbench();
       }
     } catch {
       // keep cached data cleanly
     } finally {
       setRefreshing(false);
     }
-  }, [onRefreshWorkbench]);
+  }, [onDataUpdated, onRefreshWorkbench]);
 
   useEffect(() => {
     if (!externalWorkbench || !externalInstructions) {
@@ -254,8 +265,26 @@ export function SyncView({
     }
   }, [externalInstructions, externalWorkbench, reloadStudioData]);
 
-  const workbench = externalWorkbench ?? localWorkbench;
-  const instructions = externalInstructions ?? localInstructions;
+  const applySkillMutationLocally = useCallback(
+    (slug: string, updatedSkill: ManagedSkillItemDto | null) => {
+      setWorkbench((prev) => {
+        if (!prev) return prev;
+        const exists = prev.skills.some((s) => s.slug === slug);
+        const nextSkills = updatedSkill
+          ? exists
+            ? prev.skills.map((s) => (s.slug === slug ? updatedSkill : s))
+            : [updatedSkill, ...prev.skills]
+          : prev.skills.filter((s) => s.slug !== slug);
+        const nextCounts: Record<string, number> = {};
+        for (const c of PRIMARY_CLIENT_IDS) {
+          nextCounts[c] = nextSkills.filter((s) => s.installed_clients.includes(c)).length;
+        }
+        return { skills: nextSkills, client_counts: nextCounts };
+      });
+    },
+    [],
+  );
+
   const allSkills = useMemo(() => workbench?.skills ?? [], [workbench]);
   const clientInstructions = useMemo(() => instructions?.clients ?? [], [instructions]);
   const sharedPrompts = useMemo(() => instructions?.shared_prompts ?? [], [instructions]);
@@ -443,10 +472,11 @@ export function SyncView({
     setSyncingPills((prev) => ({ ...prev, [pillKey]: true }));
     try {
       const sourceClient = skill.installed_clients[0];
-      await hubApi.syncSkill(skill.slug, {
+      const res = await hubApi.syncSkill(skill.slug, {
         source_client: sourceClient,
         target_clients: [targetClient],
       });
+      applySkillMutationLocally(skill.slug, res.skill);
       onNotice(
         tx(
           `已将「${skill.name}」安装同步到 ${clientLabel(targetClient)}`,
@@ -471,10 +501,11 @@ export function SyncView({
     );
     if (missing.length === 0) return true;
     try {
-      await hubApi.syncSkill(skill.slug, {
+      const res = await hubApi.syncSkill(skill.slug, {
         source_client: skill.installed_clients[0],
         target_clients: missing,
       });
+      applySkillMutationLocally(skill.slug, res.skill);
       onNotice(
         tx(
           `已将「${skill.name}」同步至全部四端`,
@@ -495,7 +526,8 @@ export function SyncView({
   ) => {
     setUninstallingSlug(skill.slug);
     try {
-      await hubApi.deleteSkill(skill.slug, { clients: [client] });
+      const res = await hubApi.deleteSkill(skill.slug, { clients: [client] });
+      applySkillMutationLocally(skill.slug, res.skill);
       setConfirmUninstallSlug(null);
       setSelectedClientSlugs((prev) => prev.filter((s) => s !== skill.slug));
       setConfirmBatchClient(false);
@@ -672,10 +704,18 @@ export function SyncView({
   ): Promise<boolean> => {
     const content = draftByClient[client] ?? '';
     try {
-      await hubApi.updateClientInstruction(client, {
+      const saved = await hubApi.updateClientInstruction(client, {
         content,
         mode: 'user_preserve_managed',
       });
+      setInstructions((prev) =>
+        prev
+          ? {
+              ...prev,
+              clients: prev.clients.map((c) => (c.client === client ? saved : c)),
+            }
+          : prev,
+      );
       setDirtyByClient((prev) => ({ ...prev, [client]: false }));
       onNotice(
         tx(
@@ -772,10 +812,22 @@ export function SyncView({
   };
 
   const handleTogglePromptEnabled = async (preset: PromptPresetDto) => {
+    const nextEnabled = !preset.enabled;
+    setInstructions((prev) =>
+      prev
+        ? {
+            ...prev,
+            shared_prompts: prev.shared_prompts.map((p) =>
+              p.id === preset.id ? { ...p, enabled: nextEnabled } : p,
+            ),
+          }
+        : prev,
+    );
     try {
-      await hubApi.updatePrompt(preset.id, { enabled: !preset.enabled });
+      await hubApi.updatePrompt(preset.id, { enabled: nextEnabled });
       await reloadStudioData();
     } catch (err) {
+      await reloadStudioData();
       onNotice(err instanceof Error ? err.message : tx('切换失败', 'Toggle failed'));
     }
   };
@@ -783,6 +835,14 @@ export function SyncView({
   const handleDeletePrompt = async (preset: PromptPresetDto) => {
     try {
       await hubApi.deletePrompt(preset.id);
+      setInstructions((prev) =>
+        prev
+          ? {
+              ...prev,
+              shared_prompts: prev.shared_prompts.filter((p) => p.id !== preset.id),
+            }
+          : prev,
+      );
       onNotice(tx(`已删除「${preset.name}」`, `Deleted "${preset.name}"`));
       await reloadStudioData();
     } catch (err) {
@@ -796,8 +856,67 @@ export function SyncView({
     return lang === 'zh' ? found.zh : found.en;
   };
 
+  const renderSkillProvenance = (sk: ManagedSkillItemDto) => {
+    const installedLabel = formatSkillTimestamp(sk.installed_at);
+    const updatedLabel = formatSkillTimestamp(sk.updated_at);
+    if (!installedLabel && !updatedLabel && !sk.source_url) {
+      return null;
+    }
+    return (
+      <div
+        data-testid={`skill-meta-${sk.slug}`}
+        className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-[#64748B] tabular-nums"
+      >
+        {installedLabel && (
+          <span
+            title={sk.installed_at ?? undefined}
+            className="inline-flex items-center gap-1"
+          >
+            <Clock className="h-3 w-3 shrink-0 opacity-75" />
+            <span>
+              {tx('安装', 'Installed')} {installedLabel}
+            </span>
+          </span>
+        )}
+        {updatedLabel && (
+          <span
+            title={sk.updated_at ?? undefined}
+            className="inline-flex items-center gap-1"
+          >
+            <RefreshCw className="h-2.5 w-2.5 shrink-0 opacity-75" />
+            <span>
+              {tx('更新', 'Updated')} {updatedLabel}
+            </span>
+          </span>
+        )}
+        {sk.source_url && (
+          <a
+            href={sk.source_url}
+            target="_blank"
+            rel="noreferrer"
+            title={sk.source_url}
+            onClick={(e) => e.stopPropagation()}
+            className="inline-flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors max-w-[200px]"
+          >
+            <GitBranch className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">
+              {sk.source_repo ? `GitHub · ${sk.source_repo}` : tx('GitHub 源', 'GitHub')}
+            </span>
+            <ExternalLink className="h-2.5 w-2.5 shrink-0 opacity-70" />
+          </a>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <div className="space-y-6">
+    <div
+      className={
+        embeddedInEcpa
+          ? 'wf-embedded-surface rounded-2xl border border-[#E5E9F0] bg-[#F7F8FA] p-5 sm:p-6 text-[#0F172A] shadow-[0_2px_12px_rgb(15_23_42/0.08)] space-y-6'
+          : 'space-y-6'
+      }
+    >
       {/* Unified Single-Row Masthead */}
       <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -855,46 +974,43 @@ export function SyncView({
         </div>
       </div>
 
-      {/* Calm Segmented Scope Switcher */}
+      {/* Calm Segmented Scope Switcher (Motion Spring Pill) */}
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div
-          ref={scopeNavRef}
           data-testid="skills-scope-switcher"
           role="tablist"
           aria-label={tx('管理模式切换', 'Management scope switcher')}
           className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
         >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute left-0 top-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)] transition-[transform,width,height,opacity] duration-200 ease-[var(--ease-out)]"
-            style={{
-              opacity: scopePill.ready ? 1 : 0,
-              width: scopePill.width,
-              height: scopePill.height,
-              transform: `translate3d(${scopePill.left}px, ${scopePill.top}px, 0)`,
-            }}
-          />
-
           <button
             type="button"
             role="tab"
             aria-selected={scope === 'unified'}
             data-testid="scope-tab-unified"
-            data-pill-key={`unified-${lang}`}
             onClick={() => {
               setScope('unified');
               setConfirmUninstallSlug(null);
             }}
-            className={`tactile-press relative z-10 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
+            className={`tactile-press relative inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
               scope === 'unified'
-                ? `${scopePill.ready ? 'bg-transparent' : 'bg-white'} text-[#0F172A]`
+                ? 'text-[#0F172A]'
                 : 'text-[#475569] hover:text-[#0F172A]'
             }`}
           >
-            <Globe2 className="h-3.5 w-3.5 text-[#2563EB]" />
-            <span>{tx('统一管理', 'Unified')}</span>
-            <span className="rounded-full bg-[#EFF6FF] px-2 py-0.2 text-[11.5px] font-semibold text-[#1D4ED8] tabular-nums">
-              {allSkills.length}
+            {scope === 'unified' && (
+              <motion.span
+                layoutId="sync-scope-pill"
+                aria-hidden="true"
+                transition={SPRING_PILL_TRANSITION}
+                className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+              />
+            )}
+            <span className="relative z-10 inline-flex items-center gap-1.5">
+              <Globe2 className="h-3.5 w-3.5 text-[#2563EB]" />
+              <span>{tx('统一管理', 'Unified')}</span>
+              <span className="rounded-full bg-[#EFF6FF] px-2 py-0.2 text-[11.5px] font-semibold text-[#1D4ED8] tabular-nums">
+                {allSkills.length}
+              </span>
             </span>
           </button>
 
@@ -909,20 +1025,29 @@ export function SyncView({
                 role="tab"
                 aria-selected={active}
                 data-testid={`scope-tab-${client.id}`}
-                data-pill-key={`${client.id}-${lang}`}
                 onClick={() => {
                   setScope(client.id);
                   setConfirmUninstallSlug(null);
                 }}
-                className={`tactile-press relative z-10 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
+                className={`tactile-press relative inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
                   active
-                    ? `${scopePill.ready ? 'bg-transparent' : 'bg-white'} text-[#0F172A]`
+                    ? 'text-[#0F172A]'
                     : 'text-[#475569] hover:text-[#0F172A]'
                 }`}
               >
-                <span className={`h-2 w-2 rounded-full shrink-0 ${brand.dotCls}`} />
-                <span>{client.name}</span>
-                <span className="text-[11.5px] text-[#526074] tabular-nums">{count}</span>
+                {active && (
+                  <motion.span
+                    layoutId="sync-scope-pill"
+                    aria-hidden="true"
+                    transition={SPRING_PILL_TRANSITION}
+                    className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                  />
+                )}
+                <span className="relative z-10 inline-flex items-center gap-1.5">
+                  <span className={`h-2 w-2 rounded-full shrink-0 ${brand.dotCls}`} />
+                  <span>{client.name}</span>
+                  <span className="text-[11.5px] text-[#526074] tabular-nums">{count}</span>
+                </span>
               </button>
             );
           })}
@@ -1030,7 +1155,7 @@ export function SyncView({
                 <div
                   role="group"
                   aria-label={tx('筛选技能同步状态', 'Filter skills')}
-                  className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+                  className="relative inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
                 >
                   {(
                     [
@@ -1039,20 +1164,32 @@ export function SyncView({
                       { id: 'single', zh: '仅单端', en: 'Single-Client' },
                       { id: 'rich', zh: '含子文件', en: 'Subfiles' },
                     ] as const
-                  ).map((f) => (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setUnifiedFilter(f.id)}
-                      className={`tactile-press rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                        unifiedFilter === f.id
-                          ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                          : 'text-[#475569] hover:text-[#0F172A]'
-                      }`}
-                    >
-                      {tx(f.zh, f.en)}
-                    </button>
-                  ))}
+                  ).map((f) => {
+                    const active = unifiedFilter === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setUnifiedFilter(f.id)}
+                        className={`tactile-press relative rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
+                          active
+                            ? 'text-[#0F172A]'
+                            : 'text-[#475569] hover:text-[#0F172A]'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="sync-unified-filter-pill"
+                            aria-hidden="true"
+                            transition={SPRING_PILL_TRANSITION}
+                            className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                          />
+                        )}
+                        <span className="relative z-10">{tx(f.zh, f.en)}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -1246,6 +1383,8 @@ export function SyncView({
                         <div className="text-[13px] text-[#475569] line-clamp-2 break-words leading-[1.55]">
                           {shortDesc}
                         </div>
+
+                        {renderSkillProvenance(sk)}
                       </div>
 
                       {/* 4 Interactive Client Presence Pills + Quick Actions */}
@@ -1364,29 +1503,41 @@ export function SyncView({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
-                  <button
-                    type="button"
-                    onClick={() => setInstructionsTab('files')}
-                    className={`tactile-press rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                      instructionsTab === 'files'
-                        ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                        : 'text-[#475569] hover:text-[#0F172A]'
-                    }`}
-                  >
-                    {tx('指令文件', 'Files')}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setInstructionsTab('snippets')}
-                    className={`tactile-press rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                      instructionsTab === 'snippets'
-                        ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                        : 'text-[#475569] hover:text-[#0F172A]'
-                    }`}
-                  >
-                    {tx(`片段 (${sharedPrompts.length})`, `Snippets (${sharedPrompts.length})`)}
-                  </button>
+                <div className="relative inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
+                  {(
+                    [
+                      { id: 'files', label: tx('指令文件', 'Files') },
+                      {
+                        id: 'snippets',
+                        label: tx(`片段 (${sharedPrompts.length})`, `Snippets (${sharedPrompts.length})`),
+                      },
+                    ] as const
+                  ).map((item) => {
+                    const active = instructionsTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setInstructionsTab(item.id)}
+                        className={`tactile-press relative rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
+                          active
+                            ? 'text-[#0F172A]'
+                            : 'text-[#475569] hover:text-[#0F172A]'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="sync-instructions-tab-pill"
+                            aria-hidden="true"
+                            transition={SPRING_PILL_TRANSITION}
+                            className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                          />
+                        )}
+                        <span className="relative z-10">{item.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {instructionsTab === 'snippets' && (
@@ -1964,6 +2115,7 @@ export function SyncView({
                             <div className="mt-1 text-[13px] leading-[1.55] text-[#475569] line-clamp-2 break-words">
                               {shortDesc}
                             </div>
+                            <div className="mt-1.5">{renderSkillProvenance(sk)}</div>
                           </div>
                         </div>
 

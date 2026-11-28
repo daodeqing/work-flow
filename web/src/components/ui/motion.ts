@@ -2,6 +2,13 @@ import { useEffect, type RefObject } from 'react';
 import { animate } from 'animejs/animation';
 import { stagger } from 'animejs/utils';
 
+export const SPRING_PILL_TRANSITION = {
+  type: 'spring' as const,
+  stiffness: 540,
+  damping: 38,
+  mass: 0.7,
+};
+
 export function prefersReducedMotion(): boolean {
   return (
     typeof window !== 'undefined' &&

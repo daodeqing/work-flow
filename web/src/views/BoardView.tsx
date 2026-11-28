@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Archive,
   ArrowUpDown,
@@ -28,6 +28,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { hubApi } from '../api/client';
 import {
   AchievementBadge,
@@ -50,8 +51,7 @@ import {
   OdometerNumber,
   StretchToggle,
 } from '../components/ui/Button';
-import { useSlidingPill } from '../components/ui/SlidingPill';
-import { useCardStagger } from '../components/ui/motion';
+import { SPRING_PILL_TRANSITION } from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type {
   AchievementKind,
@@ -104,7 +104,7 @@ export function BoardView({
   onOpenDiscovery,
   onNotice,
 }: BoardViewProps) {
-  const { tx, lang, statusLabel } = useI18n();
+  const { tx, statusLabel } = useI18n();
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
   const [sortMode, setSortMode] = useState<ProjectSortMode>('smart');
   const [stalledOnly, setStalledOnly] = useState(false);
@@ -165,15 +165,6 @@ export function BoardView({
   const [handoffNote, setHandoffNote] = useState('');
   const [handoffClient, setHandoffClient] = useState<ClientSource>('antigravity');
   const [savingHandoff, setSavingHandoff] = useState(false);
-
-  const filterNavRef = useRef<HTMLDivElement>(null);
-  const filterPill = useSlidingPill(filterNavRef, `${statusFilter}-${lang}`);
-  const cardsRef = useRef<HTMLDivElement>(null);
-  useCardStagger(
-    cardsRef,
-    '[data-testid^="project-card-"]',
-    `${statusFilter}-${stalledOnly ? '1' : '0'}-${drawerCollapsed ? 'c' : 'o'}`,
-  );
 
   // Sync next_action draft whenever selected project switches
   useEffect(() => {
@@ -1097,29 +1088,42 @@ export function BoardView({
               </button>
             </div>
 
-            <div className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
+            <div className="relative inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
               {(
                 [
                   { id: 'all', zh: '全部', en: 'All' },
-                  { id: 'pr_merged', zh: 'PR', en: 'PR' },
+                  { id: 'pr_open', zh: '待合并 PR', en: 'Open PR' },
+                  { id: 'pr_merged', zh: '已合并 PR', en: 'Merged' },
                   { id: 'release', zh: '版本', en: 'Tag' },
                   { id: 'milestone_done', zh: '里程碑', en: 'Stage' },
                   { id: 'feature_commit', zh: '功能', en: 'Feat' },
                 ] as const
-              ).map((f) => (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setAchievementFilter(f.id)}
-                  className={`tactile-press rounded-lg px-2 py-0.5 text-[11.5px] font-semibold ${
-                    achievementFilter === f.id
-                      ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                      : 'text-[#475569] hover:text-[#0F172A]'
-                  }`}
-                >
-                  {tx(f.zh, f.en)}
-                </button>
-              ))}
+              ).map((f) => {
+                const active = achievementFilter === f.id;
+                return (
+                  <button
+                    key={f.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setAchievementFilter(f.id)}
+                    className={`tactile-press relative rounded-lg px-2 py-0.5 text-[11.5px] font-semibold ${
+                      active
+                        ? 'text-[#0F172A]'
+                        : 'text-[#475569] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="board-achievement-pill"
+                        aria-hidden="true"
+                        transition={SPRING_PILL_TRANSITION}
+                        className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                      />
+                    )}
+                    <span className="relative z-10">{tx(f.zh, f.en)}</span>
+                  </button>
+                );
+              })}
             </div>
 
             {(() => {
@@ -1148,7 +1152,7 @@ export function BoardView({
                           />
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <AchievementBadge kind={ach.kind} />
+                            <AchievementBadge kind={ach.kind} scope={ach.scope} />
                             {refBadge && (
                               <span className="rounded bg-[#F1F4F9] px-1.5 py-0.5 font-mono text-[11px] font-semibold text-[#334155]">
                                 {refBadge}
@@ -1813,37 +1817,35 @@ export function BoardView({
           </div>
 
           <div
-            ref={filterNavRef}
             role="group"
             aria-label={tx('按状态筛选', 'Filter projects by status')}
             className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
           >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute left-0 top-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)] transition-[transform,width,height,opacity] duration-200 ease-[var(--ease-out)]"
-              style={{
-                opacity: filterPill.ready ? 1 : 0,
-                width: filterPill.width,
-                height: filterPill.height,
-                transform: `translate3d(${filterPill.left}px, ${filterPill.top}px, 0)`,
-              }}
-            />
             {BOARD_FILTER_KEYS.map((key) => {
               const active = statusFilter === key;
               return (
                 <button
                   key={key}
                   type="button"
-                  data-pill-key={`${key}-${lang}`}
                   aria-pressed={active}
                   onClick={() => setStatusFilter(key)}
-                  className={`tactile-press relative z-10 rounded-lg px-2.5 py-1 text-[12.5px] font-semibold ${
+                  className={`tactile-press relative rounded-lg px-2.5 py-1 text-[12.5px] font-semibold ${
                     active
-                      ? `${filterPill.ready ? 'bg-transparent' : 'bg-white'} text-[#0F172A]`
+                      ? 'text-[#0F172A]'
                       : 'text-[#475569] hover:text-[#0F172A]'
                   }`}
                 >
-                  {key === 'all' ? tx('全部', 'All') : statusLabel(key)}
+                  {active && (
+                    <motion.span
+                      layoutId="board-status-pill"
+                      aria-hidden="true"
+                      transition={SPRING_PILL_TRANSITION}
+                      className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                    />
+                  )}
+                  <span className="relative z-10">
+                    {key === 'all' ? tx('全部', 'All') : statusLabel(key)}
+                  </span>
                 </button>
               );
             })}
@@ -1855,7 +1857,7 @@ export function BoardView({
             data-testid="board-sort-control"
             role="group"
             aria-label={tx('排序方式', 'Sort order')}
-            className="inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+            className="relative inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
           >
             <ArrowUpDown className="ml-1.5 mr-0.5 h-3.5 w-3.5 text-[#526074]" />
             {(
@@ -1864,20 +1866,32 @@ export function BoardView({
                 { id: 'recent', zh: '活跃', en: 'Recent' },
                 { id: 'chats', zh: '聊天', en: 'Chats' },
               ] as const
-            ).map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setSortMode(opt.id)}
-                className={`tactile-press rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                  sortMode === opt.id
-                    ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                    : 'text-[#475569] hover:text-[#0F172A]'
-                }`}
-              >
-                {tx(opt.zh, opt.en)}
-              </button>
-            ))}
+            ).map((opt) => {
+              const active = sortMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setSortMode(opt.id)}
+                  className={`tactile-press relative rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
+                    active
+                      ? 'text-[#0F172A]'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="board-sort-pill"
+                      aria-hidden="true"
+                      transition={SPRING_PILL_TRANSITION}
+                      className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
+                    />
+                  )}
+                  <span className="relative z-10">{tx(opt.zh, opt.en)}</span>
+                </button>
+              );
+            })}
           </div>
 
           <StretchToggle
@@ -1958,7 +1972,6 @@ export function BoardView({
             </div>
           ) : (
             <div
-              ref={cardsRef}
               data-testid="projects-portrait-grid"
               className={
                 drawerVisible

@@ -11,10 +11,12 @@ import {
   Radar,
   Scissors,
   Search,
+  Server,
   Sparkles,
   X,
 } from 'lucide-react';
 import { hubApi } from '../api/client';
+import type { EcpaNavigationIntent } from '../ecpa/EcpaWorkspace';
 import { useI18n } from '../i18n';
 import type { ManagedSkillItemDto, PrimaryClient, ProjectDto } from '../types/api';
 import { useModalLayer } from './ui/modalStack';
@@ -23,9 +25,7 @@ export type DesktopTab =
   | 'analytics'
   | 'board'
   | 'ideas'
-  | 'usage'
-  | 'sync'
-  | 'sessions'
+  | 'ecpa'
   | 'settings';
 
 interface PaletteItem {
@@ -44,6 +44,7 @@ interface CommandPaletteProps {
   skills?: ManagedSkillItemDto[];
   activeProject: ProjectDto | null;
   onNavigate: (tab: DesktopTab) => void;
+  onNavigateEcpa?: (intent: Omit<EcpaNavigationIntent, 'id'>) => void;
   onOpenSkillCreator?: () => void;
   onOpenClientInstructions?: (client: PrimaryClient) => void;
   onInspectSkill?: (slug: string) => void;
@@ -60,6 +61,7 @@ export function CommandPalette({
   skills = [],
   activeProject,
   onNavigate,
+  onNavigateEcpa,
   onOpenSkillCreator,
   onOpenClientInstructions,
   onInspectSkill,
@@ -79,6 +81,7 @@ export function CommandPalette({
       skills={skills}
       activeProject={activeProject}
       onNavigate={onNavigate}
+      onNavigateEcpa={onNavigateEcpa}
       onOpenSkillCreator={onOpenSkillCreator}
       onOpenClientInstructions={onOpenClientInstructions}
       onInspectSkill={onInspectSkill}
@@ -96,6 +99,7 @@ function CommandPaletteModal({
   skills = [],
   activeProject,
   onNavigate,
+  onNavigateEcpa,
   onOpenSkillCreator,
   onOpenClientInstructions,
   onInspectSkill,
@@ -138,8 +142,10 @@ function CommandPaletteModal({
           onClose();
           if (onOpenSkillCreator) {
             onOpenSkillCreator();
+          } else if (onNavigateEcpa) {
+            onNavigateEcpa({ page: 'mcp-skills', mcpSkillsSubTab: 'workflow' });
           } else {
-            onNavigate('sync');
+            onNavigate('ecpa');
           }
         },
       },
@@ -152,8 +158,10 @@ function CommandPaletteModal({
           onClose();
           if (onOpenClientInstructions) {
             onOpenClientInstructions('codex');
+          } else if (onNavigateEcpa) {
+            onNavigateEcpa({ page: 'mcp-skills', mcpSkillsSubTab: 'workflow' });
           } else {
-            onNavigate('sync');
+            onNavigate('ecpa');
           }
         },
       },
@@ -166,8 +174,10 @@ function CommandPaletteModal({
           onClose();
           if (onOpenClientInstructions) {
             onOpenClientInstructions('antigravity');
+          } else if (onNavigateEcpa) {
+            onNavigateEcpa({ page: 'mcp-skills', mcpSkillsSubTab: 'workflow' });
           } else {
-            onNavigate('sync');
+            onNavigate('ecpa');
           }
         },
       },
@@ -180,8 +190,10 @@ function CommandPaletteModal({
           onClose();
           if (onOpenClientInstructions) {
             onOpenClientInstructions('claude');
+          } else if (onNavigateEcpa) {
+            onNavigateEcpa({ page: 'mcp-skills', mcpSkillsSubTab: 'workflow' });
           } else {
-            onNavigate('sync');
+            onNavigate('ecpa');
           }
         },
       },
@@ -253,8 +265,10 @@ function CommandPaletteModal({
           onClose();
           if (onInspectSkill) {
             onInspectSkill(sk.slug);
+          } else if (onNavigateEcpa) {
+            onNavigateEcpa({ page: 'mcp-skills', mcpSkillsSubTab: 'workflow' });
           } else {
-            onNavigate('sync');
+            onNavigate('ecpa');
           }
         },
       });
@@ -276,23 +290,63 @@ function CommandPaletteModal({
       });
     }
 
-    const navTargets: { tab: DesktopTab; label: string }[] = [
+    const navTargets: { tab: DesktopTab; label: string; detail?: string }[] = [
       { tab: 'analytics', label: tx('总览', 'Overview') },
       { tab: 'board', label: tx('项目', 'Projects') },
       { tab: 'ideas', label: tx('灵感', 'Ideas') },
-      { tab: 'usage', label: tx('用量统计', 'Usage') },
-      { tab: 'sync', label: tx('技能与指令', 'Skills') },
-      { tab: 'sessions', label: tx('会话', 'Sessions') },
+      { tab: 'ecpa', label: 'EasyCLIProxyAPI', detail: tx('代理、用量、技能与会话控制台', 'Proxy, usage, skills & sessions console') },
       { tab: 'settings', label: tx('设置', 'Settings') },
     ];
     for (const nav of navTargets) {
       rawList.push({
         id: `nav-${nav.tab}`,
         label: nav.label,
-        detail: tx('视图', 'View'),
+        detail: nav.detail ?? tx('视图', 'View'),
         kind: 'nav',
         run: () => {
           onNavigate(nav.tab);
+          onClose();
+        },
+      });
+    }
+
+    const ecpaShortcuts: {
+      id: string;
+      label: string;
+      detail: string;
+      intent: Omit<EcpaNavigationIntent, 'id'>;
+    }[] = [
+      {
+        id: 'nav-usage',
+        label: tx('用量统计', 'Usage'),
+        detail: 'EasyCLIProxyAPI · Usage',
+        intent: { page: 'usage' },
+      },
+      {
+        id: 'nav-sync',
+        label: tx('技能与指令', 'Skills & Instructions'),
+        detail: 'EasyCLIProxyAPI · Work Flow',
+        intent: { page: 'mcp-skills', mcpSkillsSubTab: 'workflow' },
+      },
+      {
+        id: 'nav-sessions',
+        label: tx('会话检索', 'Sessions'),
+        detail: 'EasyCLIProxyAPI · Sessions',
+        intent: { page: 'sessions' },
+      },
+    ];
+    for (const sc of ecpaShortcuts) {
+      rawList.push({
+        id: sc.id,
+        label: sc.label,
+        detail: sc.detail,
+        kind: 'nav',
+        run: () => {
+          if (onNavigateEcpa) {
+            onNavigateEcpa(sc.intent);
+          } else {
+            onNavigate('ecpa');
+          }
           onClose();
         },
       });
@@ -313,6 +367,7 @@ function CommandPaletteModal({
     onClose,
     onInspectSkill,
     onNavigate,
+    onNavigateEcpa,
     onNotice,
     onOpenClientInstructions,
     onOpenDiscovery,
@@ -523,10 +578,14 @@ function CommandPaletteModal({
                       <FileCode2 className="h-4 w-4 shrink-0 text-[#7C3AED]" />
                     ) : item.kind === 'project' ? (
                       <FolderKanban className="h-4 w-4 shrink-0 text-[#2563EB]" />
+                    ) : item.id === 'nav-ecpa' ? (
+                      <Server className="h-4 w-4 shrink-0 text-[#0F172A]" />
                     ) : item.id === 'nav-sync' ? (
                       <Sparkles className="h-4 w-4 shrink-0 text-[#2563EB]" />
                     ) : item.id === 'nav-usage' ? (
                       <Activity className="h-4 w-4 shrink-0 text-[#059669]" />
+                    ) : item.id === 'nav-sessions' ? (
+                      <Search className="h-4 w-4 shrink-0 text-[#0891B2]" />
                     ) : (
                       <ArrowRight className="h-4 w-4 shrink-0 text-[#64748B]" />
                     )}
