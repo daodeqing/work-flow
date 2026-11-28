@@ -1397,13 +1397,14 @@ fn collect_lockfile_candidates(
     claude_home: Option<&Path>,
     t3_skills: &Path,
 ) -> Vec<PathBuf> {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    let mut push_dir = |dir: &Path| {
+    fn push_dir(candidates: &mut Vec<PathBuf>, dir: &Path) {
         candidates.push(dir.join(".skill-lock.json"));
         if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
             candidates.push(parent.join(".skill-lock.json"));
         }
-    };
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
 
     // Primary shared lockfile: ~/.agents/.skill-lock.json (parent of roots.agents_skills_dir)
     if let Some(ref agents_dir) = roots.agents_skills_dir {
@@ -1414,20 +1415,20 @@ fn collect_lockfile_candidates(
     }
 
     if let Some(g) = gemini_root {
-        push_dir(&g.join("config").join("skills"));
+        push_dir(&mut candidates, &g.join("config").join("skills"));
         candidates.push(g.join(".skill-lock.json"));
     }
     if let Some(ref ag) = roots.antigravity_root {
-        push_dir(&ag.join("skills"));
+        push_dir(&mut candidates, &ag.join("skills"));
     }
     if let Some(c) = codex_home {
-        push_dir(&c.join("skills"));
+        push_dir(&mut candidates, &c.join("skills"));
     }
     if let Some(cl) = claude_home {
-        push_dir(&cl.join("skills"));
+        push_dir(&mut candidates, &cl.join("skills"));
     }
-    push_dir(t3_skills);
-    push_dir(&data_root.join("ssot").join("skills"));
+    push_dir(&mut candidates, t3_skills);
+    push_dir(&mut candidates, &data_root.join("ssot").join("skills"));
 
     let mut seen: HashSet<String> = HashSet::new();
     let mut deduped: Vec<PathBuf> = Vec::new();
