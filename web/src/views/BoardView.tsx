@@ -28,7 +28,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+import { motion } from 'motion/react';
 import { hubApi, openExternalUrl } from '../api/client';
 import {
   AchievementBadge,
@@ -53,7 +53,6 @@ import {
 } from '../components/ui/Button';
 import { LottieEmptyOrbit } from '../components/ui/LottieMicro';
 import {
-  FAST_EXIT_TRANSITION,
   SPRING_CARD_LAYOUT,
   SPRING_DRAWER_TRANSITION,
   SPRING_PILL_TRANSITION,
@@ -2037,19 +2036,16 @@ export function BoardView({
           )}
         </div>
 
-        {/* Right Pinned Independent-Scroll Detail Drawer with AnimatePresence Spring */}
-        <AnimatePresence>
-          {drawerVisible && selectedProject && (
-            <motion.aside
-              key="project-detail-drawer"
-              data-testid="project-detail-drawer"
-              initial={{ opacity: 0, x: 22 }}
-              animate={{ opacity: 1, x: 0, transition: SPRING_DRAWER_TRANSITION }}
-              exit={{ opacity: 0, x: 16, transition: FAST_EXIT_TRANSITION }}
-              className={`w-full lg:w-[416px] xl:w-[450px] shrink-0 lg:sticky lg:top-[68px] lg:h-[calc(100vh-88px)] flex flex-col surface-card overflow-hidden rounded-2xl border border-[#CBD5E1] shadow-[0_14px_38px_-14px_rgb(15_23_42/0.14)] ${
-                detailBurst ? 'status-switch-burst' : ''
-              }`}
-            >
+        {/* Right Pinned Independent-Scroll Detail Drawer with Spring Slide-In */}
+        {drawerVisible && selectedProject && (
+          <motion.aside
+            data-testid="project-detail-drawer"
+            initial={{ opacity: 0, x: 18 }}
+            animate={{ opacity: 1, x: 0, transition: SPRING_DRAWER_TRANSITION }}
+            className={`w-full lg:w-[416px] xl:w-[450px] shrink-0 lg:sticky lg:top-[68px] lg:h-[calc(100vh-88px)] flex flex-col surface-card overflow-hidden rounded-2xl border border-[#CBD5E1] shadow-[0_14px_38px_-14px_rgb(15_23_42/0.14)] ${
+              detailBurst ? 'status-switch-burst' : ''
+            }`}
+          >
             {/* Subtle 2px top status bar */}
             <div
               aria-hidden="true"
@@ -2118,9 +2114,8 @@ export function BoardView({
             >
               {renderDetailBody(selectedProject, false)}
             </div>
-            </motion.aside>
-          )}
-        </AnimatePresence>
+          </motion.aside>
+        )}
 
         {/* Slim Floating Re-open Rail on Desktop when Collapsed */}
         {selectedProject && drawerCollapsed && !fullPageDetail && (
