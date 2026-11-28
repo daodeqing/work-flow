@@ -231,7 +231,7 @@ async function createTrackedContext(browser, viewportOpts) {
 
 async function waitSettle(page, delayMs = 250) {
   await page.waitForLoadState("domcontentloaded");
-  await page.waitForLoadState("networkidle", { timeout: 5000 }).catch(() => {});
+  await page.waitForLoadState("networkidle", { timeout: 1500 }).catch(() => {});
   await page.waitForTimeout(delayMs);
 }
 
@@ -424,13 +424,13 @@ async function navigateToWorkflowSessions(page) {
     await waitSettle(page, 250);
     return true;
   }
-  const clickedSessions = await clickInsideEcpa(page, {
-    testIds: ["ecpa-nav-sessions", "ecpa-sidebar-sessions", "nav-ecpa-sessions"],
-    patterns: [/会话统计|^\s*sessions\s*$/i],
+  const clickedUsage = await clickInsideEcpa(page, {
+    testIds: ["ecpa-nav-usage-records", "ecpa-nav-usage", "ecpa-sidebar-usage"],
+    patterns: [/使用记录|usage/i],
     sidebarOnly: true,
   });
-  if (!clickedSessions) {
-    throw new Error("Could not find 会话统计 / Sessions sidebar item inside EasyCLIProxyAPI workspace");
+  if (!clickedUsage) {
+    throw new Error("Could not find built-in 使用记录 / Usage sidebar item inside EasyCLIProxyAPI workspace");
   }
   await waitSettle(page, 300);
   return true;
@@ -507,13 +507,16 @@ async function runDesktopAllViews(browser, hubUrl, report, opts = {}) {
       }
     }
 
-    // Verify Overview refresh button (overview-refresh-btn)
+    // Verify Overview refresh button (overview-refresh-btn) and removal of redundant overview-discover-btn
     await clickNavMatching(page, [/总览|overview|analytics/i], ["nav-analytics"]);
     const overviewRefreshBtn = await firstVisible(
       page.locator("[data-testid='overview-refresh-btn']"),
     );
     if (!overviewRefreshBtn) {
       throw new Error("Overview view missing [data-testid='overview-refresh-btn']");
+    }
+    if ((await page.locator("[data-testid='overview-discover-btn']").count()) > 0) {
+      throw new Error("Overview masthead should not contain redundant [data-testid='overview-discover-btn']");
     }
     await overviewRefreshBtn.click();
     await waitSettle(page, 350);
@@ -561,7 +564,8 @@ async function runDesktopAllViews(browser, hubUrl, report, opts = {}) {
       throw new Error("Ideas view missing project selector or project filter pill bar");
     }
 
-    // Verify embedded EasyCLIProxyAPI workspace + merged 会话统计 & MCP与Skills (Work Flow)
+    // Verify embedded EasyCLIProxyAPI workspace, theme isolation, removal of duplicate 会话统计,
+    // built-in 使用记录, and merged MCP与Skills (Work Flow)
     const ecpaRoot = await openEcpaWorkspace(page);
     const ecpaMetrics = await inspectDomSurface(page, "desktop:ecpa-root");
     if (ecpaMetrics.overflow) {
@@ -571,17 +575,48 @@ async function runDesktopAllViews(browser, hubUrl, report, opts = {}) {
     if (ecpaText.length < 10) {
       throw new Error("Embedded EasyCLIProxyAPI (.ecpa-embed-root) rendered empty content");
     }
+    const ecpaThemeAudit = await page.evaluate(() => {
+      const root = document.querySelector(".ecpa-embed-root");
+      if (!root) return { found: false, theme: "", width: 0, height: 0 };
+      const r = root.getBoundingClientRect();
+      return {
+        found: true,
+        theme: (root.getAttribute("data-theme") || "").trim(),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      };
+    });
+    if (!ecpaThemeAudit.found || ecpaThemeAudit.width < 400 || ecpaThemeAudit.height < 200) {
+      throw new Error(`Embedded EasyCLIProxyAPI container dimensions invalid: ${JSON.stringify(ecpaThemeAudit)}`);
+    }
+    if (!ecpaThemeAudit.theme) {
+      throw new Error("Embedded EasyCLIProxyAPI (.ecpa-embed-root) missing active data-theme attribute");
+    }
     report.actions.ecpa_workspace_verified = true;
+    report.actions.ecpa_theme_verified = true;
     report.views_checked.push("desktop:ecpa");
 
-    // Verify merged 会话统计 inside ECPA sidebar
-    await navigateToWorkflowSessions(page);
-    const sessionsMetrics = await inspectDomSurface(page, "desktop:ecpa-sessions");
-    if (sessionsMetrics.overflow) {
+    // Verify duplicate 会话统计 sidebar item is removed (ECPA already provides built-in usage/sessions)
+    if ((await ecpaRoot.locator("[data-testid='ecpa-nav-sessions']").count()) > 0) {
+      throw new Error("Duplicate [data-testid='ecpa-nav-sessions'] should be removed from ECPA sidebar");
+    }
+    report.actions.ecpa_no_duplicate_sessions_verified = true;
+
+    // Verify built-in 使用记录 inside ECPA sidebar renders cleanly
+    const clickedUsageRecords = await clickInsideEcpa(page, {
+      testIds: ["ecpa-nav-usage-records", "ecpa-nav-usage", "ecpa-sidebar-usage"],
+      patterns: [/使用记录|usage/i],
+      sidebarOnly: true,
+    });
+    if (!clickedUsageRecords) {
+      throw new Error("Could not find built-in 使用记录 / Usage sidebar item inside EasyCLIProxyAPI workspace");
+    }
+    const usageMetrics = await inspectDomSurface(page, "desktop:ecpa-usage");
+    if (usageMetrics.overflow) {
       report.overflow = true;
     }
-    report.actions.ecpa_sessions_tab_verified = true;
-    report.views_checked.push("desktop:ecpa:sessions");
+    report.actions.ecpa_usage_tab_verified = true;
+    report.views_checked.push("desktop:ecpa:usage");
 
     // Verify merged MCP与Skills + Work Flow Skills & Instructions studio inside ECPA
     await navigateToWorkflowSkills(page);
