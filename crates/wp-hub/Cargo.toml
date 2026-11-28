@@ -22,6 +22,7 @@ hyper-util.workspace = true
 http-body-util.workspace = true
 tokio-native-tls.workspace = true
 native-tls.workspace = true
+notify-debouncer-mini.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

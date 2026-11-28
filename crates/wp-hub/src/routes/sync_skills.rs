@@ -302,3 +302,30 @@ pub async fn mcp_rollback(
     });
     Ok(Json(resp))
 }
+
+// --- Auto-Sync File Watcher Control ---
+
+pub async fn get_watcher_status(
+    State(state): State<AppState>,
+) -> Result<Json<wp_core::dto::sync::WatcherStatusDto>, ApiError> {
+    Ok(Json(state.watcher.status()))
+}
+
+pub async fn trigger_sync(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<wp_core::dto::sync::TriggerSyncRequest>,
+) -> Result<Json<wp_core::dto::sync::WatcherStatusDto>, ApiError> {
+    let status = state
+        .watcher
+        .run_incremental_sync(&state, req.clients, true)
+        .await?;
+    Ok(Json(status))
+}
+
+pub async fn toggle_watcher(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<wp_core::dto::sync::ToggleWatcherRequest>,
+) -> Result<Json<wp_core::dto::sync::WatcherStatusDto>, ApiError> {
+    let status = state.watcher.set_paused(req.paused);
+    Ok(Json(status))
+}

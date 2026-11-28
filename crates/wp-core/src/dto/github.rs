@@ -15,6 +15,40 @@ pub struct SaveGitHubTokenRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubAuthOptionsDto {
+    pub oauth_client_id_configured: bool,
+    pub oauth_client_id_preview: Option<String>,
+    pub gh_cli_available: bool,
+    pub gh_cli_logged_in: bool,
+    pub gh_cli_username: Option<String>,
+    pub browser_login_available: bool,
+    pub preferred_mode: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct StartGitHubOAuthRequest {
+    #[serde(default)]
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub open_browser: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubOAuthFlowStatusDto {
+    pub flow_id: String,
+    pub mode: String,
+    pub status: String,
+    pub user_code: Option<String>,
+    pub verification_uri: String,
+    pub browser_opened: bool,
+    pub expires_at: Option<String>,
+    pub interval_sec: u64,
+    pub account: Option<GitHubAccountStatusDto>,
+    pub matched_count: Option<usize>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GitHubRepoItemDto {
     pub full_name: String,
     pub name: String,

@@ -164,10 +164,7 @@ async fn fetch_get_bytes(
     }
 }
 
-async fn execute_get_http1<S>(
-    stream: S,
-    req: Request<Empty<Bytes>>,
-) -> Option<(StatusCode, Bytes)>
+async fn execute_get_http1<S>(stream: S, req: Request<Empty<Bytes>>) -> Option<(StatusCode, Bytes)>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -419,9 +416,15 @@ mod tests {
     async fn usage_summary_route_handles_live_probe_modes_and_validation() {
         let _guard = env_lock().lock().await;
         let _restore = EnvRestore(vec![
-            ("WP_ISOLATED_CLIENTS", std::env::var_os("WP_ISOLATED_CLIENTS")),
+            (
+                "WP_ISOLATED_CLIENTS",
+                std::env::var_os("WP_ISOLATED_CLIENTS"),
+            ),
             ("WP_CPA_DATA_DIR", std::env::var_os("WP_CPA_DATA_DIR")),
-            ("WP_COCKPIT_TOOLS_DIR", std::env::var_os("WP_COCKPIT_TOOLS_DIR")),
+            (
+                "WP_COCKPIT_TOOLS_DIR",
+                std::env::var_os("WP_COCKPIT_TOOLS_DIR"),
+            ),
             ("WP_CPA_USAGE_URL", std::env::var_os("WP_CPA_USAGE_URL")),
         ]);
 

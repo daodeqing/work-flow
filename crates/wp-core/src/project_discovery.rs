@@ -66,6 +66,12 @@ struct DiscoveryBundle {
     items_by_canon: HashMap<String, DiscoveredInternal>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectActivitySyncOutcome {
+    pub updated_projects: usize,
+    pub unimported_projects_count: usize,
+}
+
 pub fn discover_client_projects(
     conn: &Connection,
     roots: &ResolvedClientRoots,
@@ -79,6 +85,129 @@ pub fn discover_client_projects_with_query(
     query: DiscoverProjectsQuery,
 ) -> WpResult<ProjectDiscoveryResult> {
     Ok(discover_internal(conn, roots, query.include_legacy)?.result)
+}
+
+/// Refreshes discovery activity metadata for already-tracked projects and counts
+/// newly discovered unimported projects WITHOUT auto-importing them.
+pub fn sync_tracked_projects_activity(
+    conn: &Connection,
+    roots: &ResolvedClientRoots,
+) -> WpResult<ProjectActivitySyncOutcome> {
+    let bundle = discover_internal(conn, roots, None)?;
+    let now_rfc3339 = Utc::now().to_rfc3339();
+    let mut updated_projects = 0usize;
+
+    for disc in bundle.items_by_canon.values() {
+        let Some(ref project_id) = disc.dto.tracked_project_id else {
+            continue;
+        };
+
+        let clients_json = serde_json::to_string(&disc.dto.sources).unwrap_or_else(|_| "[]".into());
+        let daily_json = serde_json::to_string(&disc.daily_counts).unwrap_or_else(|_| "{}".into());
+        let daily_client_json =
+            serde_json::to_string(&disc.daily_client_counts).unwrap_or_else(|_| "{}".into());
+        let titles_json =
+            serde_json::to_string(&disc.dto.recent_titles).unwrap_or_else(|_| "[]".into());
+        let client_counts_json =
+            serde_json::to_string(&disc.client_session_counts).unwrap_or_else(|_| "{}".into());
+
+        let prev_meta: Option<(i64, String, String, String)> = conn
+            .query_row(
+                "SELECT session_count, client_sources_json, daily_sessions_json, daily_client_sessions_json
+                 FROM project_discovery_meta WHERE project_id = ?1",
+                [project_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .ok();
+
+        let meta_changed = match prev_meta {
+            Some((prev_cnt, prev_clients, prev_daily, prev_daily_client)) => {
+                prev_cnt != disc.dto.session_count
+                    || prev_clients != clients_json
+                    || prev_daily != daily_json
+                    || prev_daily_client != daily_client_json
+            }
+            None => true,
+        };
+
+        let last_activity = disc
+            .dto
+            .last_active_at
+            .as_deref()
+            .filter(|ts| DateTime::parse_from_rfc3339(ts).is_ok());
+
+        let prev_last_activity: Option<String> = conn
+            .query_row(
+                "SELECT last_activity_at FROM projects WHERE id = ?1",
+                [project_id],
+                |r| r.get(0),
+            )
+            .ok();
+
+        let activity_advanced = match (last_activity, prev_last_activity.as_deref()) {
+            (Some(new_ts), Some(old_ts)) => {
+                match (
+                    DateTime::parse_from_rfc3339(new_ts),
+                    DateTime::parse_from_rfc3339(old_ts),
+                ) {
+                    (Ok(n), Ok(o)) => n > o,
+                    _ => false,
+                }
+            }
+            (Some(_), None) => true,
+            _ => false,
+        };
+
+        if !meta_changed && !activity_advanced {
+            continue;
+        }
+
+        if activity_advanced {
+            let primary_client = disc.dto.sources.first().map(|c| c.as_str());
+            let _ = conn.execute(
+                "UPDATE projects
+                 SET latest_client_source = COALESCE(?1, latest_client_source),
+                     last_activity_at = COALESCE(?2, last_activity_at)
+                 WHERE id = ?3",
+                params![primary_client, last_activity, project_id],
+            );
+        }
+
+        if meta_changed {
+            let _ = conn.execute(
+                "INSERT INTO project_discovery_meta (
+                    project_id, session_count, client_sources_json,
+                    daily_sessions_json, recent_titles_json, updated_at,
+                    client_session_counts_json, daily_client_sessions_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT(project_id) DO UPDATE SET
+                    session_count = excluded.session_count,
+                    client_sources_json = excluded.client_sources_json,
+                    daily_sessions_json = excluded.daily_sessions_json,
+                    recent_titles_json = excluded.recent_titles_json,
+                    updated_at = excluded.updated_at,
+                    client_session_counts_json = excluded.client_session_counts_json,
+                    daily_client_sessions_json = excluded.daily_client_sessions_json",
+                params![
+                    project_id,
+                    disc.dto.session_count,
+                    clients_json,
+                    daily_json,
+                    titles_json,
+                    now_rfc3339,
+                    client_counts_json,
+                    daily_client_json,
+                ],
+            );
+        }
+
+        updated_projects += 1;
+    }
+
+    Ok(ProjectActivitySyncOutcome {
+        updated_projects,
+        unimported_projects_count: bundle.result.new_count,
+    })
 }
 
 pub fn import_discovered_projects(
@@ -1893,10 +2022,7 @@ fn probe_claude_jsonl(path: &Path) -> Option<SessionProbe> {
                         }
                     }
                     "user" if first_user.is_none() => {
-                        let is_meta = val
-                            .get("isMeta")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let is_meta = val.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
                         if !is_meta {
                             first_user = extract_text_snippet(
                                 val.get("message").and_then(|m| m.get("content")),
@@ -2028,7 +2154,7 @@ pub(crate) fn is_noise_path(canonical_lower: &str, filter_temp_subdirs: bool) ->
         return true;
     }
 
-    let slash = p.replace('\\', "/");
+    let slash = p.replace('\\', "/").to_ascii_lowercase();
 
     // Bare Windows drive root like "c:" or "c:/"
     let b = slash.as_bytes();

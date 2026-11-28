@@ -101,6 +101,8 @@ pub struct AppSettingsDto {
     pub relay_url: Option<String>,
     pub relay_token_configured: bool,
     pub t3_export_dir: Option<String>,
+    #[serde(default)]
+    pub github_oauth_client_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -110,4 +112,6 @@ pub struct UpdateSettingsRequest {
     #[serde(default)]
     pub relay_token: Option<String>,
     pub t3_export_dir: Option<String>,
+    #[serde(default)]
+    pub github_oauth_client_id: Option<String>,
 }

@@ -62,9 +62,11 @@ struct UsageAccumulator {
     daily: HashMap<String, DailyAgg>,
     by_provider: HashMap<String, ProviderAgg>,
     by_model: HashMap<(String, String), ModelAgg>,
-    seen_quota_obs: HashMap<(String, [u8; 32], String, i64, String), Vec<i64>>,
+    seen_quota_obs: HashMap<QuotaObsKey, Vec<i64>>,
     latest_quotas: HashMap<(String, [u8; 32], String), UsageQuotaObservationDto>,
 }
+
+type QuotaObsKey = (String, [u8; 32], String, i64, String);
 
 impl UsageAccumulator {
     #[allow(clippy::too_many_arguments)]
@@ -101,7 +103,10 @@ impl UsageAccumulator {
         self.totals.canceled_requests = self.totals.canceled_requests.saturating_add(canceled);
         self.totals.input_tokens = self.totals.input_tokens.saturating_add(input_tokens);
         self.totals.output_tokens = self.totals.output_tokens.saturating_add(output_tokens);
-        self.totals.reasoning_tokens = self.totals.reasoning_tokens.saturating_add(reasoning_tokens);
+        self.totals.reasoning_tokens = self
+            .totals
+            .reasoning_tokens
+            .saturating_add(reasoning_tokens);
         self.totals.cache_read_tokens = self
             .totals
             .cache_read_tokens
@@ -251,20 +256,20 @@ pub fn collect_static_usage_summary(
 
     for cpa_dir in &sources.cpa_data_dirs {
         let usage_db = cpa_dir.join("usage-records").join("usage.db");
-        if mark_unseen_path(&usage_db, &mut seen_db_paths) {
-            if read_cpa_usage_db(&usage_db, cutoff_ms, &mut acc, &mut prices) {
-                acc.cpa_available = true;
-            }
+        if mark_unseen_path(&usage_db, &mut seen_db_paths)
+            && read_cpa_usage_db(&usage_db, cutoff_ms, &mut acc, &mut prices)
+        {
+            acc.cpa_available = true;
         }
     }
 
     for cpa_dir in &sources.cpa_data_dirs {
         let agent_db = cpa_dir.join("agent-usage").join("agent_usage.db");
-        if mark_unseen_path(&agent_db, &mut seen_db_paths) {
-            if read_cpa_agent_usage_db(&agent_db, cutoff_day.as_deref(), &mut acc, &prices) {
-                acc.cpa_available = true;
-                acc.agent_usage_available = true;
-            }
+        if mark_unseen_path(&agent_db, &mut seen_db_paths)
+            && read_cpa_agent_usage_db(&agent_db, cutoff_day.as_deref(), &mut acc, &prices)
+        {
+            acc.cpa_available = true;
+            acc.agent_usage_available = true;
         }
     }
 
@@ -407,15 +412,9 @@ fn percent_encode_uri_path(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.as_bytes() {
         match b {
-            b'A'..=b'Z'
-            | b'a'..=b'z'
-            | b'0'..=b'9'
-            | b'-'
-            | b'_'
-            | b'.'
-            | b'~'
-            | b'/'
-            | b':' => out.push(*b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' | b':' => {
+                out.push(*b as char)
+            }
             _ => out.push_str(&format!("%{:02X}", b)),
         }
     }
@@ -618,18 +617,8 @@ fn read_cpa_agent_usage_db(
     };
 
     for item in rows {
-        let Ok((
-            day,
-            source,
-            model,
-            samples,
-            in_tok,
-            out_tok,
-            reas_tok,
-            cr_tok,
-            cc_tok,
-            tot_tok,
-        )) = item
+        let Ok((day, source, model, samples, in_tok, out_tok, reas_tok, cr_tok, cc_tok, tot_tok)) =
+            item
         else {
             return false;
         };
@@ -906,7 +895,10 @@ fn resolve_pool_string(pool: &[String], raw_idx: i64) -> Option<&str> {
         return None;
     }
     let idx = usize::try_from(raw_idx).ok()?;
-    pool.get(idx).map(String::as_str).map(str::trim).filter(|s| !s.is_empty())
+    pool.get(idx)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn hash_account_identity(platform: &str, account_id: &str, created_at: i64) -> [u8; 32] {
@@ -930,10 +922,13 @@ fn extract_day_key(day: Option<&str>) -> Option<String> {
     let bytes = trimmed.as_bytes();
     if bytes.len() >= 10
         && trimmed.is_char_boundary(10)
-        && bytes[..10]
-            .iter()
-            .enumerate()
-            .all(|(i, &b)| if i == 4 || i == 7 { b == b'-' } else { b.is_ascii_digit() })
+        && bytes[..10].iter().enumerate().all(|(i, &b)| {
+            if i == 4 || i == 7 {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
     {
         return Some(trimmed[..10].to_string());
     }
@@ -1100,7 +1095,9 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let conn = Connection::open(path).unwrap();
         if wal_mode {
-            let _: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).unwrap();
+            let _: String = conn
+                .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+                .unwrap();
         }
         conn.execute_batch(
             "CREATE TABLE usage_events (
@@ -1223,7 +1220,7 @@ mod tests {
         .unwrap();
         conn.execute(
             "INSERT INTO quota_observations VALUES ('antigravity', 'synthetic-acct@example.invalid', 1700000000000, 'claude_quota', 'Claude 4.5', ?1, 88, ?2)",
-            [now_ms, now_ms + 3600_000],
+            [now_ms, now_ms + 3_600_000],
         )
         .unwrap();
     }
@@ -1287,8 +1284,14 @@ mod tests {
         let ag = ct_root.join(".antigravity_cockpit");
         let ct = ct_root.join(".cockpit_tools");
 
-        create_synthetic_scan_cache(&ag.join("antigravity_token_usage").join("scan-cache-v3-a.json"));
-        create_synthetic_scan_cache(&ct.join("antigravity_token_usage").join("scan-cache-v3-a.json"));
+        create_synthetic_scan_cache(
+            &ag.join("antigravity_token_usage")
+                .join("scan-cache-v3-a.json"),
+        );
+        create_synthetic_scan_cache(
+            &ct.join("antigravity_token_usage")
+                .join("scan-cache-v3-a.json"),
+        );
         create_synthetic_quota_db(&ag.join("platform-quota-history-v1.sqlite"));
         create_synthetic_quota_db(&ct.join("platform-quota-history-v1.sqlite"));
 
@@ -1324,7 +1327,10 @@ mod tests {
             "203.0.113.",
             "management-secret-key",
         ] {
-            assert!(!json.contains(forbidden), "forbidden token leaked: {forbidden}");
+            assert!(
+                !json.contains(forbidden),
+                "forbidden token leaked: {forbidden}"
+            );
         }
 
         let all_summary = collect_static_usage_summary(&sources, None).unwrap();
@@ -1344,9 +1350,15 @@ mod tests {
         std::fs::create_dir_all(ct_dir.join("antigravity_token_usage")).unwrap();
 
         std::fs::write(cpa_dir.join("usage-records").join("usage.db"), b"").unwrap();
-        std::fs::write(cpa_dir.join("agent-usage").join("agent_usage.db"), b"not sqlite").unwrap();
         std::fs::write(
-            ct_dir.join("antigravity_token_usage").join("scan-cache-v3-bad.json"),
+            cpa_dir.join("agent-usage").join("agent_usage.db"),
+            b"not sqlite",
+        )
+        .unwrap();
+        std::fs::write(
+            ct_dir
+                .join("antigravity_token_usage")
+                .join("scan-cache-v3-bad.json"),
             b"{corrupt",
         )
         .unwrap();
@@ -1440,7 +1452,10 @@ mod tests {
         };
         let summary = collect_static_usage_summary(&sources, Some(30)).unwrap();
         assert!(summary.totals.total_tokens >= 1850 + 650 + 300);
-        assert!(summary.daily.iter().all(|d| d.day.len() == 10 && d.day.is_ascii()));
+        assert!(summary
+            .daily
+            .iter()
+            .all(|d| d.day.len() == 10 && d.day.is_ascii()));
 
         let summary_all = collect_static_usage_summary(&sources, None).unwrap();
         assert!(summary_all.totals.total_tokens >= 1850 + 100 + 650 + 150 + 300 + 15);
@@ -1545,7 +1560,10 @@ mod tests {
         let summary = collect_static_usage_summary(&sources, Some(30)).unwrap();
         let json = serde_json::to_string(&summary).unwrap();
         for needle in [&sk_ant, &sk_proj, &gh_pat, &aws_key, &slack_tok, &jwt_tok] {
-            assert!(!json.contains(needle), "secret leaked into usage summary JSON");
+            assert!(
+                !json.contains(needle),
+                "secret leaked into usage summary JSON"
+            );
         }
     }
 }

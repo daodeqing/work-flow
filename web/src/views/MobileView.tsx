@@ -17,7 +17,8 @@ import type {
   ProjectDto,
 } from '../types/api';
 
-const IS_RELAY_TARGET = import.meta.env.VITE_TARGET === 'relay';
+const IS_RELAY_TARGET =
+  import.meta.env.VITE_TARGET === 'relay' || import.meta.env.MODE === 'relay';
 
 export function MobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
   if (IS_RELAY_TARGET) {
@@ -209,7 +210,7 @@ function RelayMobileView() {
     <div className="workbench-canvas panel-enter min-h-screen px-3 py-4 max-w-lg mx-auto space-y-4">
       <header className="flex items-center justify-between gap-2">
         <h1 className="text-[18px] font-bold text-[#0F172A]">
-          {tx('工作台', 'Work Platform')}
+          Work Flow
         </h1>
         <div className="flex items-center gap-1.5">
           <Button
@@ -469,7 +470,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
     <div className="workbench-canvas panel-enter min-h-screen px-4 py-5 max-w-lg mx-auto space-y-5">
       <header className="flex items-center justify-between gap-2">
         <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[#0F172A]">
-          {tx('工作台', 'Work Platform')}
+          Work Flow
         </h1>
         <div className="flex items-center gap-2">
           <Button

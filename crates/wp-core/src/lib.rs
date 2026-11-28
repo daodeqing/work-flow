@@ -24,11 +24,11 @@ pub mod instructions;
 #[cfg(feature = "full")]
 pub mod knowledge;
 #[cfg(feature = "full")]
+pub mod progress;
+#[cfg(feature = "full")]
 pub mod project_discovery;
 #[cfg(feature = "full")]
 pub mod projects;
-#[cfg(feature = "full")]
-pub mod progress;
 #[cfg(feature = "full")]
 pub mod prompts;
 #[cfg(feature = "full")]
@@ -83,14 +83,14 @@ mod core_facade {
         CaptureIdeaInput, CaptureIdeaOutput, GetProjectContextInput, GetProjectContextOutput,
         HandoffUpdateInput, HandoffUpdateOutput, SearchMemoryInput, SearchMemoryOutput,
     };
+    use crate::dto::progress::{
+        ApplyMilestoneTemplateRequest, CreateMilestoneRequest, GlobalShippedPulseDto,
+        ProjectMilestoneDto, ProjectProgressDetailDto, UpdateMilestoneRequest,
+    };
     use crate::dto::projects::{
         CreateProjectRequest, DiscoverProjectsQuery, HandoffDto, ImportProjectsRequest,
         ImportProjectsResult, ListProjectsQuery, ProjectDiscoveryResult, ProjectDto,
         UpdateProjectRequest,
-    };
-    use crate::dto::progress::{
-        ApplyMilestoneTemplateRequest, CreateMilestoneRequest, GlobalShippedPulseDto,
-        ProjectMilestoneDto, ProjectProgressDetailDto, UpdateMilestoneRequest,
     };
     use crate::dto::relay::{
         AppSettingsDto, RelayIdeaDto, RelaySyncRequest, RelaySyncResponse, RelaySyncResultDto,
@@ -979,7 +979,10 @@ mod core_facade {
         }
 
         // --- Read-Only External Usage & Quota Aggregator (R3) ---
-        pub fn get_usage_summary_static(&self, window_days: Option<u32>) -> WpResult<UsageSummaryDto> {
+        pub fn get_usage_summary_static(
+            &self,
+            window_days: Option<u32>,
+        ) -> WpResult<UsageSummaryDto> {
             let cfg = self.config()?;
             let allow_system = self.effective_client_roots_config(&cfg).use_system_defaults;
             let sources = crate::config::resolve_usage_sources_with_system_defaults(allow_system);
@@ -1111,10 +1114,7 @@ mod core_facade {
             crate::github::list_cached_github_repos(&conn)
         }
 
-        pub fn save_github_repo_snapshot(
-            &self,
-            snapshot: &GitHubRepoSnapshotDto,
-        ) -> WpResult<()> {
+        pub fn save_github_repo_snapshot(&self, snapshot: &GitHubRepoSnapshotDto) -> WpResult<()> {
             let conn = self.conn()?;
             crate::github::save_github_repo_snapshot(&conn, snapshot)
         }
@@ -1134,6 +1134,25 @@ mod core_facade {
             let cfg = self.config()?;
             let conn = self.conn()?;
             crate::github::auto_match_projects_to_github(&conn, cfg.stale_days, repos)
+        }
+
+        pub fn resolved_client_roots(&self) -> WpResult<ResolvedClientRoots> {
+            let cfg = self.config()?;
+            Ok(self.effective_client_roots(&cfg))
+        }
+
+        pub fn effective_github_oauth_client_id(&self) -> WpResult<Option<String>> {
+            let cfg = self.config()?;
+            Ok(cfg.effective_github_oauth_client_id())
+        }
+
+        pub fn sync_tracked_projects_activity(
+            &self,
+        ) -> WpResult<crate::project_discovery::ProjectActivitySyncOutcome> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::project_discovery::sync_tracked_projects_activity(&conn, &resolved)
         }
     }
 }

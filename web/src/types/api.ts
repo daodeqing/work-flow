@@ -700,12 +700,27 @@ export interface AppSettingsDto {
   relay_url: string | null;
   relay_token_configured: boolean;
   t3_export_dir: string | null;
+  github_oauth_client_id?: string | null;
 }
 
 export interface UpdateSettingsRequest {
   stale_days?: number;
   relay_url?: string;
   t3_export_dir?: string;
+  github_oauth_client_id?: string;
+}
+
+export interface WatcherStatusDto {
+  enabled: boolean;
+  paused: boolean;
+  state: 'watching' | 'syncing' | 'paused' | 'disabled' | 'error' | string;
+  watched_dirs: string[];
+  last_sync_at: string | null;
+  last_sync_duration_ms: number | null;
+  last_indexed_files: number;
+  unimported_projects_count: number;
+  total_syncs: number;
+  last_error: string | null;
 }
 
 export interface RelaySyncResultDto {
@@ -902,6 +917,35 @@ export interface GitHubAccountStatusDto {
   token_masked: string | null;
   cached_repos_count: number;
   repos_fetched_at: string | null;
+}
+
+export interface GitHubAuthOptionsDto {
+  oauth_client_id_configured: boolean;
+  oauth_client_id_preview: string | null;
+  gh_cli_available: boolean;
+  gh_cli_logged_in: boolean;
+  gh_cli_username: string | null;
+  browser_login_available: boolean;
+  preferred_mode: 'device_flow' | 'gh_cli_web' | 'pat_only' | string;
+}
+
+export interface StartGitHubOAuthRequest {
+  client_id?: string;
+  open_browser?: boolean;
+}
+
+export interface GitHubOAuthFlowStatusDto {
+  flow_id: string;
+  mode: 'device_flow' | 'gh_cli_web' | string;
+  status: 'pending' | 'completed' | 'failed' | 'expired' | 'cancelled' | string;
+  user_code: string | null;
+  verification_uri: string;
+  browser_opened: boolean;
+  expires_at: string | null;
+  interval_sec: number;
+  account: GitHubAccountStatusDto | null;
+  matched_count: number | null;
+  error: string | null;
 }
 
 export interface GitHubRepoItemDto {

@@ -142,6 +142,12 @@ pub enum HubEvent {
         indexed_files: usize,
         indexed_messages: usize,
     },
+    WatcherSynced {
+        indexed_files: usize,
+        updated_projects: usize,
+        unimported_projects_count: usize,
+        synced_at: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -2,15 +2,12 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
   ArrowUpDown,
-  Camera,
   Check,
   CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
-  Copy,
   ExternalLink,
-  FileText,
   Flag,
   FolderOpen,
   GitBranch,
@@ -51,7 +48,6 @@ import {
   Button,
   MorphButton,
   OdometerNumber,
-  RippleChip,
   StretchToggle,
 } from '../components/ui/Button';
 import { useSlidingPill } from '../components/ui/SlidingPill';
@@ -60,20 +56,15 @@ import { useI18n } from '../i18n';
 import type {
   AchievementKind,
   ClientSource,
-  ExportChangelogResponse,
-  GitStatusDto,
   GitHubPrDetailDto,
   GitHubRepoItemDto,
-  HandoffCapsuleDto,
   IdeaDto,
-  OutputReviewCardDto,
   ProjectAnalyticsDto,
   ProjectDto,
   ProjectMilestoneDto,
   ProjectProgressDetailDto,
   ProjectProgressSummaryDto,
   ProjectStatus,
-  QuickCommand,
 } from '../types/api';
 import {
   buildProjectDisambiguationMap,
@@ -91,32 +82,6 @@ const STATUS_KEYS: ProjectStatus[] = [
 ];
 
 const BOARD_FILTER_KEYS: ('all' | ProjectStatus)[] = ['all', ...STATUS_KEYS];
-
-function localizeReviewHighlight(text: string, lang: 'zh' | 'en'): string {
-  if (lang !== 'zh') return text;
-
-  const handoffMatch = /^(\d+)\s+handoff\(s\)\s+across\s+last\s+(\d+)\s+day\(s\)$/i.exec(text.trim());
-  if (handoffMatch) {
-    return `近 ${handoffMatch[2]} 天 ${handoffMatch[1]} 次交接`;
-  }
-  const clientsMatch = /^Active\s+clients:\s*(.+)$/i.exec(text.trim());
-  if (clientsMatch) {
-    return `活跃端：${clientsMatch[1]}`;
-  }
-  const decisionMatch = /^(\d+)\s+recorded\s+decision\(s\)$/i.exec(text.trim());
-  if (decisionMatch) {
-    return `${decisionMatch[1]} 条决策`;
-  }
-  const snapMatch = /^(\d+)\s+git\s+snapshot\(s\)\s+captured$/i.exec(text.trim());
-  if (snapMatch) {
-    return `${snapMatch[1]} 次 Git 快照`;
-  }
-  const stalledMatch = /^STALLED:\s+no\s+progress\s+for\s+(\d+)\s+day\(s\)/i.exec(text.trim());
-  if (stalledMatch) {
-    return `停滞 ${stalledMatch[1]} 天`;
-  }
-  return text;
-}
 
 interface BoardViewProps {
   projects: ProjectDto[];
@@ -166,7 +131,6 @@ export function BoardView({
   // Detail panel interactive state
   const [nextActionDraft, setNextActionDraft] = useState('');
   const [nextActionDirty, setNextActionDirty] = useState(false);
-  const [copiedChipKey, setCopiedChipKey] = useState<string | null>(null);
   const [detailBurst, setDetailBurst] = useState(false);
   const [banner, setBanner] = useState<{ kind: 'info' | 'warn'; text: string } | null>(
     null,
@@ -175,13 +139,6 @@ export function BoardView({
   // Loaded per-project detail data
   const [detailAnalytics, setDetailAnalytics] =
     useState<ProjectAnalyticsDto | null>(null);
-  const [detailCapsule, setDetailCapsule] = useState<HandoffCapsuleDto | null>(
-    null,
-  );
-  const [detailReview, setDetailReview] = useState<OutputReviewCardDto | null>(
-    null,
-  );
-  const [detailGit, setDetailGit] = useState<GitStatusDto | null>(null);
   const [detailProgress, setDetailProgress] =
     useState<ProjectProgressDetailDto | null>(null);
   const [progressLoading, setProgressLoading] = useState(false);
@@ -199,16 +156,10 @@ export function BoardView({
   const [expandedPrNum, setExpandedPrNum] = useState<number | null>(null);
   const [prDetailCache, setPrDetailCache] = useState<Record<number, GitHubPrDetailDto>>({});
   const [loadingPrNum, setLoadingPrNum] = useState<number | null>(null);
-  const [changelogResult, setChangelogResult] =
-    useState<ExportChangelogResponse | null>(null);
 
   // Quick-add project idea inside detail panel
   const [quickIdeaTitle, setQuickIdeaTitle] = useState('');
   const [addingIdea, setAddingIdea] = useState(false);
-
-  // Quick command add form
-  const [cmdLabel, setCmdLabel] = useState('');
-  const [cmdText, setCmdText] = useState('');
 
   // Quick handoff note inside detail panel
   const [handoffNote, setHandoffNote] = useState('');
@@ -230,21 +181,16 @@ export function BoardView({
     setNextActionDirty(false);
   }, [selectedProject?.id, selectedProject?.next_action]);
 
-  // Fetch project detail data when selectedProject changes
+  // Fetch project detail data when selectedProject changes (only 2 parallel requests)
   useEffect(() => {
     if (!selectedProject) {
       setDetailAnalytics(null);
-      setDetailCapsule(null);
-      setDetailReview(null);
-      setDetailGit(null);
       setDetailProgress(null);
-      setChangelogResult(null);
       setFullPageDetail(false);
       return;
     }
 
     let active = true;
-    setChangelogResult(null);
     setAchievementFilter('all');
     setBreakdownOpen(false);
     setGhPickerOpen(false);
@@ -252,27 +198,13 @@ export function BoardView({
     setPrDetailCache({});
     setProgressLoading(true);
 
-    const gitPromise = selectedProject.local_path
-      ? hubApi.getGitStatus(selectedProject.id).catch(() => null)
-      : Promise.resolve(null);
-
-    const progressPromise = hubApi
-      .getProjectProgress(selectedProject.id)
-      .catch(() => null);
-
     Promise.all([
       hubApi.getProjectAnalytics(selectedProject.id),
-      hubApi.getProjectCapsule(selectedProject.id),
-      hubApi.getProjectReview(selectedProject.id),
-      gitPromise,
-      progressPromise,
+      hubApi.getProjectProgress(selectedProject.id).catch(() => null),
     ])
-      .then(([analytics, capsule, review, git, progress]) => {
+      .then(([analytics, progress]) => {
         if (!active) return;
         setDetailAnalytics(analytics);
-        setDetailCapsule(capsule);
-        setDetailReview(review);
-        setDetailGit(git);
         setDetailProgress(progress);
       })
       .catch((err) => {
@@ -419,32 +351,6 @@ export function BoardView({
     }
   };
 
-  const handleCopyCommand = async (key: string, command: string) => {
-    await navigator.clipboard?.writeText(command).catch(() => undefined);
-    setCopiedChipKey(key);
-    onNotice(`${tx('已复制：', 'Copied: ')}${command.slice(0, 40)}`);
-    window.setTimeout(() => {
-      setCopiedChipKey((prev) => (prev === key ? null : prev));
-    }, 1400);
-  };
-
-  const handleCopyCapsule = async (project: ProjectDto): Promise<boolean> => {
-    setBanner(null);
-    try {
-      const cap = await hubApi.getProjectCapsule(project.id);
-      await navigator.clipboard?.writeText(cap.capsule_text).catch(() => undefined);
-      setDetailCapsule(cap);
-      onNotice(tx(`已复制胶囊（${cap.line_count} 行）`, `Copied capsule (${cap.line_count} lines)`));
-      return true;
-    } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('获取胶囊失败', 'Failed to fetch capsule'),
-      });
-      return false;
-    }
-  };
-
   const handleOpenDir = async (project: ProjectDto) => {
     setBanner(null);
     try {
@@ -458,66 +364,6 @@ export function BoardView({
       setBanner({
         kind: 'warn',
         text: err instanceof Error ? err.message : tx('无法打开目录', 'Cannot open directory'),
-      });
-    }
-  };
-
-  const handleExportChangelog = async (project: ProjectDto): Promise<boolean> => {
-    setBanner(null);
-    try {
-      const res = await hubApi.exportChangelog(project.id);
-      setChangelogResult(res);
-      onNotice(tx(`已导出 ${res.entries_count} 条日志`, `Exported ${res.entries_count} entries`));
-      return true;
-    } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('导出日志失败', 'Changelog export failed'),
-      });
-      return false;
-    }
-  };
-
-  const handleGitSnapshot = async (project: ProjectDto): Promise<boolean> => {
-    setBanner(null);
-    try {
-      const snap = await hubApi.createGitSnapshot(project.id);
-      onNotice(tx(`已留存 Git 快照：${snap.summary}`, `Snapshot saved: ${snap.summary}`));
-      if (project.local_path) {
-        const g = await hubApi.getGitStatus(project.id).catch(() => null);
-        setDetailGit(g);
-      }
-      onRefresh();
-      return true;
-    } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('Git 快照失败', 'Git snapshot failed'),
-      });
-      return false;
-    }
-  };
-
-  const handleAddQuickCommand = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!selectedProject || !cmdLabel.trim() || !cmdText.trim()) return;
-    const nextCmds: QuickCommand[] = [
-      ...selectedProject.quick_commands,
-      { label: cmdLabel.trim(), command: cmdText.trim() },
-    ];
-    try {
-      const updated = await hubApi.updateProject(selectedProject.id, {
-        quick_commands: nextCmds,
-      });
-      onSelectProject(updated);
-      setCmdLabel('');
-      setCmdText('');
-      onNotice(tx('快捷命令已添加', 'Quick command added'));
-      onRefresh();
-    } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('添加命令失败', 'Failed to add command'),
       });
     }
   };
@@ -836,35 +682,6 @@ export function BoardView({
                 {tx('打开目录', 'Folder')}
               </Button>
             )}
-            <MorphButton
-              variant="secondary"
-              size="xs"
-              idleLabel={tx('复制胶囊', 'Capsule')}
-              loadingLabel={tx('复制中', 'Copy...')}
-              successLabel={tx('已复制', 'Copied')}
-              idleIcon={<Copy className="h-3.5 w-3.5 text-[#4F46E5]" />}
-              onAction={() => handleCopyCapsule(project)}
-            />
-            <MorphButton
-              variant="secondary"
-              size="xs"
-              idleLabel={tx('导出日志', 'Log')}
-              loadingLabel={tx('导出中', 'Export...')}
-              successLabel={tx('已导出', 'Done')}
-              idleIcon={<FileText className="h-3.5 w-3.5 text-[#059669]" />}
-              onAction={() => handleExportChangelog(project)}
-            />
-            {project.local_path && (
-              <MorphButton
-                variant="secondary"
-                size="xs"
-                idleLabel={tx('Git 快照', 'Snapshot')}
-                loadingLabel={tx('快照中', 'Saving...')}
-                successLabel={tx('已快照', 'Saved')}
-                idleIcon={<Camera className="h-3.5 w-3.5 text-[#D97706]" />}
-                onAction={() => handleGitSnapshot(project)}
-              />
-            )}
             {project.status !== 'archived' && (
               <Button
                 variant="ghost"
@@ -893,14 +710,14 @@ export function BoardView({
                   <ClientSourceBadge key={src} source={src} compact />
                 ))}
               </div>
-              {detailGit && detailGit.is_git_repo && (
+              {detailProgress?.summary.git.is_git_repo && (
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[11.5px] font-medium text-[#334155]">
                   <GitBranch className="h-3 w-3 text-[#2563EB]" />
-                  <span>{detailGit.branch || 'HEAD'}</span>
-                  {detailGit.dirty ? (
-                    <span className="text-[#D97706]">· {detailGit.changed_files}</span>
-                  ) : (
-                    <span className="text-[#059669]">· {tx('干净', 'clean')}</span>
+                  <span>{detailProgress.summary.git.branch || 'HEAD'}</span>
+                  {detailProgress.summary.git.head_short && (
+                    <span className="font-mono text-[#64748B]">
+                      · {detailProgress.summary.git.head_short}
+                    </span>
                   )}
                 </span>
               )}
@@ -1642,9 +1459,7 @@ export function BoardView({
               <span>{tx('30 天活跃', '30d Activity')}</span>
               <span className="text-[12px] font-medium text-[#526074] tabular-nums">
                 <OdometerNumber value={detailAnalytics?.total_handoffs ?? 0} />{' '}
-                {tx('进展', 'notes')} ·{' '}
-                <OdometerNumber value={detailAnalytics?.total_snapshots ?? 0} />{' '}
-                {tx('快照', 'snaps')}
+                {tx('条进展', 'notes')}
               </span>
             </div>
             <ProjectActivityChart
@@ -1725,49 +1540,6 @@ export function BoardView({
             )}
           </div>
 
-          {/* 5-Second Resume Commands */}
-          <div className="py-4 space-y-2.5">
-            <div className="text-[13px] font-semibold text-[#0F172A]">
-              {tx('快捷命令', 'Commands')}
-            </div>
-            {project.quick_commands.length > 0 && (
-              <div className="flex flex-wrap gap-1.5">
-                {project.quick_commands.map((cmd, idx) => {
-                  const chipKey = `${project.id}-${idx}`;
-                  return (
-                    <RippleChip
-                      key={chipKey}
-                      label={cmd.label.slice(0, 16)}
-                      copiedLabel={tx('已复制', 'Copied')}
-                      title={cmd.command}
-                      copied={copiedChipKey === chipKey}
-                      onClick={() => void handleCopyCommand(chipKey, cmd.command)}
-                    />
-                  );
-                })}
-              </div>
-            )}
-            <form onSubmit={handleAddQuickCommand} className="flex items-center gap-1.5">
-              <input
-                type="text"
-                value={cmdLabel}
-                onChange={(e) => setCmdLabel(e.target.value)}
-                placeholder={tx('名称', 'Label')}
-                className="rubber-input w-20 rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1 text-[12.5px] focus:outline-none"
-              />
-              <input
-                type="text"
-                value={cmdText}
-                onChange={(e) => setCmdText(e.target.value)}
-                placeholder={tx('命令', 'Command')}
-                className="rubber-input min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1 text-[12.5px] focus:outline-none"
-              />
-              <Button type="submit" variant="subtle" size="xs">
-                {tx('添加', 'Add')}
-              </Button>
-            </form>
-          </div>
-
           {/* Quick Progress / Handoff Note */}
           <form
             onSubmit={handleQuickHandoff}
@@ -1809,56 +1581,6 @@ export function BoardView({
               </Button>
             </div>
           </form>
-
-          {/* Review Highlights */}
-          {detailReview && detailReview.highlights.length > 0 && (
-            <div className="py-4 space-y-2">
-              <div className="text-[13px] font-semibold text-[#0F172A]">
-                {tx(`近期亮点（${detailReview.window_days}天）`, `Highlights (${detailReview.window_days}d)`)}
-              </div>
-              <ul className="space-y-1.5 text-[13px] text-[#475569]">
-                {detailReview.highlights.slice(0, 5).map((h, i) => (
-                  <li key={i} className="break-words">
-                    • {localizeReviewHighlight(h, lang)}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-
-          {/* Handoff Capsule Preview */}
-          {detailCapsule && (
-            <div className="py-4 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[13px] font-semibold text-[#0F172A]">
-                  {tx(`胶囊 (${detailCapsule.line_count}行)`, `Capsule (${detailCapsule.line_count}L)`)}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyCapsule(project)}
-                  className="tactile-press text-[12px] font-semibold text-[#2563EB] hover:underline"
-                >
-                  {tx('复制', 'Copy')}
-                </button>
-              </div>
-              <pre className="overflow-x-auto max-h-40 rounded-xl border border-[#E3E8F0] bg-[#F8FAFC] p-3 text-[12px] leading-relaxed text-[#0F172A] whitespace-pre-wrap break-words">
-                {detailCapsule.capsule_text}
-              </pre>
-            </div>
-          )}
-
-          {/* Exported Changelog Preview */}
-          {changelogResult && (
-            <div className="panel-enter py-4 space-y-2">
-              <div className="text-[12.5px] font-semibold text-[#047857] break-all">
-                {tx('已导出：', 'Exported: ')}
-                {changelogResult.path}
-              </div>
-              <pre className="overflow-x-auto max-h-36 rounded-xl border border-[#A7F3D0] bg-[#ECFDF5]/40 p-3 text-[12px] text-[#0F172A]">
-                {changelogResult.markdown}
-              </pre>
-            </div>
-          )}
         </div>
       </div>
     );
@@ -1870,8 +1592,8 @@ export function BoardView({
       PROJECT_STATUS_THEMES[selectedProject.status] ?? PROJECT_STATUS_THEMES.in_progress;
     return (
       <div className="space-y-4">
-        <div className="surface-card relative overflow-hidden rounded-2xl border border-[#93C5FD]/80">
-          <div aria-hidden="true" className={`h-1.5 w-full ${theme.barCls}`} />
+        <div className="surface-card relative overflow-hidden rounded-2xl border border-[#CBD5E1]">
+          <div aria-hidden="true" className={`h-[2px] w-full opacity-60 ${theme.barCls}`} />
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6EDF7] px-5 py-3.5">
             <div className="flex items-center gap-3 min-w-0">
               <Button
@@ -2271,10 +1993,10 @@ export function BoardView({
               detailBurst ? 'status-switch-burst' : ''
             }`}
           >
-            {/* Clean 3px top status bar */}
+            {/* Subtle 2px top status bar */}
             <div
               aria-hidden="true"
-              className={`h-[3px] w-full shrink-0 ${
+              className={`h-[2px] w-full shrink-0 opacity-60 ${
                 (PROJECT_STATUS_THEMES[selectedProject.status] ?? PROJECT_STATUS_THEMES.in_progress)
                   .barCls
               }`}

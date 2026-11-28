@@ -11,7 +11,7 @@ fn parse_path_allow_empty(raw: &str) -> Result<PathBuf, std::convert::Infallible
 #[command(
     name = "wp-relay",
     version,
-    about = "Work Platform cloud relay & mobile PWA server"
+    about = "Work Flow cloud relay & mobile PWA server"
 )]
 pub struct RelayCliArgs {
     #[arg(long, env = "WP_RELAY_LISTEN", default_value = "127.0.0.1:18430")]

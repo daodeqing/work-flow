@@ -101,11 +101,11 @@ async fn builtin_relay_placeholder() -> impl IntoResponse {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Work Platform Relay</title>
+  <title>Work Flow Relay</title>
 </head>
 <body>
   <form id="unlock-form">
-    <h1>Work Platform Relay (v{version})</h1>
+    <h1>Work Flow Relay (v{version})</h1>
     <p>Mobile PWA bundle not embedded.</p>
   </form>
 </body>

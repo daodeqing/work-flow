@@ -51,5 +51,6 @@ pub fn hub_event_name(event: &HubEvent) -> &'static str {
         HubEvent::HandoffCreated { .. } => "handoff_created",
         HubEvent::SyncCompleted { .. } => "sync_completed",
         HubEvent::SessionIndexed { .. } => "session_indexed",
+        HubEvent::WatcherSynced { .. } => "watcher_synced",
     }
 }

@@ -6,6 +6,7 @@ pub mod routes;
 pub mod state;
 pub mod static_files;
 pub mod sys;
+pub mod watcher;
 
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -23,6 +24,7 @@ use crate::cli::HubConfig;
 use crate::routes::{api_not_found, api_v1_router, mcp_http};
 use crate::state::AppState;
 use crate::static_files::{attach_static_routes, resolve_static_dir};
+use crate::watcher::{start_auto_sync_watcher, RunningWatcher};
 
 pub struct RunningHub {
     pub url: String,
@@ -30,10 +32,14 @@ pub struct RunningHub {
     pub shutdown_tx: Option<oneshot::Sender<()>>,
     pub handle: JoinHandle<Result<(), String>>,
     pub sync_handle: Option<JoinHandle<()>>,
+    pub watcher_handle: Option<RunningWatcher>,
 }
 
 impl RunningHub {
     pub async fn shutdown(mut self) -> Result<(), String> {
+        if let Some(watcher) = self.watcher_handle.take() {
+            watcher.stop();
+        }
         if let Some(sync_handle) = self.sync_handle.take() {
             sync_handle.abort();
         }
@@ -93,7 +99,8 @@ pub async fn start_hub_server(hub_cfg: HubConfig) -> Result<RunningHub, String> 
         Some(tokio::spawn(async move {
             let mut rx = bg_state.relay_configured_tx.subscribe();
             loop {
-                if !*rx.borrow_and_update() && rx.wait_for(|&configured| configured).await.is_err() {
+                if !*rx.borrow_and_update() && rx.wait_for(|&configured| configured).await.is_err()
+                {
                     break;
                 }
                 let period = Duration::from_secs(sync_interval_sec);
@@ -127,6 +134,8 @@ pub async fn start_hub_server(hub_cfg: HubConfig) -> Result<RunningHub, String> 
         None
     };
 
+    let watcher_handle = Some(start_auto_sync_watcher(state.clone()));
+
     let app = build_router(state);
 
     let listener = TcpListener::bind(bind_addr)
@@ -153,6 +162,7 @@ pub async fn start_hub_server(hub_cfg: HubConfig) -> Result<RunningHub, String> 
         shutdown_tx: Some(shutdown_tx),
         handle,
         sync_handle,
+        watcher_handle,
     })
 }
 

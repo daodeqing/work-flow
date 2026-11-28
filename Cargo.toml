@@ -12,7 +12,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.87"
+rust-version = "1.91"
 
 [workspace.dependencies]
 rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json"] }
@@ -31,7 +31,7 @@ similar = "3.2"
 walkdir = "2.5"
 tempfile = "3"
 axum = "0.8"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time", "process", "io-util"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tower-http = { version = "0.7", features = ["fs", "cors"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -44,6 +44,7 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["client", "http1", "tokio"] }
 tokio-native-tls = "0.3"
 native-tls = "0.2"
+notify-debouncer-mini = "0.8"
 
 [profile.release]
 opt-level = "s"

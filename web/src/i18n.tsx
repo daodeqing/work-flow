@@ -121,7 +121,7 @@ export function I18nProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
-    document.title = lang === 'zh' ? '多端工作台' : 'Work Platform';
+    document.title = 'Work Flow';
   }, [lang]);
 
   const value = useMemo<I18nContextValue>(
