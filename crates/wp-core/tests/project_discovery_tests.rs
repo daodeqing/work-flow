@@ -774,9 +774,18 @@ fn discovery_filters_agent_worktrees_and_excludes_missing_dirs_from_unimported_b
         ("s-dot-wt", dot_wt.to_string_lossy().into_owned()),
         ("s-swarm-wt", swarm_wt.to_string_lossy().into_owned()),
         ("s-sys-gen", sys_gen.to_string_lossy().into_owned()),
-        ("s-cpa", "C:/Users/Demo/AppData/Roaming/com.cpa.gui".to_string()),
-        ("s-cli-proxy", "C:/Users/Demo/AppData/Roaming/cli-proxy-api".to_string()),
-        ("s-programs", "C:/Users/Demo/AppData/Local/Programs/TestApp".to_string()),
+        (
+            "s-cpa",
+            "C:/Users/Demo/AppData/Roaming/com.cpa.gui".to_string(),
+        ),
+        (
+            "s-cli-proxy",
+            "C:/Users/Demo/AppData/Roaming/cli-proxy-api".to_string(),
+        ),
+        (
+            "s-programs",
+            "C:/Users/Demo/AppData/Local/Programs/TestApp".to_string(),
+        ),
     ];
 
     for (sid, cwd) in candidates {
