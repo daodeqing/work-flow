@@ -3593,7 +3593,7 @@ pub(crate) fn checked_archive_path(base_dir: &Path, entry_path: &Path) -> Result
     Ok(base_dir.join(entry_path))
 }
 
-pub(crate) fn is_zip_symlink(file: &zip::read::ZipFile<'_>) -> bool {
+pub(crate) fn is_zip_symlink<R: std::io::Read>(file: &zip::read::ZipFile<'_, R>) -> bool {
     file.unix_mode()
         .map(|mode| mode & 0o170000 == 0o120000)
         .unwrap_or(false)
