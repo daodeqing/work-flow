@@ -204,9 +204,16 @@ pub fn sync_tracked_projects_activity(
         updated_projects += 1;
     }
 
+    let unimported_projects_count = bundle
+        .result
+        .projects
+        .iter()
+        .filter(|p| !p.already_tracked && p.exists_on_disk)
+        .count();
+
     Ok(ProjectActivitySyncOutcome {
         updated_projects,
-        unimported_projects_count: bundle.result.new_count,
+        unimported_projects_count,
     })
 }
 
@@ -522,13 +529,19 @@ fn discover_internal(
         if sources.is_empty() {
             continue;
         }
-        for &src in &sources {
-            *per_client_counts.entry(src).or_insert(0) += 1;
-        }
-
         let exists_on_disk = Path::new(&acc.display_path).is_dir();
         let tracked_project_id = tracked_map.get(&canon).cloned();
         let already_tracked = tracked_project_id.is_some();
+        if filter_temp_subdirs
+            && !exists_on_disk
+            && !already_tracked
+            && is_ephemeral_temp_path(&canon)
+        {
+            continue;
+        }
+        for &src in &sources {
+            *per_client_counts.entry(src).or_insert(0) += 1;
+        }
 
         let recent_titles = select_recent_titles(acc.titled_sessions);
         let last_active_at = acc.last_active_dt.map(|dt| dt.to_rfc3339());
@@ -2208,17 +2221,44 @@ pub(crate) fn is_noise_path(canonical_lower: &str, filter_temp_subdirs: bool) ->
     }
     if filter_temp_subdirs
         && (slash.contains("/appdata/local/temp/")
+            || slash.contains("/local/temp/")
+            || slash.contains("/windows/temp/")
+            || slash.contains("/private/var/folders/")
             || slash.starts_with("/tmp/")
             || slash.starts_with("/var/tmp/"))
     {
         return true;
     }
 
-    // Client internal workspaces, bots, dialogues, worktrees, and config roots
+    // Swarm worktrees nested under any `.../worktrees/[<uuid>/]swarm-*` directory
+    if let Some(wt_idx) = segments.iter().position(|s| *s == "worktrees") {
+        for seg in &segments[wt_idx + 1..] {
+            if seg.starts_with("swarm-") {
+                return true;
+            }
+        }
+    }
+
+    // Client internal workspaces, bots, dialogues, worktrees, app data, and config roots
     for marker in [
         "/appdata/roaming/cindy/",
         "/appdata/roaming/cindyglobal/",
+        "/appdata/roaming/com.cpa.gui/",
+        "/appdata/roaming/cli-proxy-api/",
+        "/appdata/roaming/work-platform/",
+        "/appdata/roaming/workplatform/",
+        "/appdata/local/programs/",
         "/.cindy-worktrees/",
+        "/.gemini/antigravity/worktrees/",
+        "/antigravity/worktrees/",
+        "/.git/worktrees/",
+        "/.codex/worktrees/",
+        "/.claude/worktrees/",
+        "/.claude-worktrees/",
+        "/.worktrees/",
+        "/worktrees/swarm-",
+        "/.system_generated/",
+        "/.agents/",
         "/documents/codex/",
         "/.gemini/",
         "/.codex/",
@@ -2235,7 +2275,21 @@ pub(crate) fn is_noise_path(canonical_lower: &str, filter_temp_subdirs: bool) ->
     for tail in [
         "/appdata/roaming/cindy",
         "/appdata/roaming/cindyglobal",
+        "/appdata/roaming/com.cpa.gui",
+        "/appdata/roaming/cli-proxy-api",
+        "/appdata/roaming/work-platform",
+        "/appdata/roaming/workplatform",
+        "/appdata/local/programs",
         "/.cindy-worktrees",
+        "/.gemini/antigravity/worktrees",
+        "/antigravity/worktrees",
+        "/.git/worktrees",
+        "/.codex/worktrees",
+        "/.claude/worktrees",
+        "/.claude-worktrees",
+        "/.worktrees",
+        "/.system_generated",
+        "/.agents",
         "/documents/codex",
         "/.gemini",
         "/.codex",
@@ -2250,6 +2304,23 @@ pub(crate) fn is_noise_path(canonical_lower: &str, filter_temp_subdirs: bool) ->
         }
     }
 
+    false
+}
+
+fn is_ephemeral_temp_path(canonical_lower: &str) -> bool {
+    let slash = canonical_lower.replace('\\', "/").to_ascii_lowercase();
+    for seg in slash.split('/').filter(|s| !s.is_empty()) {
+        if matches!(seg, "tmp" | "temp" | "scratch")
+            || seg.starts_with(".tmp")
+            || seg.starts_with("tmp-")
+            || seg.starts_with("tmp_")
+            || seg.starts_with("temp-")
+            || seg.starts_with("temp_")
+            || seg.starts_with("test-tmp")
+        {
+            return true;
+        }
+    }
     false
 }
 
@@ -2477,5 +2548,59 @@ fn sanitize_import_name(raw: &str) -> String {
         "Imported Project".to_string()
     } else {
         truncate_chars(&collapsed, 190)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn is_noise_path_filters_worktrees_agent_internals_and_temp_dirs() {
+        let always_noise = [
+            "c:/users/demo/.gemini/antigravity/worktrees/4702ee34/swarm-core-features",
+            "d:/custom/antigravity/worktrees/worker-1",
+            "d:/repos/app/.git/worktrees/feat-branch",
+            "d:/repos/app/.worktrees/feat-branch",
+            "d:/repos/worktrees/swarm-ui-123",
+            "d:/repos/worktrees/4702ee34-uuid/swarm-ecpa-vendor",
+            "d:/repos/app/.system_generated/logs",
+            "c:/users/demo/.agents/skills/my-skill",
+            "c:/users/demo/appdata/roaming/com.cpa.gui",
+            "c:/users/demo/appdata/roaming/com.cpa.gui/usage-records",
+            "c:/users/demo/appdata/roaming/cli-proxy-api",
+            "c:/users/demo/appdata/roaming/cli-proxy-api/config",
+            "c:/users/demo/appdata/local/programs/cursor",
+        ];
+        for path in always_noise {
+            assert!(is_noise_path(path, false), "noise(false): {path}");
+            assert!(is_noise_path(path, true), "noise(true): {path}");
+        }
+
+        // Temp subdirs: preserved for isolated TempDir tests (false), filtered on live hosts (true)
+        let temp_subdirs = [
+            "c:/users/demo/appdata/local/temp/.tmpabc123/my-project",
+            "/tmp/test-workspace/my-project",
+            "/var/tmp/scratch-build",
+            "/private/var/folders/ab/cd/t/scratch",
+        ];
+        for path in temp_subdirs {
+            assert!(!is_noise_path(path, false), "test-safe: {path}");
+            assert!(is_noise_path(path, true), "live-temp: {path}");
+        }
+
+        // Real user projects (including one with "swarm-" outside worktrees) MUST NOT be filtered
+        for real in [
+            "d:/projects/work-flow",
+            "d:/projects/swarm-orchestrator",
+            "/home/dev/repos/worktrees-demo",
+        ] {
+            assert!(!is_noise_path(real, false), "real(false): {real}");
+            assert!(!is_noise_path(real, true), "real(true): {real}");
+        }
+
+        assert!(is_ephemeral_temp_path("d:/work/.tmp98a12/proj"));
+        assert!(is_ephemeral_temp_path("d:/work/scratch/experiment"));
+        assert!(!is_ephemeral_temp_path("d:/projects/work-flow"));
     }
 }
