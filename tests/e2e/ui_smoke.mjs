@@ -394,6 +394,7 @@ async function navigateToWorkflowSkills(page) {
   }
   const clickedWorkflowTab = await clickInsideEcpa(page, {
     testIds: [
+      "ecpa-mcp-subtab-workflow",
       "ecpa-mcp-tab-workflow",
       "mcp-skills-tab-workflow",
       "ecpa-skills-subtab-workflow",
@@ -2045,7 +2046,12 @@ async function runDesktopUsageTab(browser, hubUrl, report, opts = {}) {
       }
       await openEcpaWorkspace(page);
       const clickedUsage = await clickInsideEcpa(page, {
-        testIds: ["ecpa-nav-usage", "ecpa-sidebar-usage", "nav-ecpa-usage"],
+        testIds: [
+          "ecpa-nav-usage-records",
+          "ecpa-nav-usage",
+          "ecpa-sidebar-usage",
+          "nav-ecpa-usage",
+        ],
         patterns: [/使用记录|usage/i],
         sidebarOnly: true,
       });
@@ -2682,28 +2688,32 @@ async function runDesktopCompactCopyAll(browser, hubUrl, report) {
     await page.goto(`${hubUrl}/`, { waitUntil: "domcontentloaded", timeout: 15000 });
     await waitSettle(page, 300);
 
-    const auditCurrentSurface = async (label, { strictCopyBudget = true } = {}) => {
+    const auditCurrentSurface = async (
+      label,
+      { strictCopyBudget = true, scopeSelector = null } = {},
+    ) => {
       const surface = await inspectDomSurface(page, label);
       if (surface.overflow) {
         report.overflow = true;
         throw new Error(`Horizontal overflow on ${label}`);
       }
-      const res = await page.evaluate(() => {
-        const bodyTxt = document.body?.innerText || "";
+      const res = await page.evaluate((scopeSel) => {
+        const root = scopeSel ? document.querySelector(scopeSel) || document : document;
+        const bodyTxt = (scopeSel && root !== document ? root.innerText : document.body?.innerText) || "";
         const hasGarbled =
           /\bundefined\b/i.test(bodyTxt) ||
           /\bNaN\b/.test(bodyTxt) ||
           /\[object Object\]/.test(bodyTxt) ||
           /WORK_PLATFORM:MANAGED/.test(bodyTxt);
         const btnLens = [];
-        for (const el of document.querySelectorAll("button, [role='button']")) {
+        for (const el of root.querySelectorAll("button, [role='button']")) {
           const r = el.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) continue;
           const t = (el.innerText || "").replace(/\s+/g, " ").trim();
           if (t) btnLens.push({ t, len: t.length });
         }
         const longParas = [];
-        for (const p of document.querySelectorAll("article p, [data-testid*='card'] p, .card p")) {
+        for (const p of root.querySelectorAll("article p, [data-testid*='card'] p, .card p")) {
           const r = p.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) continue;
           const t = (p.innerText || "").trim();
@@ -2716,7 +2726,7 @@ async function runDesktopCompactCopyAll(browser, hubUrl, report) {
           medianBtn: sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0,
           longParaCount: longParas.length,
         };
-      });
+      }, scopeSelector);
       if (res.hasGarbled) {
         throw new Error(`Garbled token found on ${label}`);
       }
@@ -2840,7 +2850,9 @@ async function runDesktopCompactCopyAll(browser, hubUrl, report) {
           `Expected visible modal [data-testid='${spec.modalTestId}'] after clicking [data-testid='${spec.trigger}']`,
         );
       }
-      await auditCurrentSurface(`compact-copy-all:modal:${spec.label}`);
+      await auditCurrentSurface(`compact-copy-all:modal:${spec.label}`, {
+        scopeSelector: "[role='dialog']",
+      });
       await page.keyboard.press("Escape");
       await page.waitForTimeout(120);
       if ((await firstVisible(page.locator("[role='dialog']"))) !== null) {
@@ -2863,7 +2875,9 @@ async function runDesktopCompactCopyAll(browser, hubUrl, report) {
       await palCapBtn.click();
       await page.waitForTimeout(120);
     }
-    await auditCurrentSurface("compact-copy-all:modal:command-palette");
+    await auditCurrentSurface("compact-copy-all:modal:command-palette", {
+      scopeSelector: "[role='dialog']",
+    });
     await page.keyboard.press("Escape");
     await page.waitForTimeout(120);
     if ((await firstVisible(page.locator("[role='dialog']"))) !== null) {
