@@ -134,6 +134,23 @@ export function getHubBaseUrlSync(): string {
   return '';
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  const clean = url.trim();
+  if (!clean) return;
+  const internals = getTauriInternals();
+  if (internals && typeof internals.invoke === 'function') {
+    try {
+      await internals.invoke('open_external_url', { url: clean });
+      return;
+    } catch {
+      // fall through to window.open if invoke fails
+    }
+  }
+  if (typeof window !== 'undefined') {
+    window.open(clean, '_blank', 'noopener,noreferrer');
+  }
+}
+
 export async function resolveHubBaseUrl(): Promise<string> {
   if (cachedHubBaseUrl !== null) {
     return cachedHubBaseUrl;

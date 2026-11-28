@@ -17,7 +17,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { hubApi } from '../api/client';
+import { AnimatePresence, motion } from 'motion/react';
+import { hubApi, openExternalUrl } from '../api/client';
 import { useI18n } from '../i18n';
 import type {
   ExtraSkillFileInput,
@@ -29,6 +30,7 @@ import { PRIMARY_CLIENT_IDS } from '../utils/projects';
 import { CLIENT_BRAND_THEMES } from './StatusBadge';
 import { Button, MorphButton } from './ui/Button';
 import { useModalLayer } from './ui/modalStack';
+import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
 interface SkillTemplatePreset {
   id: string;
@@ -227,16 +229,21 @@ export function SkillStudioModal({
   onSaved,
   onNotice,
 }: SkillStudioModalProps) {
-  if (!open) return null;
-  return (
-    <SkillStudioDialog
-      initialMode={initialMode}
-      skill={skill ?? null}
-      defaultClient={defaultClient ?? null}
-      onClose={onClose}
-      onSaved={onSaved}
-      onNotice={onNotice}
-    />
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <SkillStudioDialog
+          key={`skill-studio-${initialMode}-${skill?.slug ?? 'new'}`}
+          initialMode={initialMode}
+          skill={skill ?? null}
+          defaultClient={defaultClient ?? null}
+          onClose={onClose}
+          onSaved={onSaved}
+          onNotice={onNotice}
+        />
+      )}
+    </AnimatePresence>,
+    document.body,
   );
 }
 
@@ -511,14 +518,17 @@ function SkillStudioDialog({
     setShowDeleteConfirm(false);
   };
 
-  return createPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/45 px-3 py-3 sm:px-6"
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+      className="fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-3 sm:px-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
+      <motion.div
         data-testid="skill-studio-modal"
         role="dialog"
         aria-modal="true"
@@ -527,7 +537,10 @@ function SkillStudioDialog({
             ? tx('新建技能', 'New Skill')
             : tx('技能详情', 'Skill Details')
         }
-        className="panel-enter relative flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
+        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
+        exit={{ opacity: 0, scale: 0.97, y: 4, transition: FAST_EXIT_TRANSITION }}
+        className="relative flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
       >
         {/* Pinned Header */}
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E3E8F0] bg-[#FAFBFD] px-5 py-3.5">
@@ -653,6 +666,10 @@ function SkillStudioDialog({
                       target="_blank"
                       rel="noreferrer"
                       title={sourceUrl}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        void openExternalUrl(sourceUrl);
+                      }}
                       className="inline-flex items-center gap-1 rounded-full border border-[#CBD5E1] bg-white px-2.5 py-0.5 text-[11.5px] font-semibold text-[#1E293B] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors max-w-full"
                     >
                       <GitBranch className="h-3 w-3 shrink-0" />
@@ -1034,8 +1051,7 @@ function SkillStudioDialog({
             </div>
           </div>
         </form>
-      </div>
-    </div>,
-    document.body,
+      </motion.div>
+    </motion.div>
   );
 }

@@ -30,7 +30,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { hubApi } from '../api/client';
+import { hubApi, openExternalUrl } from '../api/client';
 import { InstructionSyncModal } from '../components/InstructionSyncModal';
 import {
   SkillStudioModal,
@@ -38,6 +38,7 @@ import {
 } from '../components/SkillStudioModal';
 import { CLIENT_BRAND_THEMES } from '../components/StatusBadge';
 import { Button, MorphButton, StretchToggle } from '../components/ui/Button';
+import { LottieEmptyOrbit } from '../components/ui/LottieMicro';
 import { SPRING_PILL_TRANSITION } from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type {
@@ -150,6 +151,7 @@ function isClientSkillReadonly(
 
 export interface SyncViewProps {
   embeddedInEcpa?: boolean;
+  embeddedDark?: boolean;
   workbench?: SkillWorkbenchResponse | null;
   instructions?: InstructionsOverviewResponse | null;
   intent?: SyncNavigationIntent | null;
@@ -164,6 +166,7 @@ export interface SyncViewProps {
 
 export function SyncView({
   embeddedInEcpa = false,
+  embeddedDark = false,
   workbench: externalWorkbench,
   instructions: externalInstructions,
   intent,
@@ -895,7 +898,13 @@ export function SyncView({
             target="_blank"
             rel="noreferrer"
             title={sk.source_url}
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (sk.source_url) {
+                void openExternalUrl(sk.source_url);
+              }
+            }}
             className="inline-flex items-center gap-1 rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] transition-colors max-w-[200px]"
           >
             <GitBranch className="h-2.5 w-2.5 shrink-0" />
@@ -913,7 +922,9 @@ export function SyncView({
     <div
       className={
         embeddedInEcpa
-          ? 'wf-embedded-surface rounded-2xl border border-[#E5E9F0] bg-[#F7F8FA] p-5 sm:p-6 text-[#0F172A] shadow-[0_2px_12px_rgb(15_23_42/0.08)] space-y-6'
+          ? embeddedDark
+            ? 'wf-embedded-dark space-y-6'
+            : 'wf-embedded-light space-y-6'
           : 'space-y-6'
       }
     >
@@ -1278,7 +1289,7 @@ export function SyncView({
 
             {filteredUnifiedSkills.length === 0 ? (
               <div className="rounded-xl border border-[#EEF2F7] bg-[#F8FAFC] p-10 text-center space-y-3">
-                <FileCode2 className="mx-auto h-7 w-7 text-[#2563EB]" />
+                <LottieEmptyOrbit tone="blue" size={48} />
                 <div className="text-[14.5px] font-semibold text-[#0F172A]">
                   {allSkills.length === 0
                     ? tx('暂无技能', 'No skills')

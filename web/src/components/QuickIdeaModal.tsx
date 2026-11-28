@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FolderKanban, Lightbulb, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'motion/react';
 import { hubApi } from '../api/client';
 import { useI18n } from '../i18n';
 import type { ProjectDto } from '../types/api';
 import { Button } from './ui/Button';
 import { useModalLayer } from './ui/modalStack';
+import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
 interface QuickIdeaModalProps {
   open: boolean;
@@ -21,14 +23,18 @@ export function QuickIdeaModal({
   onCreated,
   onNotice,
 }: QuickIdeaModalProps) {
-  if (!open) return null;
   return (
-    <QuickIdeaDialog
-      projects={projects}
-      onClose={onClose}
-      onCreated={onCreated}
-      onNotice={onNotice}
-    />
+    <AnimatePresence>
+      {open && (
+        <QuickIdeaDialog
+          key="quick-idea-dialog"
+          projects={projects}
+          onClose={onClose}
+          onCreated={onCreated}
+          onNotice={onNotice}
+        />
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -90,20 +96,26 @@ function QuickIdeaDialog({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-[#0F172A]/40 px-4 pt-20 sm:pt-24"
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+      className="fixed inset-0 z-[1050] flex items-start justify-center bg-[#0F172A]/40 px-4 pt-20 sm:pt-24"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div
+      <motion.div
         data-testid="quick-idea-modal"
         role="dialog"
         aria-modal="true"
         aria-label={tx('记灵感', 'Quick Idea')}
-        className="panel-enter w-full max-w-lg rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_60px_-16px_rgb(15_23_42/0.25)] overflow-hidden"
+        initial={{ opacity: 0, scale: 0.96, y: -8 }}
+        animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
+        exit={{ opacity: 0, scale: 0.97, y: -4, transition: FAST_EXIT_TRANSITION }}
+        className="w-full max-w-lg rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_60px_-16px_rgb(15_23_42/0.25)] overflow-hidden"
       >
         <div className="flex items-center justify-between border-b border-[#E3E8F0] px-5 py-3.5">
           <div className="flex items-center gap-2 text-[15px] font-semibold text-[#0F172A]">
@@ -175,7 +187,7 @@ function QuickIdeaDialog({
 
           {errorMsg && <div className="text-[13px] text-[#BE123C]">{errorMsg}</div>}
         </form>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
