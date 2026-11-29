@@ -2684,6 +2684,58 @@ fn shutdown_wp_hub(app_handle: &tauri::AppHandle) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn cleanup_stale_webview2_caches_before_launch() {
+    let Some(local_app_data) = env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let ebwebview_dir = PathBuf::from(local_app_data)
+        .join("com.cpa.gui")
+        .join("EBWebView");
+    let default_dir = ebwebview_dir.join("Default");
+    if !default_dir.is_dir() {
+        return;
+    }
+
+    // Always clear Service Worker state so Tauri never serves stale cached HTML/assets across upgrades.
+    let sw_dir = default_dir.join("Service Worker");
+    if sw_dir.exists() {
+        if let Err(error) = fs::remove_dir_all(&sw_dir) {
+            eprintln!("Failed to clear stale WebView2 Service Worker cache: {error}");
+        }
+    }
+
+    let current_stamp = env::current_exe()
+        .ok()
+        .and_then(|exe| fs::metadata(exe).ok())
+        .map(|meta| {
+            let modified_secs = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            format!("{}-{modified_secs}", meta.len())
+        })
+        .unwrap_or_else(|| "unknown".to_string());
+
+    let stamp_path = ebwebview_dir.join(".wp-bundle-stamp");
+    let prev_stamp = fs::read_to_string(&stamp_path).unwrap_or_default();
+    if prev_stamp.trim() != current_stamp {
+        for dir_name in ["Cache", "Code Cache"] {
+            let cache_dir = default_dir.join(dir_name);
+            if cache_dir.exists() {
+                if let Err(error) = fs::remove_dir_all(&cache_dir) {
+                    eprintln!("Failed to clear WebView2 {dir_name}: {error}");
+                }
+            }
+        }
+        if let Err(error) = fs::write(&stamp_path, format!("{current_stamp}\n")) {
+            eprintln!("Failed to write WebView2 bundle stamp: {error}");
+        }
+    }
+}
+
 fn main() {
     let helper_args = env::args_os().collect::<Vec<_>>();
     if helper_args.get(1).is_some_and(|arg| arg == "--cpa-acp-tools") {
@@ -2734,6 +2786,9 @@ fn main() {
             return;
         }
     };
+
+    #[cfg(target_os = "windows")]
+    cleanup_stale_webview2_caches_before_launch();
 
     let portable_update_ack = portable_update_ack_argument();
     let mut remote_cpa = remote_cpa::RemoteCpaState::load();
