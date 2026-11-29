@@ -630,8 +630,8 @@
 }
 
 .ecpa-plugin-installed-badge.has-update {
-  background: var(--warning-badge-bg, #fff4e5);
-  color: var(--warning-badge-text, #9a5b00);
+  background: var(--warning-badge-bg, var(--color-warning-subtle));
+  color: var(--warning-badge-text, var(--color-warning-text));
 }
 
 .ecpa-plugin-installed-badge {

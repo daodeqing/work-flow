@@ -102,6 +102,7 @@ import { usePrivacyMask } from '../privacy';
 import { Select } from '../components/Select';
 import { PluginLogo, usePluginList } from '../components/ProviderLogo';
 import { findPluginLogo, resolveProviderIcon } from '../services/pluginLogos';
+import '../components/BrandIcon.css';
 
 type AuthFile = Record<string, unknown>;
 
@@ -644,7 +645,7 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
                   <div className="auth-credential-row">
                   <header className={`auth-card-header auth-list-cell ${identity ? '' : 'filename-only'}`}>
                     {icon.kind === 'builtin'
-                      ? <img src={icon.src} alt="" data-provider={providerKey(file)} className={providerKey(file) === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />
+                      ? <img src={icon.src} alt="" data-provider={providerKey(file)} data-brand-light-badge={icon.src === kimiIcon || providerKey(file) === 'kimi' || providerKey(file) === 'kimi-ai' ? 'true' : undefined} className={providerKey(file) === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />
                       : <PluginLogo src={icon.kind === 'plugin' ? icon.src : ''} size={35} />}
                     <div className="auth-card-identity">
                       <strong title={identity || displayName}>{identity || displayName}</strong>

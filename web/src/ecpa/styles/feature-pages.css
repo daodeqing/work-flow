@@ -1353,8 +1353,8 @@
 }
 
 .simple-mode-api-platforms {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 176px), 1fr));
   gap: 6px;
   padding: 4px;
   border: 1px solid var(--color-border-default);
@@ -1363,7 +1363,7 @@
 }
 
 .simple-mode-api-platform {
-  flex: 1 1 132px;
+  width: 100%;
   min-width: 0;
   min-height: 38px;
   gap: 7px;
@@ -2309,6 +2309,14 @@
   gap: 16px;
 }
 
+.simple-mode-page.guide-active:not(.guide-docked) {
+  padding-bottom: 340px;
+}
+
+.simple-mode-page.guide-active.guide-docked {
+  padding-bottom: 48px;
+}
+
 .simple-mode-topbar {
   display: flex;
   align-items: center;
@@ -2390,7 +2398,13 @@
   animation: pulseDot 1.4s infinite ease-in-out;
 }
 
-.simple-mode-topbar-right .theme-selector-trigger { height: 30px; }
+.simple-mode-topbar-right .theme-selector-trigger {
+  height: 34px;
+}
+
+.simple-mode-topbar .compact-button {
+  margin-top: 0;
+}
 
 .simple-mode-lang-dropdown {
   position: relative;
@@ -2628,6 +2642,36 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   animation: popoverIn 220ms ease-out;
+}
+
+.guide-interactive-card.guide-interactive-card--docked {
+  position: relative;
+  width: 100%;
+  max-width: 100%;
+  max-height: none;
+  overflow-y: visible;
+  z-index: 8996;
+  padding: 14px 18px;
+  border-color: color-mix(in srgb, var(--ui-accent, var(--color-info)) 55%, var(--color-border-strong));
+  scroll-margin-top: 16px;
+  animation: none;
+}
+
+.guide-interactive-card.guide-interactive-card--docked .guide-tooltip-header {
+  margin-bottom: 8px;
+}
+
+.guide-interactive-card.guide-interactive-card--docked .guide-tooltip-body h4 {
+  margin-bottom: 4px;
+}
+
+.guide-interactive-card.guide-interactive-card--docked .guide-tooltip-body p {
+  margin-bottom: 6px;
+}
+
+.guide-interactive-card.guide-interactive-card--docked .guide-tooltip-footer {
+  margin-top: 10px;
+  padding-top: 10px;
 }
 
 @keyframes targetPulse {

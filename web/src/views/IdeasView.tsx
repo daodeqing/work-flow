@@ -11,12 +11,13 @@ import {
   Tag,
   Trash2,
 } from 'lucide-react';
+import { motion } from 'motion/react';
 import { hubApi } from '../api/client';
 import { ProjectPortrait } from '../components/ProjectPortrait';
 import { IdeaStatusBadge } from '../components/StatusBadge';
 import { Button, MorphButton } from '../components/ui/Button';
 import { useSlidingPill } from '../components/ui/SlidingPill';
-import { useCardStagger } from '../components/ui/motion';
+import { SPRING_PILL_TRANSITION, useCardStagger } from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type { IdeaDto, IdeaStatus, ProjectDto } from '../types/api';
 
@@ -337,12 +338,20 @@ export function IdeasView({
         <button
           type="button"
           onClick={() => setProjectFilter('all')}
-          className={`tactile-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-semibold ${
+          className={`tactile-press relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-semibold ${
             projectFilter === 'all'
               ? 'border-[#1E293B] bg-[#0F172A] text-white'
               : 'border-[#E3E8F0] bg-white text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]'
           }`}
         >
+          {projectFilter === 'all' && (
+            <motion.span
+              layoutId="ideas-project-pill"
+              aria-hidden="true"
+              transition={SPRING_PILL_TRANSITION}
+              className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-[#0F172A]/25"
+            />
+          )}
           <Sparkles className="h-3 w-3" />
           <span>{tx('全部', 'All')}</span>
           <span className="tabular-nums opacity-90">{ideas.length}</span>
@@ -351,12 +360,20 @@ export function IdeasView({
         <button
           type="button"
           onClick={() => setProjectFilter('general')}
-          className={`tactile-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-semibold ${
+          className={`tactile-press relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-semibold ${
             projectFilter === 'general'
               ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
               : 'border-[#E3E8F0] bg-white text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]'
           }`}
         >
+          {projectFilter === 'general' && (
+            <motion.span
+              layoutId="ideas-project-pill"
+              aria-hidden="true"
+              transition={SPRING_PILL_TRANSITION}
+              className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-[#2563EB]/25"
+            />
+          )}
           <Lightbulb className="h-3 w-3 text-[#6D28D9]" />
           <span>{tx('通用', 'General')}</span>
           <span className="tabular-nums text-[#526074]">{projectPillCounts.generalCount}</span>
@@ -370,12 +387,20 @@ export function IdeasView({
               key={p.id}
               type="button"
               onClick={() => setProjectFilter(active ? 'all' : p.id)}
-              className={`tactile-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-medium ${
+              className={`tactile-press relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-medium ${
                 active
                   ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
                   : 'border-[#E3E8F0] bg-white text-[#334155] hover:border-[#CBD5E1]'
               }`}
             >
+              {active && (
+                <motion.span
+                  layoutId="ideas-project-pill"
+                  aria-hidden="true"
+                  transition={SPRING_PILL_TRANSITION}
+                  className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-[#2563EB]/25"
+                />
+              )}
               <span title={p.name} className="max-w-[130px] truncate">
                 {p.name.length > 24 ? `${p.name.slice(0, 23)}…` : p.name}
               </span>
@@ -543,7 +568,7 @@ export function IdeasView({
                         {isEditingTags ? (
                           <form
                             onSubmit={(e) => void handleSaveTags(idea, e)}
-                            className="inline-flex flex-wrap items-center gap-1.5"
+                            className="panel-enter inline-flex flex-wrap items-center gap-1.5"
                           >
                             <input
                               type="text"

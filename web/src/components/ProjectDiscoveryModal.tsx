@@ -300,8 +300,8 @@ function ProjectDiscoveryDialog({
                     {watcherStatus.paused || !watcherStatus.enabled
                       ? tx('自动监听已暂停', 'Watcher paused')
                       : tx(
-                          `实时监听 ${watcherStatus.watched_dirs.length} 个目录`,
-                          `Watching ${watcherStatus.watched_dirs.length} dirs`,
+                          `实时监听 ${watcherStatus?.watched_dirs?.length ?? 0} 个目录`,
+                          `Watching ${watcherStatus?.watched_dirs?.length ?? 0} dirs`,
                         )}
                   </span>
                 </div>
@@ -476,12 +476,12 @@ function ProjectDiscoveryDialog({
               return (
                 <div
                   key={proj.canonical_path || proj.root_path}
-                  className={`rounded-xl border p-3.5 transition-[border-color,background-color] duration-150 ${
+                  className={`rounded-xl border p-3.5 transition-[border-color,background-color,box-shadow] duration-150 ${
                     proj.already_tracked
                       ? 'border-[#A7F3D0]/85 bg-[#F0FDF9]/50'
                       : checked
-                        ? 'border-[#C7D9F8] bg-[#F7FAFF]'
-                        : 'border-[#E3E8F0] bg-white hover:border-[#CBD5E1]'
+                        ? 'border-[#C7D9F8] bg-[#F7FAFF] shadow-xs'
+                        : 'border-[#E3E8F0] bg-white hover:border-[#CBD5E1] hover:shadow-xs'
                   }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">

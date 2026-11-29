@@ -8,7 +8,13 @@ import { Switch, type SwitchProps } from '../../components/Switch';
 export function Button({ className, variant = 'primary', size, type = 'button', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: 'primary' | 'secondary' | 'ghost'; size?: 'sm';
 }) {
-  return <button {...props} type={type} className={['btn', variant === 'primary' ? 'primary-button' : 'secondary-button', size === 'sm' && 'mock-config-small-button', className].filter(Boolean).join(' ')} />;
+  const variantClass =
+    variant === 'primary'
+      ? 'primary-button'
+      : variant === 'ghost'
+        ? 'secondary-button ghost btn-ghost'
+        : 'secondary-button';
+  return <button {...props} type={type} className={['btn', variantClass, size === 'sm' && 'mock-config-small-button', className].filter(Boolean).join(' ')} />;
 }
 
 export function InfoTip({ label = '', content, descriptionId }: { label?: string; content: ReactNode; descriptionId?: string }) {

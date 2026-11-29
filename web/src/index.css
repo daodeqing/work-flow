@@ -1,3 +1,4 @@
+@layer ecpa-reset, theme, base, ecpa-primitives, components, ecpa-pages, ecpa-theme, utilities;
 @import "tailwindcss";
 
 :root {
@@ -98,6 +99,18 @@
       "PingFang SC",
       monospace;
   }
+
+  /* Restore browser-default inline media inside ECPA (outside Work Flow SyncView) without overriding higher layers */
+  .ecpa-embed-root :where(img, svg):where(:not(.ecpa-workflow-skills-host, .ecpa-workflow-skills-host *)) {
+    display: inline-block;
+  }
+
+  /* Beat Tailwind @layer utilities !important disabled button utilities under CSS Cascade Level 5 */
+  .wf-embedded-dark [class*="disabled:!bg-[#E5E9F0]"]:disabled {
+    background-color: rgb(30 41 59 / 0.52) !important;
+    border-color: rgb(148 163 184 / 0.16) !important;
+    color: #94A3B8 !important;
+  }
 }
 
 .editorial-prose {
@@ -152,6 +165,29 @@
   border-color: rgb(148 163 184 / 0.18);
 }
 
+.wf-embedded-dark [role="dialog"],
+.wf-embedded-dark [role="dialog"].bg-white {
+  background-color: #0F172A;
+  border-color: rgb(148 163 184 / 0.28);
+  color: #F1F5F9;
+}
+
+.wf-embedded-dark [role="dialog"] > div:first-child {
+  background-color: #111B2E;
+  border-color: rgb(148 163 184 / 0.2);
+}
+
+.wf-embedded-dark [role="dialog"] > form > div:last-child {
+  background-color: #0F172A;
+  border-color: rgb(148 163 184 / 0.2);
+}
+
+.wf-embedded-dark [role="dialog"] pre {
+  background-color: #090F1D;
+  border-color: rgb(148 163 184 / 0.22);
+  color: #E2E8F0;
+}
+
 .wf-embedded-dark h1,
 .wf-embedded-dark h2,
 .wf-embedded-dark h3,
@@ -164,14 +200,80 @@
   color: #E2E8F0;
 }
 
+.wf-embedded-dark .text-\[\#1E293B\] {
+  color: #F1F5F9;
+}
+
 .wf-embedded-dark .text-\[\#475569\],
 .wf-embedded-dark .text-\[\#526074\],
 .wf-embedded-dark .text-\[\#64748B\] {
   color: #94A3B8;
 }
 
+.wf-embedded-dark .text-\[\#1D4ED8\] {
+  color: #93C5FD;
+}
+
+.wf-embedded-dark .text-\[\#2563EB\] {
+  color: #60A5FA;
+}
+
+.wf-embedded-dark .text-\[\#6D28D9\] {
+  color: #C4B5FD;
+}
+
+.wf-embedded-dark .text-\[\#7C3AED\] {
+  color: #A78BFA;
+}
+
+.wf-embedded-dark .text-\[\#92400E\] {
+  color: #FCD34D;
+}
+
+.wf-embedded-dark .text-\[\#047857\],
+.wf-embedded-dark .text-\[\#059669\] {
+  color: #6EE7B7;
+}
+
+.wf-embedded-dark .text-\[\#0F766E\] {
+  color: #5EEAD4;
+}
+
+.wf-embedded-dark .text-\[\#C2410C\] {
+  color: #FDBA74;
+}
+
+.wf-embedded-dark .text-\[\#BE123C\] {
+  color: #FDA4AF;
+}
+
+.wf-embedded-dark .text-\[\#1E3A8A\] {
+  color: #BFDBFE;
+}
+
 .wf-embedded-dark .bg-white {
   background-color: rgb(30 41 59 / 0.72);
+}
+
+/* Keep modal dialog shells strictly solid opaque #0F172A even when combined with Tailwind .bg-white */
+.wf-embedded-dark [role="dialog"],
+.wf-embedded-dark [role="dialog"].bg-white {
+  background-color: #0F172A;
+  border-color: rgb(148 163 184 / 0.28);
+  color: #F1F5F9;
+}
+
+.wf-embedded-dark [role="switch"] > span.bg-white {
+  background-color: #FFFFFF;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
+}
+
+.wf-embedded-dark .bg-white\/95 {
+  background-color: rgb(30 41 59 / 0.86);
+}
+
+.wf-embedded-dark .bg-white\/60 {
+  background-color: rgb(30 41 59 / 0.6);
 }
 
 .wf-embedded-dark .bg-\[\#F8FAFC\],
@@ -180,18 +282,132 @@
   background-color: rgb(15 23 42 / 0.52);
 }
 
-.wf-embedded-dark .bg-\[\#F1F4F9\] {
+.wf-embedded-dark .bg-\[\#F1F4F9\],
+.wf-embedded-dark .bg-\[\#F1F5F9\] {
   background-color: rgb(15 23 42 / 0.72);
+}
+
+.wf-embedded-dark .bg-\[\#E2E8F0\] {
+  background-color: rgb(51 65 85 / 0.8);
+}
+
+.wf-embedded-dark .bg-\[\#EFF6FF\] {
+  background-color: rgb(37 99 235 / 0.16);
+}
+
+.wf-embedded-dark .bg-\[\#EFF6FF\]\/90 {
+  background-color: rgb(37 99 235 / 0.22);
+}
+
+.wf-embedded-dark .bg-\[\#EFF6FF\]\/75 {
+  background-color: rgb(37 99 235 / 0.18);
+}
+
+.wf-embedded-dark .bg-\[\#EFF6FF\]\/60 {
+  background-color: rgb(37 99 235 / 0.14);
+}
+
+.wf-embedded-dark .bg-\[\#FAF8FF\] {
+  background-color: rgb(109 40 217 / 0.12);
+}
+
+.wf-embedded-dark .bg-\[\#F5F3FF\] {
+  background-color: rgb(109 40 217 / 0.18);
+}
+
+.wf-embedded-dark .bg-\[\#FEF3C7\] {
+  background-color: rgb(217 119 6 / 0.18);
+}
+
+.wf-embedded-dark .bg-\[\#ECFDF5\],
+.wf-embedded-dark .bg-\[\#ECFDF5\]\/80 {
+  background-color: rgb(16 185 129 / 0.16);
+}
+
+.wf-embedded-dark .bg-\[\#F0FDFA\] {
+  background-color: rgb(13 148 136 / 0.16);
+}
+
+.wf-embedded-dark .bg-\[\#FFF7ED\] {
+  background-color: rgb(234 88 12 / 0.16);
+}
+
+.wf-embedded-dark .bg-\[\#FFF1F2\] {
+  background-color: rgb(225 29 72 / 0.16);
 }
 
 .wf-embedded-dark .border-\[\#E3E8F0\],
 .wf-embedded-dark .border-\[\#E2E8F0\],
 .wf-embedded-dark .border-\[\#D6DCE6\],
 .wf-embedded-dark .border-\[\#DCE4F0\],
+.wf-embedded-dark .border-\[\#D5DFEE\],
 .wf-embedded-dark .border-\[\#CBD5E1\],
 .wf-embedded-dark .border-\[\#EEF2F7\],
 .wf-embedded-dark .border-\[\#EEF3FA\] {
   border-color: rgb(148 163 184 / 0.2);
+}
+
+.wf-embedded-dark .border-\[\#93C5FD\],
+.wf-embedded-dark .border-\[\#BFDBFE\] {
+  border-color: rgb(96 165 250 / 0.38);
+}
+
+.wf-embedded-dark .border-\[\#C4B5FD\],
+.wf-embedded-dark .border-\[\#DDD6FE\] {
+  border-color: rgb(167 139 250 / 0.36);
+}
+
+.wf-embedded-dark .border-\[\#FCD34D\] {
+  border-color: rgb(251 191 36 / 0.38);
+}
+
+.wf-embedded-dark .border-\[\#A7F3D0\],
+.wf-embedded-dark .border-\[\#6EE7B7\] {
+  border-color: rgb(52 211 153 / 0.38);
+}
+
+.wf-embedded-dark .border-\[\#99F6E4\] {
+  border-color: rgb(45 212 191 / 0.35);
+}
+
+.wf-embedded-dark .border-\[\#FED7AA\] {
+  border-color: rgb(251 146 60 / 0.35);
+}
+
+.wf-embedded-dark .border-\[\#FECDD3\] {
+  border-color: rgb(251 113 133 / 0.35);
+}
+
+.wf-embedded-dark .hover\:bg-\[\#F8FAFC\]:hover {
+  background-color: rgb(51 65 85 / 0.72);
+}
+
+.wf-embedded-dark .hover\:bg-\[\#E8EEF7\]:hover {
+  background-color: rgb(51 65 85 / 0.78);
+}
+
+.wf-embedded-dark .hover\:bg-\[\#F1F4F9\]:hover {
+  background-color: rgb(51 65 85 / 0.65);
+}
+
+.wf-embedded-dark .hover\:bg-\[\#EFF6FF\]:hover {
+  background-color: rgb(37 99 235 / 0.22);
+}
+
+.wf-embedded-dark .hover\:bg-\[\#FFE4E6\]:hover {
+  background-color: rgb(225 29 72 / 0.24);
+}
+
+.wf-embedded-dark .hover\:text-\[\#0F172A\]:hover {
+  color: #F1F5F9;
+}
+
+.wf-embedded-dark .hover\:text-\[\#1D4ED8\]:hover {
+  color: #93C5FD;
+}
+
+.wf-embedded-dark .focus\:bg-white:focus {
+  background-color: rgb(15 23 42 / 0.92);
 }
 
 .wf-embedded-dark .divide-\[\#EEF2F7\] > :not(:last-child) {
@@ -231,11 +447,14 @@
   z-index: 0;
 }
 
-/* Crisp architectural card surface */
-.surface-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-card);
+/* Crisp architectural card surface (scoped outside ECPA so ECPA's surfaces.css owns .surface-card there, except inside SyncView) */
+@layer components {
+  .surface-card:where(:not(.ecpa-embed-root *)),
+  .ecpa-workflow-skills-host .surface-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-card);
+  }
 }
 
 .ui-transition {

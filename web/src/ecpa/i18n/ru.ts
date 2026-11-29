@@ -957,9 +957,9 @@ export const ru: Record<MessageKey, string> = {
   'easyMode.agent.installedBadge': 'Установлено на этом компьютере',
   'easyMode.agent.notDetected': 'Не обнаружено',
   'easyMode.agent.chooseModel': 'Select Модель',
-  'easyMode.agent.applyConfig': '⚡ Применить конфигурацию',
+  'easyMode.agent.applyConfig': 'Применить конфигурацию',
   'easyMode.agent.applySuccess': 'Конфигурация успешно применена!',
-  'easyMode.agent.launchClient': '🚀 Запустить клиент / открыть терминал',
+  'easyMode.agent.launchClient': 'Запустить клиент / открыть терминал',
   'easyMode.agent.launching': 'Запуск...',
   'easyMode.complete.title': 'Настройка завершена!',
   'easyMode.apiCopy.desc': 'Локальный URL прокси также можно использовать в любом инструменте, совместимом с OpenAI / Claude / Gemini.',
@@ -2931,4 +2931,6 @@ export const ru: Record<MessageKey, string> = {
   'ecpaPlugins.copied': 'Скопировано',
   'ecpaPlugins.emptyFiltered': 'Нет подходящих плагинов',
   'ecpaPlugins.clearFilters': 'Сбросить фильтры',
+  'common.success': 'Успешно',
+  'common.error': 'Ошибка',
 };

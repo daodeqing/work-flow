@@ -148,6 +148,13 @@
     1px 0 0 var(--border-color),
     0 1px 0 var(--border-color);
   scroll-margin-top: calc(var(--header-height, 64px) + 16px);
+  transition: background-color 140ms ease;
+}
+
+@media (hover: hover) {
+  .row:hover {
+    background-color: color-mix(in srgb, var(--text-primary) 2.5%, transparent);
+  }
 }
 
 /* 控件槽宽度分三档；百分比兜底保证标题列永远有一半以上的位置。 */

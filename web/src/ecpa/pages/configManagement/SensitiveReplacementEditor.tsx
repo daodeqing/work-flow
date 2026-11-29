@@ -234,7 +234,7 @@ function RuleList({
   disabled = false,
   describedBy,
   inputClassName = 'input',
-  addButtonClassName = 'btn btn-secondary btn-sm',
+  addButtonClassName = 'btn secondary-button mock-config-small-button',
   addButtonIcon = false,
 }: RuleListProps) {
   const { t } = useTranslation();

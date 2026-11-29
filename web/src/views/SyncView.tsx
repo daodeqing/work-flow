@@ -1106,7 +1106,7 @@ export function SyncView({
                         {client.fileBadge}
                       </div>
                     </div>
-                    <span className="rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[11.5px] font-medium text-[#334155] tabular-nums">
+                    <span className="shrink-0 whitespace-nowrap rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[11.5px] font-medium text-[#334155] tabular-nums">
                       {ins && ins.char_count > 0
                         ? formatCharBadge(ins.char_count, lang)
                         : tx('待编写', 'Empty')}
@@ -2231,6 +2231,7 @@ export function SyncView({
         mode={skillModal.mode}
         skill={skillModal.skill}
         defaultClient={skillModal.defaultClient}
+        dark={embeddedDark}
         onClose={() => setSkillModal((prev) => ({ ...prev, open: false }))}
         onSaved={reloadStudioData}
         onNotice={onNotice}
@@ -2242,6 +2243,7 @@ export function SyncView({
         clients={clientInstructions}
         initialSource={syncInstrModal.source}
         customDraftContent={syncInstrModal.draft}
+        dark={embeddedDark}
         onClose={() => setSyncInstrModal((prev) => ({ ...prev, open: false }))}
         onSynced={reloadStudioData}
         onNotice={onNotice}

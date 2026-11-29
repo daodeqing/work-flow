@@ -1,7 +1,10 @@
 import { EmptyState } from '../components/EmptyState';
 import { SegmentedControl } from '../components/SegmentedControl';
+import { ShiftyAnimatedValue } from '../components/ShiftyAnimatedValue';
 import type { UsageAnalysis, UsageCategory } from '../services/usage';
-import { useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { animate, stagger } from 'animejs';
+import { tween, type Tweenable } from 'shifty';
 import { BarChart3, CheckCircle2, ChevronDown, ChevronUp } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
@@ -21,6 +24,11 @@ type AnalysisOverview = {
   canceledCount: number;
   timeline: UsageTimelinePoint[];
 };
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 
 const MODEL_COLORS = ['#528bdf', '#8870d8', '#2aa88b', '#e5a136', '#d579a6'];
 const sum = (items: UsageCategory[], metric: 'tokens' | 'requests' | 'failures') =>
@@ -54,6 +62,7 @@ function ModelComparison({ models }: { models: UsageCategory[] }) {
   const { t, locale, formatNumber } = useI18n();
   const [metric, setMetric] = useState<'tokens' | 'requests'>('tokens');
   const [expanded, setExpanded] = useState(false);
+  const barsRef = useRef<HTMLDivElement>(null);
   const ranked = [...models].sort((left, right) => right[metric] - left[metric]
     || right.requests - left.requests || left.key.localeCompare(right.key));
   const total = sum(models, metric);
@@ -66,6 +75,32 @@ function ModelComparison({ models }: { models: UsageCategory[] }) {
     }]
     : ranked;
   const colorOrder = [...models].sort((a, b) => b.tokens - a.tokens || a.key.localeCompare(b.key));
+
+  useEffect(() => {
+    const container = barsRef.current;
+    if (!container || prefersReducedMotion()) return;
+    const fills = Array.from(container.querySelectorAll<HTMLElement>('.usage-model-bar-track > span'));
+    if (fills.length === 0) return;
+    fills.forEach((f) => {
+      f.style.transformOrigin = 'left center';
+    });
+    const anim = animate(fills, {
+      scaleX: [0.15, 1],
+      opacity: [0.4, 1],
+      duration: 320,
+      delay: stagger(32),
+      ease: 'outCubic',
+    });
+    return () => {
+      anim.pause();
+      fills.forEach((f) => {
+        f.style.transform = '';
+        f.style.opacity = '';
+        f.style.transformOrigin = '';
+      });
+    };
+  }, [metric, expanded, models.length]);
+
   return (
     <section className="surface-card usage-analysis-card usage-model-comparison">
       <header className="usage-analysis-heading">
@@ -73,7 +108,7 @@ function ModelComparison({ models }: { models: UsageCategory[] }) {
         <SegmentedControl className="usage-analysis-metric" aria-label={t('usage.analysis.metricLabel')} value={metric} onChange={setMetric}
           items={(['tokens', 'requests'] as const).map(value => ({ value, label: t(value === 'tokens' ? 'usage.analysis.metricTokens' : 'usage.analysis.metricRequests') }))} />
       </header>
-      <div className="usage-model-bars">
+      <div ref={barsRef} className="usage-model-bars">
         {visible.map(item => {
           const share = total > 0 ? item[metric] / total * 100 : 0;
           const color = item.aggregate ? '#94a3b8' : MODEL_COLORS[colorOrder.findIndex(model => model.key === item.key) % MODEL_COLORS.length];
@@ -106,6 +141,7 @@ function ModelComparison({ models }: { models: UsageCategory[] }) {
 
 function RequestResults({ overview, models }: { overview: AnalysisOverview; models: UsageCategory[] }) {
   const { t, locale, formatNumber } = useI18n();
+  const [arcProgress, setArcProgress] = useState(() => (prefersReducedMotion() ? 1 : 0));
   const statuses = [
     { key: 'success', label: t('usage.result.success'), value: overview.successCount, color: 'var(--analysis-success)' },
     { key: 'failed', label: t('usage.result.failed'), value: overview.failureCount, color: 'var(--analysis-failed)' },
@@ -116,6 +152,26 @@ function RequestResults({ overview, models }: { overview: AnalysisOverview; mode
   const rate = completed > 0 ? overview.successCount / completed * 100 : null;
   const failures = models.filter(model => model.failures > 0).sort((a, b) => b.failures - a.failures || b.requests - a.requests).slice(0, 3);
   const circumference = 2 * Math.PI * 46;
+
+  useEffect(() => {
+    if (prefersReducedMotion() || total === 0) {
+      setArcProgress(1);
+      return;
+    }
+    const handle: Tweenable = tween({
+      from: { p: 0.08 },
+      to: { p: 1 },
+      duration: 420,
+      easing: 'easeOutCubic',
+      render: (state) => setArcProgress(typeof state.p === 'number' ? state.p : 1),
+      finish: () => setArcProgress(1),
+    });
+    return () => {
+      handle.stop(false);
+      handle.dispose();
+    };
+  }, [total]);
+
   let offset = 0;
   return (
     <section className="surface-card usage-analysis-card usage-request-results">
@@ -131,16 +187,17 @@ function RequestResults({ overview, models }: { overview: AnalysisOverview; mode
           })}>
             <circle cx="60" cy="60" r="46" fill="none" stroke="var(--bg-tertiary)" strokeWidth="11" />
             {statuses.map(status => {
-              const length = total > 0 ? status.value / total * circumference : 0;
-              const start = offset;
-              offset += length;
+              const fullLen = total > 0 ? status.value / total * circumference : 0;
+              const length = fullLen * arcProgress;
+              const start = offset * arcProgress;
+              offset += fullLen;
               return length > 0 && <circle key={status.key} cx="60" cy="60" r="46" fill="none"
                 stroke={status.color} strokeWidth="11" strokeDasharray={`${length} ${circumference - length}`}
                 strokeDashoffset={-start} />;
             })}
           </svg>
           <div className="usage-results-center"><span>{t('usage.analysis.successRate')}</span>
-            <strong>{rate === null ? '—' : `${formatNumber(rate, { maximumFractionDigits: 1 })}%`}</strong></div>
+            <strong>{rate === null ? '—' : <ShiftyAnimatedValue value={rate} format={(v) => `${formatNumber(v, { maximumFractionDigits: 1 })}%`} />}</strong></div>
         </div>
         <small className="usage-results-note">{t('usage.analysis.excludingCanceled')}</small>
         </div>

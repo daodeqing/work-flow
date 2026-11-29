@@ -4,22 +4,12 @@ import { ArrowDown, ArrowUp, GripVertical, Plus } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import type { RoutingBoard, RoutingMember, RoutingSettings } from '../../services/routing';
 import { moveMember, splitMember, stepMember, type RouteMember, type RoutePreview, type RouteStep, type RoutingDraft, type RoutingDropTarget, type RoutingTier } from './routingPlan';
-import codex from '../../assets/icons/codex.svg';
-import claude from '../../assets/icons/claude.svg';
-import gemini from '../../assets/icons/gemini.svg';
-import deepseek from '../../assets/icons/deepseek.svg';
-import kimi from '../../assets/icons/kimi-light.svg';
-import vertex from '../../assets/icons/vertex.svg';
-import meta from '../../assets/icons/meta.svg';
-import antigravity from '../../assets/icons/antigravity.svg';
-import copilot from '../../assets/icons/copilot.svg';
+import { resolveBrandAsset } from '../../components/BrandIcon';
 import openai from '../../assets/icons/openai-light.svg';
-import grok from '../../assets/icons/grok.svg';
 
-const brands: [string, string][] = [['antigravity', antigravity], ['copilot', copilot], ['codex', codex], ['claude', claude], ['deepseek', deepseek], ['kimi', kimi], ['vertex', vertex], ['gemini', gemini], ['meta', meta], ['xai', grok], ['grok', grok]];
-function brandIcon(member: RoutingMember) {
-  const identity = `${member.family} ${member.name} ${member.remark ?? ''}`.toLowerCase();
-  return brands.find(([brand]) => identity.includes(brand))?.[1] ?? openai;
+function brandAsset(member: RoutingMember) {
+  const identity = `${member.family} ${member.name} ${member.remark ?? ''}`;
+  return resolveBrandAsset(identity) ?? { src: openai, monochrome: true };
 }
 
 function MemberCard({ member, draft, routeMember, disabled, isAlone, onChange }: {
@@ -41,7 +31,20 @@ function MemberCard({ member, draft, routeMember, disabled, isAlone, onChange }:
     }}>
     <div className="routing-card-face">
       <button type="button" className="icon-button quiet tiny-button routing-grip" {...attributes} {...listeners} disabled={locked} aria-label={t('routing.drag', { name: displayName })}><GripVertical size={15} /></button>
-      <img className="routing-brand" src={brandIcon(member)} alt="" width={20} height={20} />
+      {(() => {
+        const asset = brandAsset(member);
+        return (
+          <img
+            className="routing-brand brand-icon-img"
+            src={asset.src}
+            data-brand-monochrome={asset.monochrome ? 'true' : undefined}
+            data-brand-light-badge={asset.lightBadge ? 'true' : undefined}
+            alt=""
+            width={20}
+            height={20}
+          />
+        );
+      })()}
       <div className="routing-card-text"><strong className="routing-card-name" title={hasDistinctRemark ? `${member.remark} (${member.name})` : member.name}>{displayName}</strong><span className="routing-card-sub">
         {hasDistinctRemark && <span className="routing-card-raw-name">{member.name} · </span>}
         {t(member.kind === 'credential' || member.credentialName ? 'routing.oauth' : 'routing.apiKey')}{t('routing.familyDetail', { family: member.family })}

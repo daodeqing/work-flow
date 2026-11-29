@@ -16,6 +16,7 @@ export interface InstructionSyncModalProps {
   clients: ClientInstructionDto[];
   initialSource?: PrimaryClient;
   customDraftContent?: string;
+  dark?: boolean;
   onClose: () => void;
   onSynced: () => Promise<void> | void;
   onNotice: (msg: string) => void;
@@ -26,6 +27,7 @@ export function InstructionSyncModal({
   clients,
   initialSource = 'codex',
   customDraftContent,
+  dark = false,
   onClose,
   onSynced,
   onNotice,
@@ -38,6 +40,7 @@ export function InstructionSyncModal({
           clients={clients}
           initialSource={initialSource}
           customDraftContent={customDraftContent}
+          dark={dark}
           onClose={onClose}
           onSynced={onSynced}
           onNotice={onNotice}
@@ -52,10 +55,11 @@ function InstructionSyncDialog({
   clients,
   initialSource,
   customDraftContent,
+  dark,
   onClose,
   onSynced,
   onNotice,
-}: Omit<InstructionSyncModalProps, 'open'>) {
+}: Omit<InstructionSyncModalProps, 'open'> & { dark: boolean }) {
   const { tx, clientLabel } = useI18n();
 
   const defaultSource = useMemo<PrimaryClient>(() => {
@@ -153,7 +157,7 @@ function InstructionSyncDialog({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.14 } }}
       exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
-      className="fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-4 sm:px-6"
+      className={`fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-4 sm:px-6 ${dark ? 'wf-embedded-dark' : ''}`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

@@ -45,6 +45,7 @@ import { notifyPluginResourcesChanged, PLUGIN_RESOURCES_REFRESH_EVENT } from '..
 import { VertexLoginCard } from './VertexLoginCard';
 import { Select } from '../components/Select';
 import { AcpAccessPage } from './AcpAccessPage';
+import '../components/BrandIcon.css';
 
 type OAuthProviderId = 'codex' | 'claude' | 'antigravity' | 'kimi' | 'xai' | 'devin' | 'meta';
 type OAuthFlowStatus = 'idle' | 'waiting' | 'success' | 'error';
@@ -564,7 +565,7 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
           return (
             <section className={`panel surface-panel oauth-card${state.polling ? ' is-waiting' : ''}`} key={provider.id}>
               <div className="provider-title-row">
-                <img src={provider.icon} alt="" className={provider.id === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />
+                <img src={provider.icon} alt="" className={provider.id === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} data-brand-light-badge={provider.id === 'kimi' ? 'true' : undefined} />
                 <div>
                   <h2>{provider.name}</h2>
                   {accounts === null ? null : hasAccounts ? (

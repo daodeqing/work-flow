@@ -8,6 +8,7 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from datetime import datetime, timezone
@@ -140,7 +141,11 @@ def sanitized_node_env() -> dict[str, str]:
         "all_proxy",
     ):
         env.pop(var, None)
-    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+    if (
+        not env.get("PLAYWRIGHT_BROWSERS_PATH")
+        and sys.platform == "win32"
+        and Path(DEFAULT_PLAYWRIGHT_BROWSERS).is_dir()
+    ):
         env["PLAYWRIGHT_BROWSERS_PATH"] = DEFAULT_PLAYWRIGHT_BROWSERS
     return env
 

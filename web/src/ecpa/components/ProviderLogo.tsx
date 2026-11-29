@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Puzzle } from 'lucide-react';
+import { OssPluginIcon } from '../../assets/oss-icons';
 import { pluginsApi, type PluginListEntry } from '../services/plugins';
 import { safePluginLogoUrl } from '../services/pluginLogos';
 
@@ -24,7 +24,7 @@ export function PluginLogo({ src, size, className = 'provider-logo' }: ProviderL
   const safe = safePluginLogoUrl(src);
   const [failed, setFailed] = useState(false);
   useEffect(() => setFailed(false), [safe]);
-  if (!safe || failed) return <Puzzle className={className} size={size} aria-hidden="true" />;
+  if (!safe || failed) return <OssPluginIcon className={className} size={size} aria-hidden="true" />;
   return <img src={safe} alt="" className={className} width={size} height={size}
     referrerPolicy="no-referrer" loading="lazy" onError={() => setFailed(true)} />;
 }

@@ -641,9 +641,9 @@ export const en: Record<MessageKey, string> = {
   'easyMode.agent.installedBadge': 'Installed on this machine',
   'easyMode.agent.notDetected': 'Not detected',
   'easyMode.agent.chooseModel': 'Select Model',
-  'easyMode.agent.applyConfig': '⚡ Apply Configuration',
+  'easyMode.agent.applyConfig': 'Apply Configuration',
   'easyMode.agent.applySuccess': 'Configuration applied successfully!',
-  'easyMode.agent.launchClient': '🚀 Launch Client / Open Terminal',
+  'easyMode.agent.launchClient': 'Launch Client / Open Terminal',
   'easyMode.agent.launching': 'Launching...',
   'easyMode.complete.title': 'Setup Complete!',
   'easyMode.apiCopy.desc': 'You can also use the local proxy URL in any OpenAI / Claude / Gemini compatible tool.',
@@ -2597,4 +2597,6 @@ export const en: Record<MessageKey, string> = {
   'ecpaPlugins.copied': 'Copied',
   'ecpaPlugins.emptyFiltered': 'No matching plugins',
   'ecpaPlugins.clearFilters': 'Clear Filters',
+  'common.success': 'Success',
+  'common.error': 'Error',
 };

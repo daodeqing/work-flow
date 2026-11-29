@@ -215,6 +215,7 @@ export interface SkillStudioModalProps {
   mode: 'create' | 'inspect';
   skill?: ManagedSkillItemDto | null;
   defaultClient?: PrimaryClient | null;
+  dark?: boolean;
   onClose: () => void;
   onSaved: () => Promise<void> | void;
   onNotice: (msg: string) => void;
@@ -225,6 +226,7 @@ export function SkillStudioModal({
   mode: initialMode,
   skill,
   defaultClient,
+  dark = false,
   onClose,
   onSaved,
   onNotice,
@@ -237,6 +239,7 @@ export function SkillStudioModal({
           initialMode={initialMode}
           skill={skill ?? null}
           defaultClient={defaultClient ?? null}
+          dark={dark}
           onClose={onClose}
           onSaved={onSaved}
           onNotice={onNotice}
@@ -251,6 +254,7 @@ function SkillStudioDialog({
   initialMode,
   skill,
   defaultClient,
+  dark,
   onClose,
   onSaved,
   onNotice,
@@ -258,6 +262,7 @@ function SkillStudioDialog({
   initialMode: 'create' | 'inspect';
   skill: ManagedSkillItemDto | null;
   defaultClient: PrimaryClient | null;
+  dark: boolean;
   onClose: () => void;
   onSaved: () => Promise<void> | void;
   onNotice: (msg: string) => void;
@@ -523,7 +528,7 @@ function SkillStudioDialog({
       initial={{ opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.14 } }}
       exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
-      className="fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-3 sm:px-6"
+      className={`fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-3 sm:px-6 ${dark ? 'wf-embedded-dark' : ''}`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

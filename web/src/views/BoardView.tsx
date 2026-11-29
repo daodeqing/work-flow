@@ -792,7 +792,7 @@ export function BoardView({
                   {ghPickerOpen && (
                     <div
                       data-testid="detail-github-picker"
-                      className="rounded-xl border border-[#CBD5E1] bg-[#FAFBFD] p-3 space-y-2"
+                      className="panel-enter rounded-xl border border-[#CBD5E1] bg-[#FAFBFD] p-3 space-y-2"
                     >
                       <div className="flex items-center gap-1.5">
                         <input

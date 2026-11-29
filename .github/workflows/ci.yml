@@ -187,7 +187,7 @@ jobs:
             --hub-bin target/release/wp-hub \
             --mcp-bin target/release/wp-mcp \
             --relay-bin target/release/wp-relay \
-            --filter "F18|F19|F22|F24|F26|T3-PAIR-28|T3-PAIR-29|T4-SCEN-09|T4-SCEN-10"
+            --filter "F18|F19|F22|F24|F26|T3-PAIR-28|T3-PAIR-29|T4-SCEN-09|T4-SCEN-10|R01|R02|R03|T3-PAIR-4[3-8]|T4-SCEN-1[7-9]|T4-SCEN-20"
 
   build-relay-musl:
     name: Build Static Linux Relay (musl)

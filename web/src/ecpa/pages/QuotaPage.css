@@ -200,7 +200,11 @@
 .quota-page .quota-view-bar .quota-category-filter { flex: 1 1 auto; }
 .quota-page .quota-glance-plan { flex: none; max-width: 8em; overflow: hidden; color: var(--text-tertiary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .quota-page .quota-glance-toggle { flex: none; width: auto; margin-left: auto; }
+.quota-page .quota-glance-toggle svg { transition: transform 180ms var(--ease-out); }
 .quota-page .quota-glance-toggle[aria-expanded='true'] svg { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) {
+  .quota-page .quota-glance-toggle svg { transition: none; }
+}
 /* Compact glance: name, group names and one line per quota (label, remaining, bar); the rest appears when a card is expanded. */
 .quota-page .real-quota-card[data-glance] { gap: 6px; padding: 8px 10px; }
 .quota-page .real-quota-card[data-glance] :is(.quota-plan, .quota-reset-credit-summary, .quota-card-actions, .quota-model-heading p, .quota-window-status small, .real-quota-row > small, .quota-card-error small) { display: none; }

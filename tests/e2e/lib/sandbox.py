@@ -616,6 +616,13 @@ class ManagedProcess:
             "WP_HOST": "127.0.0.1",
             "WP_PORT": str(listen_port),
         }
+        static_dist = Path(__file__).resolve().parents[3] / "web" / "dist"
+        if (
+            not os.environ.get("WP_STATIC_DIR")
+            and not (extra_env and "WP_STATIC_DIR" in extra_env)
+            and (static_dist / "index.html").is_file()
+        ):
+            env_updates["WP_STATIC_DIR"] = str(static_dist)
         if relay_url:
             env_updates["WP_RELAY_URL"] = relay_url
         if relay_token:
@@ -782,6 +789,13 @@ class TestContext:
             raise ClientError("No --hub-url or --hub-bin configured")
         ws = self._require_workspace()
         merged_env = build_isolated_env(ws, extra_env=extra_env)
+        static_dist = self.config.repo_root / "web" / "dist"
+        if (
+            not os.environ.get("WP_STATIC_DIR")
+            and "WP_STATIC_DIR" not in merged_env
+            and (static_dist / "index.html").is_file()
+        ):
+            merged_env["WP_STATIC_DIR"] = str(static_dist)
         proc = ManagedProcess.start_hub(
             self.config.hub_bin,
             ws.data_dir,

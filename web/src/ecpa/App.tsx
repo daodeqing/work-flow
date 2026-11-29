@@ -36,7 +36,6 @@ import {
   Sprout,
   X,
 } from 'lucide-react';
-import appLogo from './assets/logo.jpg';
 import { CoreRuntimeProvider, useCoreRuntime } from './coreRuntime';
 import { CoreUpdateProvider, useCoreUpdate } from './coreUpdate';
 import { ConfigPanelPage } from './pages/ConfigPanel';
@@ -363,10 +362,10 @@ function AppContent({ connection, switcher, browserMockEnabled, openConnection }
             <div className="sidebar-brand" title={t('app.desktopConsole')}>
               <button type="button" className="brand-logo-button" aria-label={logoLabel} title={logoLabel}
                 onClick={() => setAppVersionDisplay(current => current === 'stable' ? 'preview' : 'stable')}>
-                <img src={appLogo} alt="" className="brand-mark brand-logo" />
+                <img src="/icon.svg" alt="" className="brand-mark brand-logo" />
               </button>
               <div className="sidebar-brand-text">
-                <strong>EasyCLIProxyAPI</strong>
+                <strong>Work Flow</strong>
                 <span>{t('app.desktopConsole')}</span>
               </div>
             </div>

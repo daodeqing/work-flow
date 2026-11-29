@@ -35,6 +35,8 @@
   --color-warning-subtle: #fff7e9;
   --color-warning-border: #dfbf91;
   --color-warning-text: #8b5b21;
+  --warning-badge-bg: var(--color-warning-subtle);
+  --warning-badge-text: var(--color-warning-text);
 
   --color-danger: #9f2d20;
   --color-danger-subtle: #fff1ee;

@@ -1,7 +1,7 @@
 .routing-page { display: flex; flex-direction: column; gap: 18px; }
 .routing-heading, .routing-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .routing-heading { justify-content: space-between; gap: 18px; }
-.routing-heading h1 { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; }
+.routing-heading h1 { display: flex; align-items: center; gap: 10px; margin: 0 0 8px; font-size: var(--font-size-page-title); font-weight: var(--font-weight-semibold); line-height: var(--line-height-tight); }
 .routing-heading h1 svg { color: var(--primary-color); }
 .routing-heading p { color: var(--text-secondary); margin: 0; max-width: 680px; font-size: 13px; line-height: 1.6; }
 .routing-actions { margin-left: auto; flex-wrap: wrap; }

@@ -80,7 +80,7 @@
 .config-search-heading h2 { margin: 0; font-size: 19px; }
 .config-search-heading > span { padding: 3px 8px; border: 1px solid var(--border-color); border-radius: var(--radius-md); font-size: 11px; color: var(--text-secondary); }
 .config-search-result-list { display: grid; overflow: hidden; }
-.config-search-result-list > button { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 16px 18px; border: 0; background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; }
+.config-search-result-list > button { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 16px 18px; border: 0; background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; transition: background-color 150ms ease; }
 .config-search-result-list > button + button { border-top: 1px solid var(--border-color); }
 .config-search-result-list > button:hover { background: var(--bg-hover); }
 .config-search-result-list > button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -3px; }

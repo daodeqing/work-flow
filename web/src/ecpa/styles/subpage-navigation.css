@@ -27,12 +27,20 @@
   font-weight: var(--font-weight-medium);
   box-shadow: none;
   white-space: nowrap;
-  transition: background-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease,
+    box-shadow 150ms ease,
+    transform 120ms var(--ease-out);
 }
 
 .tabs-control[data-variant='segmented'] > button:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.tabs-control[data-variant] > button:active:not(:disabled) {
+  transform: scale(0.985);
 }
 
 .tabs-control[data-variant='segmented'] > button.active {
@@ -50,6 +58,10 @@
 @media (prefers-reduced-motion: reduce) {
   .tabs-control[data-variant] > button {
     transition: none;
+  }
+
+  .tabs-control[data-variant] > button:active:not(:disabled) {
+    transform: none;
   }
 }
 
@@ -71,6 +83,7 @@
 }
 
 .tabs-control.secondary-page-tabs {
+  position: relative;
   display: inline-flex;
   align-items: stretch;
   flex: 0 1 auto;
@@ -87,6 +100,19 @@
   box-shadow: none;
   overflow-x: auto;
   scroll-padding-inline: 24px;
+}
+
+.tabs-control.secondary-page-tabs[data-indicator-ready='true']::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  left: var(--tab-ind-left, 0px);
+  width: var(--tab-ind-width, 0px);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--ui-accent);
+  pointer-events: none;
+  transition: left 200ms var(--ease-out), width 200ms var(--ease-out);
 }
 
 .tabs-control.secondary-page-tabs[data-overflowing='true']:not([data-at-end='true']) {
@@ -115,7 +141,7 @@
   font-weight: var(--font-weight-medium);
   line-height: 1.5;
   white-space: nowrap;
-  transition: color 150ms ease, border-color 150ms ease;
+  transition: color 150ms ease, border-color 150ms ease, transform 120ms var(--ease-out);
 }
 
 .tabs-control.secondary-page-tabs > button:hover:not(:disabled) {
@@ -132,8 +158,14 @@
   font-weight: var(--font-weight-semibold);
 }
 
+.tabs-control.secondary-page-tabs[data-indicator-ready='true'] > button.active {
+  margin-bottom: 0;
+  border-bottom-color: transparent;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .tabs-control.secondary-page-tabs > button {
+  .tabs-control.secondary-page-tabs > button,
+  .tabs-control.secondary-page-tabs[data-indicator-ready='true']::after {
     transition: none;
   }
 }

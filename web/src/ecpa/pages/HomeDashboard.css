@@ -85,7 +85,25 @@
 .home-stat-card h3 { margin: 0; color: var(--text-secondary); font-size: 12px; font-weight: 500; line-height: 1.5; }
 .home-stat-value { display: block; color: var(--text-primary); font-size: 32px; font-weight: 550; font-variant-numeric: tabular-nums; line-height: 1.15; letter-spacing: -.045em; }
 .home-stat-track { height: 6px; margin: 0; overflow: hidden; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--stat-color) 12%, transparent); }
-.home-stat-track > span { display: block; height: 100%; border-radius: inherit; background: var(--stat-color); }
+.home-stat-track > span { display: block; height: 100%; border-radius: inherit; background: var(--stat-color); transition: width 360ms var(--ease-out), background-color 200ms ease; }
+.home-constellation-card {
+  padding: 12px 16px;
+  min-width: 0;
+  overflow: hidden;
+}
+.home-constellation-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.home-constellation-head strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
 .home-stat-card:not(:has(.home-stat-track)) .home-stat-value::after {
   content: '';
   display: block;

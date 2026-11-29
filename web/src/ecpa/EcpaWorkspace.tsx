@@ -38,7 +38,6 @@ import {
   Settings,
   Sprout,
 } from 'lucide-react';
-import appLogo from './assets/logo.jpg';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import { AppUpdateDialog, AppUpdateProvider, useAppUpdate } from './appUpdate';
 import { appUpdateIndicatorState } from './appUpdateModel';
@@ -63,7 +62,7 @@ import { PluginResourcePage } from './pages/PluginResourcePage';
 import { PluginsPage } from './pages/PluginsPage';
 import { QuotaPage } from './pages/QuotaPage';
 import { CpaConnectionDialog, CpaWorkspaceTarget } from './pages/RemoteCpaPage';
-import { UsageRecordsPage } from './pages/UsageRecordsPage';
+import { UsageRecordsPage, type UsageTab } from './pages/UsageRecordsPage';
 import { VersionManagementPage } from './pages/VersionManagementPage';
 import { RoutingPage } from './pages/routing/RoutingPage';
 import { forgetUpdatedPlugins, pluginUpdateIndicatorState } from './pluginUpdateModel';
@@ -113,6 +112,7 @@ export interface EcpaNavigationIntent {
   id: number;
   page: EcpaDeepLinkPage;
   mcpSkillsSubTab?: 'ecpa' | 'workflow';
+  usageSubTab?: UsageTab;
 }
 
 export interface EcpaWorkspaceProps {
@@ -215,6 +215,11 @@ function EmbeddedAppContent({
   const [mcpSkillsSubTab, setMcpSkillsSubTab] = useState<'ecpa' | 'workflow'>(
     () => intent?.mcpSkillsSubTab ?? 'ecpa',
   );
+  const [usageNavigation, setUsageNavigation] = useState<{ tab: UsageTab; key: number } | null>(() =>
+    intent?.page === 'usage' && intent.usageSubTab
+      ? { tab: intent.usageSubTab, key: intent.id }
+      : null,
+  );
   const lastConsumedIntentIdRef = useRef<number | null>(null);
   const lastExternalLangRef = useRef<'zh' | 'en' | null>(null);
   const workspaceRef = useRef<HTMLDivElement>(null);
@@ -254,6 +259,11 @@ function EmbeddedAppContent({
     setActive(targetPage);
     if (intent.page === 'mcp-skills' && intent.mcpSkillsSubTab) {
       setMcpSkillsSubTab(intent.mcpSkillsSubTab);
+    }
+    if (intent.page === 'usage') {
+      setUsageNavigation(
+        intent.usageSubTab ? { tab: intent.usageSubTab, key: intent.id } : null,
+      );
     }
     onConsumeIntent?.();
   }, [intent, onConsumeIntent]);
@@ -372,11 +382,16 @@ function EmbeddedAppContent({
     options[next]?.focus();
   };
 
+  const handleConsumeUsageSubTab = useCallback((key: number) => {
+    setUsageNavigation((current) => (current?.key === key ? null : current));
+  }, []);
+
   const select = useCallback(
     (pageId: AppPageId) => {
       if ((pageId === 'config-management' && !configManagementAvailable) || !canOpenAppPage(pageId, coreReady)) {
         return;
       }
+      setUsageNavigation(null);
       if (pageId !== active) requestAppNavigation(() => setActive(pageId));
       else if (isPluginRoute(pageId)) setPluginReload((value) => value + 1);
     },
@@ -417,10 +432,10 @@ function EmbeddedAppContent({
                 title={logoLabel}
                 onClick={() => setAppVersionDisplay((current) => (current === 'stable' ? 'preview' : 'stable'))}
               >
-                <img src={appLogo} alt="" className="brand-mark brand-logo" />
+                <img src="/icon.svg" alt="" className="brand-mark brand-logo" />
               </button>
               <div className="sidebar-brand-text">
-                <strong>EasyCLIProxyAPI</strong>
+                <strong>Work Flow</strong>
                 <span>{t('app.desktopConsole')}</span>
               </div>
             </div>
@@ -631,49 +646,57 @@ function EmbeddedAppContent({
 
         <div id="app-workspace" className="workspace" ref={workspaceRef} data-overlay-scrollbars>
           <main className="content" key={`${connection.remoteActive}:${connection.revision}`}>
-            {active === 'mcp-skills' ? (
-              <McpSkillsPage
-                subTab={mcpSkillsSubTab}
-                onSubTabChange={setMcpSkillsSubTab}
-                isDark={isDark}
-                renderSkillsWorkbenchView={renderSkillsWorkbenchView}
-              />
-            ) : active === 'config-management' && configManagementAvailable ? (
-              <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
-                <ConfigManagementPage
-                  revision={connection.revision}
-                  remote={remote || connection.remoteSelected || connection.needsRepair}
-                  preview={browserMockEnabled}
-                  reconnect={() => openConnection(connection.endpoint ?? '')}
+            <div key={String(active)} className="ecpa-page-stage">
+              {active === 'mcp-skills' ? (
+                <McpSkillsPage
+                  subTab={mcpSkillsSubTab}
+                  onSubTabChange={setMcpSkillsSubTab}
+                  isDark={isDark}
+                  renderSkillsWorkbenchView={renderSkillsWorkbenchView}
                 />
-              </Suspense>
-            ) : connection.needsRepair ? (
-              <p role="alert">{t('remote.error.profileInvalid')}</p>
-            ) : !canOpenAppPage(active, coreReady) ? (
-              <CoreLockedPage />
-            ) : pluginEntry ? (
-              <PluginResourcePage key={pluginEntry.route} entry={pluginEntry} reloadToken={pluginReload} />
-            ) : ActivePage ? (
-              active === 'easy' ? (
-                <EasyModePage
-                  onExit={() => select('home')}
-                  theme={theme}
-                  setTheme={setTheme}
-                  locale={locale}
-                  setLocale={handleSelectLocale}
-                />
-              ) : active === 'versions' ? (
-                <VersionManagementPage displaySeries={appVersionDisplay} />
-              ) : ActivePage === PluginsPage ? (
-                <PluginsPage
-                  discoveredPlugins={installedPluginList}
-                  discoveredUpdates={pluginUpdates}
-                  onPluginUpdatesResolved={forgetUpdatedPlugins}
-                />
-              ) : (
-                <ActivePage />
-              )
-            ) : null}
+              ) : active === 'config-management' && configManagementAvailable ? (
+                <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
+                  <ConfigManagementPage
+                    revision={connection.revision}
+                    remote={remote || connection.remoteSelected || connection.needsRepair}
+                    preview={browserMockEnabled}
+                    reconnect={() => openConnection(connection.endpoint ?? '')}
+                  />
+                </Suspense>
+              ) : connection.needsRepair ? (
+                <p role="alert">{t('remote.error.profileInvalid')}</p>
+              ) : !canOpenAppPage(active, coreReady) ? (
+                <CoreLockedPage />
+              ) : pluginEntry ? (
+                <PluginResourcePage key={pluginEntry.route} entry={pluginEntry} reloadToken={pluginReload} />
+              ) : ActivePage ? (
+                active === 'easy' ? (
+                  <EasyModePage
+                    onExit={() => select('home')}
+                    theme={theme}
+                    setTheme={setTheme}
+                    locale={locale}
+                    setLocale={handleSelectLocale}
+                  />
+                ) : active === 'versions' ? (
+                  <VersionManagementPage displaySeries={appVersionDisplay} />
+                ) : ActivePage === PluginsPage ? (
+                  <PluginsPage
+                    discoveredPlugins={installedPluginList}
+                    discoveredUpdates={pluginUpdates}
+                    onPluginUpdatesResolved={forgetUpdatedPlugins}
+                  />
+                ) : ActivePage === UsageRecordsPage ? (
+                  <UsageRecordsPage
+                    subTab={usageNavigation?.tab}
+                    subTabRequestKey={usageNavigation?.key}
+                    onConsumeSubTab={handleConsumeUsageSubTab}
+                  />
+                ) : (
+                  <ActivePage />
+                )
+              ) : null}
+            </div>
           </main>
         </div>
       </div>
@@ -874,7 +897,7 @@ export function EcpaWorkspace(props: EcpaWorkspaceProps): JSX.Element {
         </I18nProvider>
       ) : (
         <div className="ecpa-embed-loading" role="status">
-          Loading EasyCLIProxyAPI…
+          Loading Work Flow…
         </div>
       )}
     </div>

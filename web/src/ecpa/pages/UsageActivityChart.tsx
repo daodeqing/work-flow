@@ -1,4 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { animate, stagger } from 'animejs';
+import Ola from 'ola';
 import { useI18n } from '../i18n';
 import {
   buildUsageTrendSeries,
@@ -22,6 +24,16 @@ type UsageActivityChartProps = {
 
 const AXIS_LEFT = 40;
 const AXIS_LABEL_GAP = 10;
+
+type OlaMultiHandle<K extends string> = Record<K, number> & {
+  get: (name: K, now?: Date) => number;
+  set: (values: Record<K, number>, time?: number) => void;
+};
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
 
 // Merge neighboring intervals on narrow screens without dropping their requests.
 function mergeIntervals(points: PreparedTrendPoint[], limit: number): PreparedTrendPoint[] {
@@ -49,6 +61,12 @@ export function UsageActivityChart({ timeline, range }: UsageActivityChartProps)
   const titleId = useId();
   const detailId = useId();
   const plotRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const crosshairRef = useRef<SVGLineElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const scrubberRef = useRef<OlaMultiHandle<'x' | 'alpha'> | null>(null);
+  const scrubberTargetRef = useRef({ x: 0, alpha: 0 });
+  const scrubberRafRef = useRef<number | null>(null);
   const [width, setWidth] = useState(760);
   const [activeIndex, setActiveIndex] = useState<number | null>(null);
   const [hasFocus, setHasFocus] = useState(false);
@@ -107,8 +125,101 @@ export function UsageActivityChart({ timeline, range }: UsageActivityChartProps)
 
   useEffect(() => setActiveIndex(null), [series, chart.points.length]);
 
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || prefersReducedMotion()) return;
+    const rects = Array.from(svg.querySelectorAll<SVGRectElement>('.usage-activity-bar rect'));
+    if (rects.length === 0) return;
+    rects.forEach((r) => {
+      r.style.transformBox = 'fill-box';
+      r.style.transformOrigin = '50% 100%';
+    });
+    const anim = animate(rects, {
+      scaleY: [0.15, 1],
+      opacity: [0.3, 1],
+      duration: 300,
+      delay: stagger(10, { from: 'first' }),
+      ease: 'outCubic',
+    });
+    return () => {
+      anim.pause();
+      rects.forEach((r) => {
+        r.style.transform = '';
+        r.style.opacity = '';
+        r.style.transformBox = '';
+        r.style.transformOrigin = '';
+      });
+    };
+  }, [series.points.length, chart.bars.length]);
+
   const active = activeIndex === null ? null : chart.points[activeIndex];
   const activeBar = activeIndex === null ? null : chart.bars[activeIndex];
+
+  useEffect(() => {
+    const startLoop = () => {
+      if (scrubberRafRef.current !== null) return;
+      const tick = () => {
+        const sp = scrubberRef.current;
+        if (!sp) {
+          scrubberRafRef.current = null;
+          return;
+        }
+        const cx = sp.get('x');
+        const ca = sp.get('alpha');
+        if (crosshairRef.current) {
+          crosshairRef.current.setAttribute('x1', cx.toFixed(1));
+          crosshairRef.current.setAttribute('x2', cx.toFixed(1));
+          crosshairRef.current.setAttribute('opacity', (ca * 0.72).toFixed(3));
+        }
+        if (tooltipRef.current) {
+          const tipLeft = Math.max(0, Math.min(width - Math.min(224, width), cx - 112));
+          tooltipRef.current.style.left = `${tipLeft.toFixed(1)}px`;
+        }
+        const tgt = scrubberTargetRef.current;
+        if (Math.abs(cx - tgt.x) < 0.35 && Math.abs(ca - tgt.alpha) < 0.01) {
+          if (crosshairRef.current) {
+            crosshairRef.current.setAttribute('x1', tgt.x.toFixed(1));
+            crosshairRef.current.setAttribute('x2', tgt.x.toFixed(1));
+            crosshairRef.current.setAttribute('opacity', (tgt.alpha * 0.72).toFixed(3));
+          }
+          if (tooltipRef.current) {
+            const tipLeft = Math.max(0, Math.min(width - Math.min(224, width), tgt.x - 112));
+            tooltipRef.current.style.left = `${tipLeft.toFixed(1)}px`;
+          }
+          scrubberRafRef.current = null;
+          return;
+        }
+        scrubberRafRef.current = window.requestAnimationFrame(tick);
+      };
+      scrubberRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    if (activeBar) {
+      const targetX = activeBar.center;
+      if (!scrubberRef.current) {
+        scrubberRef.current = Ola({ x: targetX, alpha: 0 }, 150) as unknown as OlaMultiHandle<'x' | 'alpha'>;
+      }
+      const sp = scrubberRef.current;
+      scrubberTargetRef.current = { x: targetX, alpha: 1 };
+      sp.set({ x: targetX, alpha: 1 }, prefersReducedMotion() ? 1 : 140);
+      startLoop();
+    } else if (scrubberRef.current) {
+      const sp = scrubberRef.current;
+      scrubberTargetRef.current = { ...scrubberTargetRef.current, alpha: 0 };
+      sp.set({ x: scrubberTargetRef.current.x, alpha: 0 }, prefersReducedMotion() ? 1 : 130);
+      startLoop();
+    }
+  }, [activeBar, width]);
+
+  useEffect(() => {
+    return () => {
+      if (scrubberRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubberRafRef.current);
+        scrubberRafRef.current = null;
+      }
+    };
+  }, []);
+
   const statusItems = [
     { status: 'success', label: t('usage.result.success'), count: active?.success ?? series.totals.success },
     { status: 'failed', label: t('usage.result.failed'), count: active?.failure ?? series.totals.failures },
@@ -157,6 +268,7 @@ export function UsageActivityChart({ timeline, range }: UsageActivityChartProps)
       </div>
       <div className="usage-activity-plot" ref={plotRef}>
         <svg
+          ref={svgRef}
           className="usage-activity-svg"
           viewBox={`0 0 ${width} 154`}
           role="img"
@@ -177,10 +289,22 @@ export function UsageActivityChart({ timeline, range }: UsageActivityChartProps)
           {chart.bars.map((bar, index) => <g key={chart.points[index].hour} className="usage-activity-bar" data-requests={chart.points[index].requests} data-success={chart.points[index].success} data-failure={chart.points[index].failure} data-canceled={chart.points[index].canceled}>
             {bar.layers.filter((layer) => layer.value > 0).map((layer) => <rect key={layer.status} className={`usage-activity-${layer.status}`} x={bar.x} y={layer.y} width={bar.width} height={layer.height} rx="1" />)}
           </g>)}
+          <line
+            ref={crosshairRef}
+            x1={chart.left}
+            x2={chart.left}
+            y1={chart.top - 4}
+            y2={chart.baseline}
+            stroke="var(--ui-accent)"
+            strokeWidth="1.25"
+            strokeDasharray="2 3"
+            opacity="0"
+            pointerEvents="none"
+          />
           {chart.timeTicks.map((tick, index) => <text key={tick.getTime()} className="usage-activity-time" x={chart.left + trendTimePosition(tick, chart.start, chart.end) * chart.plotWidth} y="149" textAnchor={index === 0 ? 'start' : index === chart.timeTicks.length - 1 ? 'end' : 'middle'}>{formatTrendAxisLabel({ start: tick }, series.bucket, locale, { compactSameDay: chart.compactSameDay, showTime: chart.showTime })}</text>)}
         </svg>
         {series.totals.requests === 0 && <div className="usage-activity-empty">{t('usage.empty')}</div>}
-        {active && activeBar && <div className="usage-activity-tooltip" data-theme-surface="overlay" style={{ left: `${Math.max(0, Math.min(width - Math.min(224, width), activeBar.center - 112))}px` }} aria-hidden="true">
+        {active && activeBar && <div ref={tooltipRef} className="usage-activity-tooltip" data-theme-surface="overlay" style={{ left: `${Math.max(0, Math.min(width - Math.min(224, width), activeBar.center - 112))}px` }} aria-hidden="true">
           <strong>{formatTrendRangeLabel(active, locale, series.bucket)}</strong>
           <span className="usage-activity-tooltip-total">{t('usage.analysis.activityTotal', { count: formatNumber(active.requests) })}</span>
           {statusItems.map((item) => <div key={item.status}><span><i className={`usage-activity-dot usage-activity-${item.status}`} />{item.label}</span><b>{formatNumber(item.count)}</b></div>)}

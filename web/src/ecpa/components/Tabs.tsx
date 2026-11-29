@@ -1,5 +1,5 @@
 import type { HTMLAttributes, ReactNode, Ref } from 'react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useChoiceNavigation } from './useChoiceNavigation';
 
 export type TabItem<T extends string> = {
@@ -45,6 +45,31 @@ export function Tabs<T extends string>({ items, value, onChange, disabled, activ
     element.addEventListener('scroll', update, { passive: true });
     return () => { observer.disconnect(); element.removeEventListener('scroll', update); };
   }, [items]);
+
+  // Track active tab geometry for sliding underline indicator on horizontal underline tabs.
+  useLayoutEffect(() => {
+    const element = rootRef.current;
+    if (!element) return;
+    if (variant !== 'underline' || orientation !== 'horizontal') {
+      delete element.dataset.indicatorReady;
+      return;
+    }
+    const updateIndicator = () => {
+      const activeButton = navigation.buttons.current.get(value);
+      if (!activeButton) {
+        delete element.dataset.indicatorReady;
+        return;
+      }
+      element.style.setProperty('--tab-ind-left', `${activeButton.offsetLeft}px`);
+      element.style.setProperty('--tab-ind-width', `${activeButton.offsetWidth}px`);
+      element.dataset.indicatorReady = 'true';
+    };
+    updateIndicator();
+    const observer = new ResizeObserver(updateIndicator);
+    observer.observe(element);
+    for (const child of element.children) observer.observe(child);
+    return () => observer.disconnect();
+  }, [items, orientation, value, variant, navigation.buttons]);
 
   const assignRef = (element: HTMLDivElement | null) => {
     rootRef.current = element;

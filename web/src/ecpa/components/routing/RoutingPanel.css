@@ -131,7 +131,8 @@
 }
 
 .routing-record-control {
-  width: min(380px, 100%);
+  width: auto;
+  max-width: min(560px, 100%);
   min-width: 0;
 }
 
@@ -514,6 +515,9 @@
 }
 
 .routing-cooldown-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--warning-color);
 }
 
@@ -573,7 +577,7 @@
   display: block;
   width: 24px;
   height: 24px;
-  border-radius: var(--radius-sm);
+  border-radius: 22%;
   object-fit: contain;
 }
 
@@ -582,6 +586,7 @@
   font-size: 12px;
   font-weight: 650;
   line-height: 1.35;
+  white-space: nowrap;
 }
 
 .gateway-rail {

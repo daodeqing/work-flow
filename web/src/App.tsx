@@ -12,10 +12,9 @@ import {
   Command,
   FolderKanban,
   Lightbulb,
-  Loader2,
-  Server,
   Settings,
 } from 'lucide-react';
+import { OssAccountTreeIcon } from './assets/oss-icons';
 import { MotionConfig, motion } from 'motion/react';
 import { toast } from 'sonner';
 import { hubApi, resolveHubBaseUrl } from './api/client';
@@ -91,7 +90,7 @@ const NAV_ITEMS: {
   testId: string;
   zh: string;
   en: string;
-  Icon: typeof BarChart3;
+  Icon: ComponentType<{ className?: string }>;
 }[] = [
   { id: 'analytics', testId: 'nav-analytics', zh: '总览', en: 'Overview', Icon: BarChart3 },
   { id: 'board', testId: 'nav-board', zh: '项目', en: 'Projects', Icon: FolderKanban },
@@ -101,7 +100,7 @@ const NAV_ITEMS: {
     testId: 'nav-ecpa',
     zh: 'EasyCLIProxyAPI',
     en: 'EasyCLIProxyAPI',
-    Icon: Server,
+    Icon: OssAccountTreeIcon,
   },
   { id: 'settings', testId: 'nav-settings', zh: '设置', en: 'Settings', Icon: Settings },
 ];
@@ -134,7 +133,7 @@ function InlineViewLoader({ label }: { label: string }) {
   return (
     <div className="flex min-h-[240px] w-full items-center justify-center rounded-2xl border border-[#E5E9F0] bg-white/85 px-6 py-12 text-[13px] font-medium text-[#475569]">
       <span className="inline-flex items-center gap-2">
-        <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
+        <LottieSyncBeacon status="new" size={16} />
         <span>{label}</span>
       </span>
     </div>
@@ -308,16 +307,29 @@ export default function App() {
     void refreshAll();
   }, [mobileMode, refreshAll]);
 
-  // Preload Work Flow lazy tabs on idle so tab switches never show blank waits
+  // Preload Work Flow lazy tabs & modals on idle so tab/modal switches never show blank waits
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode) return;
+    let cancelled = false;
     const timer = window.setTimeout(() => {
       void preloadBoardView();
       void preloadIdeasView();
       void preloadSettingsView();
       void preloadSyncView();
+      void preloadCommandPalette().then(() => {
+        if (!cancelled) setPaletteMounted(true);
+      });
+      void preloadProjectDiscoveryModal().then(() => {
+        if (!cancelled) setDiscoveryMounted(true);
+      });
+      void preloadQuickIdeaModal().then(() => {
+        if (!cancelled) setQuickIdeaMounted(true);
+      });
     }, 900);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
   }, [mobileMode]);
 
   // Lazy-load view-specific datasets when user actually opens those tabs/modals
@@ -563,7 +575,7 @@ export default function App() {
         : tx('实时监听', 'Live');
   const ambientTitle = [
     formatSyncAgo(watcherStatus?.last_sync_at, lang),
-    watcherStatus?.watched_dirs.length
+    watcherStatus?.watched_dirs?.length
       ? tx(
           `监听 ${watcherStatus.watched_dirs.length} 目录`,
           `Watching ${watcherStatus.watched_dirs.length} dirs`,
@@ -671,10 +683,12 @@ export default function App() {
                 type="button"
                 data-testid="header-discover-projects"
                 onMouseEnter={() => {
-                  void preloadProjectDiscoveryModal();
+                  void preloadProjectDiscoveryModal().then(() => setDiscoveryMounted(true));
                   setBeaconPulseSeq((prev) => prev + 1);
                 }}
-                onFocus={() => void preloadProjectDiscoveryModal()}
+                onFocus={() =>
+                  void preloadProjectDiscoveryModal().then(() => setDiscoveryMounted(true))
+                }
                 onClick={openDiscovery}
                 title={ambientTitle}
                 className={`tactile-press inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12.5px] font-medium ${
@@ -694,8 +708,12 @@ export default function App() {
               <button
                 type="button"
                 data-testid="topbar-quick-idea"
-                onMouseEnter={() => void preloadQuickIdeaModal()}
-                onFocus={() => void preloadQuickIdeaModal()}
+                onMouseEnter={() =>
+                  void preloadQuickIdeaModal().then(() => setQuickIdeaMounted(true))
+                }
+                onFocus={() =>
+                  void preloadQuickIdeaModal().then(() => setQuickIdeaMounted(true))
+                }
                 onClick={() => {
                   setPaletteOpen(false);
                   openQuickIdea();
@@ -709,8 +727,12 @@ export default function App() {
 
               <button
                 type="button"
-                onMouseEnter={() => void preloadCommandPalette()}
-                onFocus={() => void preloadCommandPalette()}
+                onMouseEnter={() =>
+                  void preloadCommandPalette().then(() => setPaletteMounted(true))
+                }
+                onFocus={() =>
+                  void preloadCommandPalette().then(() => setPaletteMounted(true))
+                }
                 onClick={openPalette}
                 className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]/90 px-2.5 py-1.5 text-[12px] font-medium text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]"
               >
@@ -752,77 +774,79 @@ export default function App() {
         {/* Standard Work Flow Views */}
         {!isEcpaTab && (
           <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-8 sm:py-7">
-            {tab === 'analytics' && (
-              <OverviewView
-                analytics={analytics}
-                projects={projects}
-                shippedPulse={shippedPulse}
-                lastSyncAt={watcherStatus?.last_sync_at}
-                onOpenProject={(p) => {
-                  setSelectedProject(p);
-                  activateTab('board');
-                }}
-                onGoBoard={() => activateTab('board')}
-                onOpenDiscovery={openDiscovery}
-                onRefresh={(opts) => refreshAll(opts)}
-                onNotice={showNotice}
-              />
-            )}
-
-            {tab === 'board' && (
-              <Suspense
-                fallback={<InlineViewLoader label={tx('正在加载项目…', 'Loading Projects...')} />}
-              >
-                <BoardView
+            <div key={tab} className="tab-fade">
+              {tab === 'analytics' && (
+                <OverviewView
+                  analytics={analytics}
                   projects={projects}
-                  ideas={ideas}
-                  progressSummaries={shippedPulse?.project_summaries}
-                  selectedProject={selectedProject}
-                  onSelectProject={setSelectedProject}
-                  onRefresh={() => void refreshAll()}
-                  onOpenDiscovery={openDiscovery}
-                  onNotice={showNotice}
-                />
-              </Suspense>
-            )}
-
-            {tab === 'ideas' && (
-              <Suspense
-                fallback={<InlineViewLoader label={tx('正在加载灵感…', 'Loading Ideas...')} />}
-              >
-                <IdeasView
-                  ideas={ideas}
-                  projects={projects}
-                  onRefresh={() => void refreshAll()}
-                  onIncubated={(p) => {
-                    setSelectedProject(p);
-                    activateTab('board');
-                  }}
+                  shippedPulse={shippedPulse}
+                  lastSyncAt={watcherStatus?.last_sync_at}
                   onOpenProject={(p) => {
                     setSelectedProject(p);
                     activateTab('board');
                   }}
+                  onGoBoard={() => activateTab('board')}
+                  onOpenDiscovery={openDiscovery}
+                  onRefresh={(opts) => refreshAll(opts)}
                   onNotice={showNotice}
                 />
-              </Suspense>
-            )}
+              )}
 
-            {tab === 'settings' && (
-              <Suspense
-                fallback={<InlineViewLoader label={tx('正在加载设置…', 'Loading Settings...')} />}
-              >
-                <SettingsView
-                  initialWatcherStatus={watcherStatus}
-                  onWatcherStatusChange={setWatcherStatus}
-                  onNotice={showNotice}
-                  onRefresh={() => void refreshAll()}
-                  onOpenMobileView={() => {
-                    window.history.pushState({}, '', '/m');
-                    setMobileMode(true);
-                  }}
-                />
-              </Suspense>
-            )}
+              {tab === 'board' && (
+                <Suspense
+                  fallback={<InlineViewLoader label={tx('正在加载项目…', 'Loading Projects...')} />}
+                >
+                  <BoardView
+                    projects={projects}
+                    ideas={ideas}
+                    progressSummaries={shippedPulse?.project_summaries}
+                    selectedProject={selectedProject}
+                    onSelectProject={setSelectedProject}
+                    onRefresh={() => void refreshAll()}
+                    onOpenDiscovery={openDiscovery}
+                    onNotice={showNotice}
+                  />
+                </Suspense>
+              )}
+
+              {tab === 'ideas' && (
+                <Suspense
+                  fallback={<InlineViewLoader label={tx('正在加载灵感…', 'Loading Ideas...')} />}
+                >
+                  <IdeasView
+                    ideas={ideas}
+                    projects={projects}
+                    onRefresh={() => void refreshAll()}
+                    onIncubated={(p) => {
+                      setSelectedProject(p);
+                      activateTab('board');
+                    }}
+                    onOpenProject={(p) => {
+                      setSelectedProject(p);
+                      activateTab('board');
+                    }}
+                    onNotice={showNotice}
+                  />
+                </Suspense>
+              )}
+
+              {tab === 'settings' && (
+                <Suspense
+                  fallback={<InlineViewLoader label={tx('正在加载设置…', 'Loading Settings...')} />}
+                >
+                  <SettingsView
+                    initialWatcherStatus={watcherStatus}
+                    onWatcherStatusChange={setWatcherStatus}
+                    onNotice={showNotice}
+                    onRefresh={() => void refreshAll()}
+                    onOpenMobileView={() => {
+                      window.history.pushState({}, '', '/m');
+                      setMobileMode(true);
+                    }}
+                  />
+                </Suspense>
+              )}
+            </div>
           </main>
         )}
 

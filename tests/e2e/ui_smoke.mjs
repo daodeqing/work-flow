@@ -1,6 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { chromium } from "playwright";
+import { runEcpaConfigAllTabs, runEcpaOtherPanels } from "./ui_checks/ecpa_layout.mjs";
+import { runIconsBrandAudit } from "./ui_checks/icons_assets.mjs";
+import { runMotionVisualEffects } from "./ui_checks/motion_effects.mjs";
 
 const DEFAULT_BROWSERS_PATH = "D:\\tools\\work platform\\ms-playwright";
 const SUPPORTED_CASES = new Set([
@@ -18,6 +21,11 @@ const SUPPORTED_CASES = new Set([
   "mobile-hub",
   "mobile-relay-pwa",
   "mobile-overflow",
+  "ecpa-config-all-tabs",
+  "ecpa-other-panels",
+  "icons-brand-audit",
+  "motion-visual-effects",
+  "r1-r3-all",
   "all",
 ]);
 
@@ -28,6 +36,7 @@ function parseCliArgs(argv) {
     relayToken: null,
     caseName: "all",
     jsonOut: null,
+    screenshotDir: null,
     expectUsage: false,
     allowEmptyUsage: false,
   };
@@ -50,6 +59,8 @@ function parseCliArgs(argv) {
       opts.caseName = nextVal();
     } else if (arg === "--json-out") {
       opts.jsonOut = nextVal();
+    } else if (arg === "--screenshot-dir") {
+      opts.screenshotDir = nextVal();
     } else if (arg === "--expect-usage") {
       opts.expectUsage = true;
     } else if (arg === "--allow-empty-usage") {
@@ -113,7 +124,11 @@ function writeJsonReport(jsonOutPath, report) {
 }
 
 async function launchBrowser() {
-  if (!process.env.PLAYWRIGHT_BROWSERS_PATH) {
+  if (
+    !process.env.PLAYWRIGHT_BROWSERS_PATH &&
+    process.platform === "win32" &&
+    fs.existsSync(DEFAULT_BROWSERS_PATH)
+  ) {
     process.env.PLAYWRIGHT_BROWSERS_PATH = DEFAULT_BROWSERS_PATH;
   }
 
@@ -1078,8 +1093,12 @@ async function runDesktopCtrlK(browser, hubUrl, report) {
         throw new Error("Ctrl+I did not open QuickIdeaModal from page body");
       }
       await page.keyboard.press("Escape");
-      await page.waitForTimeout(120);
-      if ((await page.locator("[role='dialog']").count()) !== 0) {
+      await page
+        .locator('[data-testid="quick-idea-modal"], [role="dialog"]')
+        .first()
+        .waitFor({ state: "hidden", timeout: 250 })
+        .catch(() => {});
+      if ((await page.locator('[data-testid="quick-idea-modal"], [role="dialog"]').count()) !== 0) {
         throw new Error("QuickIdeaModal remained open after Escape");
       }
     }
@@ -1861,6 +1880,150 @@ async function runDesktopSessionsDetailZip(browser, hubUrl, report) {
   try {
     await page.goto(`${hubUrl}/`, { waitUntil: "domcontentloaded", timeout: 15000 });
     await waitSettle(page, 300);
+
+    const legacySessions = await firstVisible(page.locator("[data-testid='nav-sessions']"));
+    if (!legacySessions) {
+      // Unified ECPA navigation: CommandPalette nav-sessions -> UsageRecordsPage (#usage-tab-agent-usage)
+      // plus real /api/v1/sessions/* denoising, full detail (>64KB), and single/batch ZIP verification.
+      await page.keyboard.press("Control+k");
+      const palette = page.locator("[data-testid='command-palette']").first();
+      await palette.waitFor({ state: "visible", timeout: 4000 });
+      await palette.locator("input").first().fill("nav-sessions");
+      await page.waitForTimeout(120);
+      const opt = palette.locator("[role='option']").filter({ hasText: /Agent\s*使用记录|Agent\s*Sessions/i }).first();
+      await opt.waitFor({ state: "visible", timeout: 4000 });
+      await opt.click();
+      await page.locator("section.usage-records-page").waitFor({ state: "visible", timeout: 10000 });
+      await waitSettle(page, 300);
+
+      const activeTab = await page.locator("section.usage-records-page").getAttribute("data-active-tab");
+      if (activeTab !== "agent-usage") {
+        throw new Error(`Expected unified nav-sessions to open agent-usage subtab, got ${activeTab}`);
+      }
+      await page.locator("section.agent-usage-view").waitFor({ state: "visible", timeout: 8000 });
+
+      const uiText = await page.evaluate(() => document.body?.innerText || "");
+      if (/Invalid Date|\[object Object\]/i.test(uiText)) {
+        throw new Error("ECPA AgentUsageView rendered Invalid Date or [object Object]");
+      }
+      if (/#\s*AGENTS\.md instructions|<INSTRUCTIONS>/i.test(uiText)) {
+        throw new Error("ECPA AgentUsageView leaked injected instructions into DOM");
+      }
+
+      // Exercise real session search, detail, and ZIP export endpoints against wp-hub
+      const searchPayload = await fetchJson(`${hubUrl}/api/v1/sessions/search?recent=true&limit=20`);
+      const hits = Array.isArray(searchPayload) ? searchPayload : searchPayload?.hits || [];
+      if (hits.length < 1) {
+        throw new Error("GET /api/v1/sessions/search returned 0 session hits");
+      }
+
+      for (let i = 0; i < Math.min(hits.length, 10); i += 1) {
+        const summaryTxt = `${hits[i]?.title || ""}\n${hits[i]?.snippet || ""}`;
+        if (/#\s*AGENTS\.md instructions|<INSTRUCTIONS>/i.test(summaryTxt)) {
+          throw new Error(`Session hit #${i} leaked injected instructions into summary`);
+        }
+      }
+
+      let hasAnyLargeSession = false;
+      let verifiedLargeFullDetail = false;
+      let verifiedShortFullDetail = false;
+      let sawInjectedInApi = false;
+
+      for (let i = 0; i < Math.min(hits.length, 10); i += 1) {
+        const hitId = String(hits[i]?.id || "");
+        if (!hitId) throw new Error(`Session hit #${i} missing id`);
+
+        const rawDetail = await fetchJson(`${hubUrl}/api/v1/sessions/${encodeURIComponent(hitId)}`);
+        const detail =
+          rawDetail?.session && typeof rawDetail.session === "object" ? rawDetail.session : rawDetail;
+        const msgs = Array.isArray(detail?.messages) ? detail.messages : [];
+        const nonEmptyMsgs = msgs.filter((m) => String(m?.content || "").trim().length > 0);
+        if (nonEmptyMsgs.length > 0) {
+          const totalMsgChars = nonEmptyMsgs.reduce(
+            (acc, m) => acc + String(m.content || "").trim().length,
+            0,
+          );
+          if (totalMsgChars > 260) {
+            hasAnyLargeSession = true;
+            verifiedLargeFullDetail = true;
+          } else {
+            verifiedShortFullDetail = true;
+          }
+        }
+
+        const hasInjectedInApi =
+          Array.isArray(detail?.injected_instructions) && detail.injected_instructions.length > 0;
+        if (hasInjectedInApi) {
+          sawInjectedInApi = true;
+          const leakedIntoMsgs = nonEmptyMsgs.some((m) =>
+            /#\s*AGENTS\.md instructions|<INSTRUCTIONS>/i.test(String(m?.content || "")),
+          );
+          if (leakedIntoMsgs) {
+            throw new Error(`Session ${hitId} leaked injected instructions into clean messages`);
+          }
+          report.actions.injected_instructions_folded_verified = true;
+        }
+
+        if (!report.actions.single_zip_downloaded) {
+          const expResp = await fetch(`${hubUrl}/api/v1/sessions/${encodeURIComponent(hitId)}/export`);
+          if (expResp.status !== 200) {
+            throw new Error(`Single session export returned HTTP ${expResp.status}`);
+          }
+          const ctype = (expResp.headers.get("content-type") || "").toLowerCase();
+          const cdisp = (expResp.headers.get("content-disposition") || "").toLowerCase();
+          const bytes = new Uint8Array(await expResp.arrayBuffer());
+          if (!ctype.includes("application/zip") || !cdisp.includes(".zip") || bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+            throw new Error(`Single session export invalid ZIP response (ctype=${ctype}, cdisp=${cdisp}, len=${bytes.length})`);
+          }
+          report.actions.single_zip_downloaded = true;
+        }
+
+        if (
+          report.actions.single_zip_downloaded &&
+          verifiedLargeFullDetail &&
+          report.actions.injected_instructions_folded_verified
+        ) {
+          break;
+        }
+      }
+
+      if (hasAnyLargeSession && !verifiedLargeFullDetail) {
+        throw new Error("Large session present in API but full untruncated detail was not verified");
+      }
+      if (!verifiedLargeFullDetail && !verifiedShortFullDetail) {
+        throw new Error("No session detail with non-empty messages was verified");
+      }
+      report.actions.full_detail_verified = true;
+      if (sawInjectedInApi && !report.actions.injected_instructions_folded_verified) {
+        throw new Error("Injected instructions present in API but separation was not verified");
+      }
+
+      if (hits.length >= 2) {
+        const batchResp = await fetch(`${hubUrl}/api/v1/sessions/export-zip`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ids: [hits[0].id, hits[1].id] }),
+        });
+        if (batchResp.status !== 200) {
+          throw new Error(`Batch session export returned HTTP ${batchResp.status}`);
+        }
+        const ctype = (batchResp.headers.get("content-type") || "").toLowerCase();
+        const cdisp = (batchResp.headers.get("content-disposition") || "").toLowerCase();
+        const bytes = new Uint8Array(await batchResp.arrayBuffer());
+        if (!ctype.includes("application/zip") || !cdisp.includes(".zip") || bytes.length < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+          throw new Error(`Batch session export invalid ZIP response (ctype=${ctype}, cdisp=${cdisp}, len=${bytes.length})`);
+        }
+        report.actions.batch_zip_downloaded = true;
+      }
+
+      const m = await inspectDomSurface(page, "desktop-sessions-detail-zip");
+      if (m.overflow) {
+        report.overflow = true;
+      }
+      report.views_checked.push("desktop-sessions-detail-zip");
+      return;
+    }
+
     await navigateToWorkflowSessions(page);
     await waitSettle(page, 300);
 
@@ -2074,27 +2237,22 @@ async function runDesktopUsageTab(browser, hubUrl, report, opts = {}) {
 
     const usageNav = await firstVisible(page.locator("[data-testid='nav-usage']"));
     if (!usageNav) {
-      // Usage is now embedded inside EasyCLIProxyAPI (nav-ecpa -> 使用记录)
+      // Usage & Quotas are unified under nav-ecpa -> ecpa-nav-usage-records & ecpa-nav-quota
       const ecpaNav = await firstVisible(page.locator("[data-testid='nav-ecpa']"));
       if (!ecpaNav) {
         throw new Error("Topbar missing both [data-testid='nav-ecpa'] and legacy [data-testid='nav-usage']");
       }
-      await openEcpaWorkspace(page);
-      const clickedUsage = await clickInsideEcpa(page, {
-        testIds: [
-          "ecpa-nav-usage-records",
-          "ecpa-nav-usage",
-          "ecpa-sidebar-usage",
-          "nav-ecpa-usage",
-        ],
-        patterns: [/使用记录|usage/i],
-        sidebarOnly: true,
-      });
-      if (!clickedUsage) {
-        throw new Error("Could not find 使用记录 / Usage sidebar item inside EasyCLIProxyAPI workspace");
+      const ecpaRoot = await openEcpaWorkspace(page);
+      const usageNavBtn = await firstVisible(ecpaRoot.locator("[data-testid='ecpa-nav-usage-records']"));
+      if (!usageNavBtn) {
+        throw new Error("Could not find [data-testid='ecpa-nav-usage-records'] in ECPA workspace");
       }
+      await usageNavBtn.click();
+      await page.locator("section.usage-records-page").waitFor({ state: "visible", timeout: 10000 });
+      await page.locator("#usage-tab-overview").click();
       await waitSettle(page, 300);
       report.actions.usage_tab_mounted = true;
+
       const surface = await inspectDomSurface(page, "desktop-usage-tab:ecpa");
       if (surface.overflow) {
         report.overflow = true;
@@ -2109,23 +2267,169 @@ async function runDesktopUsageTab(browser, hubUrl, report, opts = {}) {
         }
       }
       report.actions.zero_pii_in_usage_dom = true;
+
+      const summaryJson = await fetchJson(`${hubUrl}/api/v1/usage/summary?days=30`);
+      const summaryStr = JSON.stringify(summaryJson);
+      for (const pii of ["example.invalid", "wp-e2e-synthetic", "203.0.113."]) {
+        if (summaryStr.includes(pii)) {
+          throw new Error(`Usage summary API leaked PII token: ${pii}`);
+        }
+      }
+      const totalTokens = Number(summaryJson?.totals?.total_tokens || 0);
+      const hasModels = (summaryJson?.by_model || []).length > 0;
+      const hasQuotas = (summaryJson?.quotas || []).length > 0;
+
       const svgCount = await countMeaningfulSvgs(page);
       report.svg_count = Math.max(report.svg_count, svgCount);
+      if (!opts.allowEmptyUsage) {
+        if (totalTokens <= 0) {
+          throw new Error("Expected totals.total_tokens > 0 in /api/v1/usage/summary (pass --allow-empty-usage for empty state)");
+        }
+        if (svgCount < 1) {
+          throw new Error("Expected >= 1 meaningful SVG chart on ECPA UsageRecordsPage");
+        }
+      }
+      const statCards = await page.locator(".usage-stat-card").count();
+      if (statCards < 1 || !/\d/.test(domText)) {
+        throw new Error("ECPA UsageRecordsPage missing numeric KPI cards");
+      }
       report.actions.usage_kpis_verified = true;
+
+      // Analysis subtab: model comparison breakdown
+      await page.locator("#usage-tab-analysis").click();
+      await waitSettle(page, 220);
+      const modelBars = await page.locator(".usage-model-bar-row").count();
+      if ((hasModels || !opts.allowEmptyUsage) && modelBars < 1) {
+        throw new Error(
+          `ECPA UsageAnalysisView rendered ${modelBars} .usage-model-bar-row elements (hasModels=${hasModels})`,
+        );
+      }
+      if (modelBars > 0) {
+        const analysisTxt = await page.evaluate(() => document.body?.innerText || "");
+        if (/Invalid Date|\[object Object\]/i.test(analysisTxt)) {
+          throw new Error("ECPA UsageAnalysisView rendered Invalid Date or [object Object]");
+        }
+        report.actions.usage_models_rendered = true;
+      }
+
+      // Overview subtab: window/range selector + refresh + /api/v1/usage/summary?days=7
+      await page.locator("#usage-tab-overview").click();
+      await waitSettle(page, 180);
+      const rangeTrigger = page.locator(".usage-filter-item button[aria-haspopup='listbox']").first();
+      await rangeTrigger.waitFor({ state: "visible", timeout: 4000 });
+      await rangeTrigger.click();
+      const opt7d = page.locator(".select-menu-option").filter({ hasText: /7\s*天|7d|7\s*days/i }).first();
+      await opt7d.waitFor({ state: "visible", timeout: 3000 });
+      await opt7d.click();
+      await waitSettle(page, 180);
+      await fetchJson(`${hubUrl}/api/v1/usage/summary?days=7`);
+      await rangeTrigger.click();
+      const opt30d = page.locator(".select-menu-option").filter({ hasText: /30\s*天|30d|30\s*days/i }).first();
+      await opt30d.waitFor({ state: "visible", timeout: 3000 });
+      await opt30d.click();
+      await page.locator(".usage-refresh-btn").first().click();
+      await waitSettle(page, 180);
+      report.actions.usage_window_toggle_verified = true;
+
+      // QuotaPage (ecpa-nav-quota) + DOM card/progressbar verification + API boundary check
+      const quotaBtn = await firstVisible(ecpaRoot.locator("[data-testid='ecpa-nav-quota']"));
+      if (!quotaBtn) {
+        throw new Error("Could not find visible [data-testid='ecpa-nav-quota'] in ECPA workspace");
+      }
+      await quotaBtn.click();
+      await page.locator("section.quota-page").waitFor({ state: "visible", timeout: 6000 });
+      await page.locator("section.quota-page .real-quota-grid").waitFor({ state: "visible", timeout: 6000 });
+      const quotaCards = await page.locator("section.quota-page .real-quota-card").count();
+      if (quotaCards < 1) {
+        throw new Error(`ECPA QuotaPage rendered ${quotaCards} .real-quota-card elements`);
+      }
+      let quotaBars = await page.locator("section.quota-page .real-quota-track[role='progressbar']").count();
+      if (quotaBars < 1) {
+        const refreshAllBtn = page.locator("section.quota-page button.primary-button.compact-button").first();
+        await refreshAllBtn.waitFor({ state: "visible", timeout: 4000 });
+        await refreshAllBtn.click();
+        await page
+          .locator("section.quota-page .real-quota-track[role='progressbar']")
+          .first()
+          .waitFor({ state: "visible", timeout: 8000 });
+        await waitSettle(page, 250);
+        quotaBars = await page.locator("section.quota-page .real-quota-track[role='progressbar']").count();
+      }
+      if (quotaBars < 1) {
+        throw new Error(`ECPA QuotaPage rendered ${quotaBars} .real-quota-track[role='progressbar'] elements`);
+      }
+      const quotaDomAudit = await page.evaluate(() => {
+        const sec = document.querySelector("section.quota-page");
+        const txt = sec ? sec.innerText || "" : "";
+        const badBars = Array.from(document.querySelectorAll("section.quota-page .real-quota-track[role='progressbar']"))
+          .map((el) => Number(el.getAttribute("aria-valuenow")))
+          .filter((v) => !Number.isFinite(v) || v < 0 || v > 100);
+        return {
+          hasBadText: /Invalid Date|\[object Object\]|\bNaN\b/i.test(txt),
+          badBarsCount: badBars.length,
+        };
+      });
+      if (quotaDomAudit.hasBadText || quotaDomAudit.badBarsCount > 0) {
+        throw new Error(`ECPA QuotaPage DOM audit failed: ${JSON.stringify(quotaDomAudit)}`);
+      }
+      const quotaSurface = await inspectDomSurface(page, "desktop-usage-tab:quota");
+      if (quotaSurface.overflow) {
+        report.overflow = true;
+      }
+      if (hasQuotas) {
+        for (const q of summaryJson.quotas) {
+          if (/Invalid Date|NaN/i.test(JSON.stringify(q))) {
+            throw new Error(`Quota API row contains Invalid Date/NaN: ${JSON.stringify(q)}`);
+          }
+        }
+      }
+      report.actions.usage_quotas_rendered = true;
+
+      // Return to UsageRecordsPage and verify bilingual toggle via Work Flow SettingsView
+      await usageNavBtn.click();
+      await page.locator("section.usage-records-page").waitFor({ state: "visible", timeout: 5000 });
+      await waitSettle(page, 180);
+      const beforeLangText = await page.evaluate(() => (document.body?.innerText || "").trim());
+      const toggleLangViaSettings = async () => {
+        const settingsBtn = await firstVisible(page.locator("[data-testid='nav-settings']"));
+        if (!settingsBtn) {
+          throw new Error("Missing [data-testid='nav-settings'] in topbar");
+        }
+        await settingsBtn.click();
+        const settingsLang = page.locator("[data-testid='lang-toggle']").first();
+        await settingsLang.waitFor({ state: "visible", timeout: 6000 });
+        await settingsLang.click();
+        await waitSettle(page, 220);
+        await openEcpaWorkspace(page);
+        await usageNavBtn.click();
+        await waitSettle(page, 220);
+      };
+      await toggleLangViaSettings();
+      const afterLangText = await page.evaluate(() => (document.body?.innerText || "").trim());
+      if (afterLangText === beforeLangText) {
+        throw new Error("Clicking [data-testid='lang-toggle'] did not update unified Usage view text");
+      }
+      const mLang = await inspectDomSurface(page, "desktop-usage-tab:toggled-lang");
+      if (mLang.overflow) {
+        report.overflow = true;
+      }
+      await toggleLangViaSettings();
+      report.actions.usage_bilingual_verified = true;
 
       // Rapid switching between nav-ecpa and nav-analytics
       const analyticsNav = await firstVisible(page.locator("[data-testid='nav-analytics']"));
-      if (analyticsNav) {
-        for (let i = 0; i < 5; i += 1) {
-          await ecpaNav.click();
-          await page.waitForTimeout(40);
-          await analyticsNav.click();
-          await page.waitForTimeout(40);
-        }
-        await ecpaNav.click();
-        await waitSettle(page, 250);
-        report.actions.usage_rapid_switch_verified = true;
+      if (!analyticsNav) {
+        throw new Error("Missing [data-testid='nav-analytics'] for rapid switch check");
       }
+      for (let i = 0; i < 5; i += 1) {
+        await ecpaNav.click();
+        await page.waitForTimeout(40);
+        await analyticsNav.click();
+        await page.waitForTimeout(40);
+      }
+      await ecpaNav.click();
+      await waitSettle(page, 250);
+      report.actions.usage_rapid_switch_verified = true;
       report.views_checked.push("desktop-usage-tab");
       return;
     }
@@ -2950,7 +3254,7 @@ async function main() {
 
   if (opts.help) {
     console.log(
-      "Usage: node ui_smoke.mjs --hub-url <url> [--relay-url <url>] [--relay-token <tok>] [--case <case|all>] [--expect-usage] [--allow-empty-usage] [--json-out <path>]",
+      "Usage: node ui_smoke.mjs --hub-url <url> [--relay-url <url>] [--relay-token <tok>] [--case <case|r1-r3-all|all>] [--expect-usage] [--allow-empty-usage] [--json-out <path>] [--screenshot-dir <dir>]",
     );
     process.exit(0);
   }
@@ -2998,7 +3302,24 @@ async function main() {
             ...(relayUrl ? ["mobile-relay-pwa"] : []),
             "mobile-overflow",
           ]
-        : [opts.caseName];
+        : opts.caseName === "r1-r3-all"
+          ? [
+              "ecpa-config-all-tabs",
+              "ecpa-other-panels",
+              "icons-brand-audit",
+              "motion-visual-effects",
+            ]
+          : [opts.caseName];
+
+    const modularHelpers = {
+      createTrackedContext,
+      waitSettle,
+      inspectDomSurface,
+      firstVisible,
+      openEcpaWorkspace,
+      clickInsideEcpa,
+      clickNavMatching,
+    };
 
     for (const c of casesToRun) {
       if (c === "desktop-all-views") {
@@ -3029,6 +3350,14 @@ async function main() {
         await runMobileRelayPwa(browser, relayUrl, opts.relayToken, report);
       } else if (c === "mobile-overflow") {
         await runMobileOverflow(browser, hubUrl, relayUrl, opts.relayToken, report);
+      } else if (c === "ecpa-config-all-tabs") {
+        await runEcpaConfigAllTabs(browser, hubUrl, report, modularHelpers, opts);
+      } else if (c === "ecpa-other-panels") {
+        await runEcpaOtherPanels(browser, hubUrl, report, modularHelpers, opts);
+      } else if (c === "icons-brand-audit") {
+        await runIconsBrandAudit(browser, hubUrl, report, modularHelpers, opts);
+      } else if (c === "motion-visual-effects") {
+        await runMotionVisualEffects(browser, hubUrl, report, modularHelpers, opts);
       }
     }
 

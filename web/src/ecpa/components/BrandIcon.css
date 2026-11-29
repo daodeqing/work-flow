@@ -1,0 +1,21 @@
+.brand-icon-img {
+  display: inline-block;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+
+[data-theme='dark'] .brand-icon-img[data-brand-monochrome='true'],
+[data-theme='dark'] .provider-logo[data-brand-monochrome='true'] {
+  filter: invert(1);
+}
+
+[data-theme='dark'] .brand-icon-img[data-brand-light-badge='true'],
+[data-theme='dark'] .provider-logo[data-brand-light-badge='true'],
+[data-theme='dark'] .quota-account-icon[data-brand-light-badge='true'],
+[data-theme='dark'] .routing-node-mark img[data-brand-light-badge='true'],
+[data-theme='dark'] .simple-mode-provider-logo img[data-brand-light-badge='true'] {
+  background: rgba(255, 255, 255, 0.92);
+  border-radius: 6px;
+  padding: 2px;
+  box-sizing: border-box;
+}

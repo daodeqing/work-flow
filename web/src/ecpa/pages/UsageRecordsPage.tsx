@@ -32,6 +32,10 @@ import type {
 import { usagePreferences } from '../services/usagePreferences';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { animate, stagger } from 'animejs';
+import Ola from 'ola';
+import { tween, type Tweenable } from 'shifty';
+import { ShiftyAnimatedValue } from '../components/ShiftyAnimatedValue';
 import {
   Activity,
   Database,
@@ -96,7 +100,7 @@ const AGENT_INTERVAL_LABELS = {
   3600000: 'usage.agentUsage.refreshFrequency.1h',
 } as const;
 
-type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'agent-usage' | 'data-management';
+export type UsageTab = 'overview' | 'live-routing' | 'analysis' | 'events' | 'pricing' | 'agent-usage' | 'data-management';
 type UsageRange = '4h' | '24h' | 'today' | '7d' | '30d' | 'all' | 'custom';
 
 const USAGE_TABS = [
@@ -229,10 +233,25 @@ const formatUsd = (amount: number) => {
 
 const filterOptions = (items: UsageCategory[]) => items.filter((item) => item.key && item.label);
 
-export function UsageRecordsPage() {
+export function UsageRecordsPage({
+  subTab,
+  subTabRequestKey,
+  onConsumeSubTab,
+}: {
+  subTab?: UsageTab;
+  subTabRequestKey?: number;
+  onConsumeSubTab?: (requestKey: number) => void;
+} = {}) {
   const { t } = useI18n();
   const privacy = usePrivacyMask();
-  const [activeTab, setActiveTab] = useState<UsageTab>(loadTab);
+  const [activeTab, setActiveTab] = useState<UsageTab>(() => subTab ?? loadTab());
+
+  useEffect(() => {
+    if (subTab && subTabRequestKey !== undefined) {
+      setActiveTab(subTab);
+      onConsumeSubTab?.(subTabRequestKey);
+    }
+  }, [subTab, subTabRequestKey, onConsumeSubTab]);
   const [range, setRange] = useState<UsageRange>(loadRange);
   const [customStart, setCustomStart] = useState('');
   const [customEnd, setCustomEnd] = useState('');
@@ -938,6 +957,16 @@ function UsageDataManagementView() {
   );
 }
 
+type OlaMultiHandle<K extends string> = Record<K, number> & {
+  get: (name: K, now?: Date) => number;
+  set: (values: Record<K, number>, time?: number) => void;
+};
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 function UsageStatGrid({ overview }: { overview: UsageOverview }) {
   const { t } = useI18n();
   const cards = [
@@ -945,7 +974,7 @@ function UsageStatGrid({ overview }: { overview: UsageOverview }) {
       key: 'requests',
       tone: 'requests',
       label: t('usage.stat.requests'),
-      value: compactNumber(overview.totalRequests),
+      valueNode: <ShiftyAnimatedValue value={overview.totalRequests} format={(v) => compactNumber(Math.round(v))} />,
       metaTitle: t('usage.stat.requestMetaTitle', {
         total: compactNumber(overview.totalRequests),
         success: compactNumber(overview.successCount),
@@ -957,7 +986,9 @@ function UsageStatGrid({ overview }: { overview: UsageOverview }) {
       key: 'speed',
       tone: 'speed',
       label: t('usage.stat.tps'),
-      value: overview.tpsSampleCount > 0 ? overview.tps.toFixed(1) : '—',
+      valueNode: overview.tpsSampleCount > 0
+        ? <ShiftyAnimatedValue value={overview.tps} format={(v) => v.toFixed(1)} />
+        : '—',
       metaTitle: t(getSpeedMode() === 'total' ? 'usage.stat.performanceMetaTitleEndToEnd' : 'usage.stat.performanceMetaTitle', {
         tps: overview.tpsSampleCount > 0 ? overview.tps.toFixed(1) : '—',
         samples: compactNumber(overview.tpsSampleCount),
@@ -969,7 +1000,7 @@ function UsageStatGrid({ overview }: { overview: UsageOverview }) {
       key: 'tokens',
       tone: 'tokens',
       label: t('usage.stat.tokens'),
-      value: compactNumber(overview.totalTokens),
+      valueNode: <ShiftyAnimatedValue value={overview.totalTokens} format={(v) => compactNumber(Math.round(v))} />,
       metaTitle: t('usage.stat.tokenMetaTitle', {
         input: compactNumber(overview.inputTokens),
         output: compactNumber(overview.outputTokens),
@@ -981,7 +1012,7 @@ function UsageStatGrid({ overview }: { overview: UsageOverview }) {
       key: 'success',
       tone: 'success',
       label: t('usage.stat.successRate'),
-      value: `${overview.successRate.toFixed(1)}%`,
+      valueNode: <ShiftyAnimatedValue value={overview.successRate} format={(v) => `${v.toFixed(1)}%`} />,
       metaTitle: t('usage.stat.successMetaTitle', {
         success: compactNumber(overview.successCount),
         failed: compactNumber(overview.failureCount),
@@ -992,7 +1023,7 @@ function UsageStatGrid({ overview }: { overview: UsageOverview }) {
       key: 'cache',
       tone: 'cache',
       label: t('usage.stat.cacheHitRate'),
-      value: `${(overview.cacheHitRate * 100).toFixed(1)}%`,
+      valueNode: <ShiftyAnimatedValue value={overview.cacheHitRate * 100} format={(v) => `${v.toFixed(1)}%`} />,
       metaTitle: t('usage.stat.cacheHitMetaTitle', {
         rate: (overview.cacheHitRate * 100).toFixed(1),
         hit: compactNumber(overview.cacheReadTokens),
@@ -1003,7 +1034,7 @@ function UsageStatGrid({ overview }: { overview: UsageOverview }) {
       key: 'cost',
       tone: 'cost',
       label: t('usage.stat.estimatedCost'),
-      value: formatUsd(overview.estimatedCost),
+      valueNode: <ShiftyAnimatedValue value={overview.estimatedCost} format={(v) => formatUsd(v)} />,
       metaTitle: t('usage.stat.costMetaTitle', {
         priced: compactNumber(overview.pricedRequests),
         total: compactNumber(overview.totalRequests),
@@ -1014,10 +1045,10 @@ function UsageStatGrid({ overview }: { overview: UsageOverview }) {
 
   return (
     <div className="surface-card usage-stat-grid">
-      {cards.map(({ key, tone, label, value, metaTitle }) => (
+      {cards.map(({ key, tone, label, valueNode, metaTitle }) => (
         <article className={`panel usage-stat-card tone-${tone}`} key={key} title={metaTitle}>
           <span className="usage-stat-card-label">{label}</span>
-          <strong className="usage-stat-card-value">{value}</strong>
+          <strong className="usage-stat-card-value">{valueNode}</strong>
         </article>
       ))}
     </div>
@@ -1092,6 +1123,12 @@ function UsageTrend({
   const [hoveredRatio, setHoveredRatio] = useState<number | null>(null);
   const [hiddenModels, setHiddenModels] = useState<string[]>([]);
   const plotRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const cursorLineRef = useRef<SVGLineElement>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const scrubberRef = useRef<OlaMultiHandle<'x' | 'alpha'> | null>(null);
+  const scrubberTargetRef = useRef({ x: 0, alpha: 0 });
+  const scrubberRafRef = useRef<number | null>(null);
   const [plotWidth, setPlotWidth] = useState(0);
 
   const series = useMemo(
@@ -1264,6 +1301,95 @@ function UsageTrend({
     .sort((a, b) => b.tokens - a.tokens);
   const activeTotal = activeStacked[activeStacked.length - 1]?.y1 ?? 0;
 
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || prefersReducedMotion()) return;
+    const rects = Array.from(svg.querySelectorAll<SVGRectElement>('.usage-trend-bar rect'));
+    if (rects.length === 0) return;
+    rects.forEach((r) => {
+      r.style.transformBox = 'fill-box';
+      r.style.transformOrigin = '50% 100%';
+    });
+    const anim = animate(rects, {
+      scaleY: [0.15, 1],
+      opacity: [0.3, 1],
+      duration: 280,
+      delay: stagger(8, { from: 'first' }),
+      ease: 'outCubic',
+    });
+    return () => {
+      anim.pause();
+      rects.forEach((r) => {
+        r.style.transform = '';
+        r.style.opacity = '';
+        r.style.transformBox = '';
+        r.style.transformOrigin = '';
+      });
+    };
+  }, [count, hiddenModels.length]);
+
+  useEffect(() => {
+    const startLoop = () => {
+      if (scrubberRafRef.current !== null) return;
+      const tick = () => {
+        const sp = scrubberRef.current;
+        if (!sp) {
+          scrubberRafRef.current = null;
+          return;
+        }
+        const cx = sp.get('x');
+        const ca = sp.get('alpha');
+        if (cursorLineRef.current) {
+          cursorLineRef.current.setAttribute('x1', cx.toFixed(1));
+          cursorLineRef.current.setAttribute('x2', cx.toFixed(1));
+          cursorLineRef.current.setAttribute('opacity', ca.toFixed(3));
+        }
+        if (tooltipRef.current) {
+          tooltipRef.current.style.left = `${(cx / 10).toFixed(2)}%`;
+        }
+        const tgt = scrubberTargetRef.current;
+        if (Math.abs(cx - tgt.x) < 0.4 && Math.abs(ca - tgt.alpha) < 0.01) {
+          if (cursorLineRef.current) {
+            cursorLineRef.current.setAttribute('x1', tgt.x.toFixed(1));
+            cursorLineRef.current.setAttribute('x2', tgt.x.toFixed(1));
+            cursorLineRef.current.setAttribute('opacity', tgt.alpha.toFixed(3));
+          }
+          if (tooltipRef.current) {
+            tooltipRef.current.style.left = `${(tgt.x / 10).toFixed(2)}%`;
+          }
+          scrubberRafRef.current = null;
+          return;
+        }
+        scrubberRafRef.current = window.requestAnimationFrame(tick);
+      };
+      scrubberRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    if (active) {
+      if (!scrubberRef.current) {
+        scrubberRef.current = Ola({ x: activeViewboxX, alpha: 0 }, 150) as unknown as OlaMultiHandle<'x' | 'alpha'>;
+      }
+      const sp = scrubberRef.current;
+      scrubberTargetRef.current = { x: activeViewboxX, alpha: 1 };
+      sp.set({ x: activeViewboxX, alpha: 1 }, prefersReducedMotion() ? 1 : 140);
+      startLoop();
+    } else if (scrubberRef.current) {
+      const sp = scrubberRef.current;
+      scrubberTargetRef.current = { ...scrubberTargetRef.current, alpha: 0 };
+      sp.set({ x: scrubberTargetRef.current.x, alpha: 0 }, prefersReducedMotion() ? 1 : 130);
+      startLoop();
+    }
+  }, [active, activeViewboxX]);
+
+  useEffect(() => {
+    return () => {
+      if (scrubberRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubberRafRef.current);
+        scrubberRafRef.current = null;
+      }
+    };
+  }, []);
+
   const srText = active
     ? `${formatTrendRangeLabel(active, locale, series.bucket)}: ${compactNumber(activeTotal)} ${t('usage.unit.tokens')}`
     : '';
@@ -1317,6 +1443,7 @@ function UsageTrend({
           onKeyDown={handleKeyDown}
         >
           <svg
+            ref={svgRef}
             viewBox="0 0 1000 154"
             preserveAspectRatio="none"
             className="usage-trend-svg"
@@ -1351,21 +1478,22 @@ function UsageTrend({
               </g>
             ))}
 
-            {active ? (
-              <g className="usage-trend-active-mark">
-                <line
-                  x1={activeViewboxX}
-                  y1={chart.PT}
-                  x2={activeViewboxX}
-                  y2={chart.baseY}
-                  className="usage-trend-cursor-line"
-                />
-              </g>
-            ) : null}
+            <g className="usage-trend-active-mark">
+              <line
+                ref={cursorLineRef}
+                x1={activeViewboxX}
+                y1={chart.PT}
+                x2={activeViewboxX}
+                y2={chart.baseY}
+                opacity={active ? 1 : 0}
+                className="usage-trend-cursor-line"
+              />
+            </g>
           </svg>
 
           {active ? (
             <div
+              ref={tooltipRef}
               className={`usage-trend-tooltip${activePercent > 62 ? ' is-left' : ' is-right'}`}
               data-theme-surface="overlay"
               style={{ left: `${activePercent}%` }}
@@ -1429,6 +1557,27 @@ function UsageTrend({
 function TokenComposition({ overview }: { overview: UsageOverview }) {
   const { t, locale } = useI18n();
   const composition = calculateTokenComposition(overview);
+  const [arcProgress, setArcProgress] = useState(() => (prefersReducedMotion() ? 1 : 0));
+
+  useEffect(() => {
+    if (prefersReducedMotion() || composition.segments.every((s) => s.value === 0)) {
+      setArcProgress(1);
+      return;
+    }
+    const handle: Tweenable = tween({
+      from: { p: 0.08 },
+      to: { p: 1 },
+      duration: 420,
+      easing: 'easeOutCubic',
+      render: (state) => setArcProgress(typeof state.p === 'number' ? state.p : 1),
+      finish: () => setArcProgress(1),
+    });
+    return () => {
+      handle.stop(false);
+      handle.dispose();
+    };
+  }, [overview.inputTokens, overview.outputTokens, overview.cacheReadTokens, overview.reasoningTokens]);
+
   const unpricedRequests = Math.max(overview.totalRequests - overview.pricedRequests, 0);
   const pricingLabel = unpricedRequests > 0
     ? t('usage.token.pricingNeedsUpdate')
@@ -1451,6 +1600,7 @@ function TokenComposition({ overview }: { overview: UsageOverview }) {
               <circle className="usage-token-donut-track" cx="100" cy="100" r="80" />
               {composition.segments.filter((segment) => segment.value > 0).map(({ key, percent, offset }) => {
                 const gap = percent === 100 ? 0 : Math.min(0.7, percent / 6);
+                const sweep = Math.max(0, (percent - gap) * arcProgress);
                 return (
                   <circle
                     className={`usage-token-donut-segment tone-${key}`}
@@ -1459,15 +1609,17 @@ function TokenComposition({ overview }: { overview: UsageOverview }) {
                     cy="100"
                     r="80"
                     pathLength="100"
-                    strokeDasharray={`${percent - gap} ${100 - percent + gap}`}
-                    strokeDashoffset={-offset - gap / 2}
+                    strokeDasharray={`${sweep} ${100 - sweep}`}
+                    strokeDashoffset={(-offset - gap / 2) * arcProgress}
                     transform="rotate(-90 100 100)"
                   />
                 );
               })}
             </svg>
             <div className="usage-token-donut-label">
-              <strong>{composition.cacheShare.toFixed(1)}%</strong>
+              <strong>
+                <ShiftyAnimatedValue value={composition.cacheShare} format={(v) => `${v.toFixed(1)}%`} />
+              </strong>
               <span>{t('usage.token.cacheShare')}</span>
             </div>
           </div>

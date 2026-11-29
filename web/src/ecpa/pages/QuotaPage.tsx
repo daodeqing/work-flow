@@ -58,6 +58,7 @@ import { estimateQuotaCardHeight } from '../services/quotaLayout';
 import { CardLayoutGrid, CardLayoutSwitch, useCardLayout, useExpandedCards, useSettledHeights, type StackedColumns } from '../components/CardLayout';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
+import '../components/BrandIcon.css';
 import './QuotaPage.css';
 
 const providerMeta: Record<QuotaDisplayProvider, { label: string; icon: string }> = {
@@ -265,7 +266,7 @@ export function QuotaPage() {
               items={([['all', files.length] as const, ...grouped.map(([provider, items]) => [provider, items.length] as const)]).map(([provider, count]) => {
                 const label = provider === 'all' ? t('quota.filter.all') : provider === 'plugin' ? t('quota.pluginCategory') : providerMeta[provider].label;
                 return { value: provider, 'aria-label': `${label}, ${t(count === 1 ? 'quota.credentials.one' : 'quota.credentials.other', { count })}`, label: <>
-                  {provider === 'all' ? null : provider === 'plugin' ? <Gauge size={18} aria-hidden="true" /> : <img src={providerMeta[provider].icon} alt="" className={provider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />}
+                  {provider === 'all' ? null : provider === 'plugin' ? <Gauge size={18} aria-hidden="true" /> : <img src={providerMeta[provider].icon} alt="" className={provider === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} data-brand-light-badge={provider === 'kimi' ? 'true' : undefined} />}
                   <span>{label}</span><span className="quota-filter-count">{count}</span>
                 </> };
               })} />
@@ -389,7 +390,7 @@ export function QuotaCard({
       <div className="real-quota-card-header">
         <div className="quota-identity">
           {provider && provider !== 'plugin'
-            ? <img src={providerMeta[provider].icon} alt="" className="quota-account-icon" />
+            ? <img src={providerMeta[provider].icon} alt="" className="quota-account-icon" data-brand-light-badge={provider === 'kimi' ? 'true' : undefined} />
             : providerId === 'gemini' ? <img src={geminiIcon} alt="" className="quota-account-icon" />
             : <PluginLogo src={findPluginLogo(plugins, providerId, credentialQuotaPlugin(file))} size={22} className="quota-account-icon" />}
           {glance && quota.plan ? <span className="quota-glance-plan" title={`${t('quota.planLabel')}: ${quota.plan}`}>{quota.plan}</span> : null}

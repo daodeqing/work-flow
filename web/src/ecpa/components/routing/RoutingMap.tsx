@@ -1,16 +1,20 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { ChevronDown, Radio, Terminal, TriangleAlert } from 'lucide-react';
-import appLogo from '../../assets/logo.jpg';
+import { OssHourglassIcon } from '../../../assets/oss-icons';
 import openclawIcon from '../../assets/icons/openclaw.svg';
 import hermesIcon from '../../assets/icons/hermes.png';
 import workbuddyIcon from '../../assets/icons/workbuddy.png';
 import grokIcon from '../../assets/icons/grok.svg';
 import { BrandIcon } from '../BrandIcon';
+import { EcpaLottieBeacon } from '../EcpaLottieBeacon';
 import { useI18n } from '../../i18n';
 import { usePrivacyMask } from '../../privacy';
 import { routingCooldownSeconds, routingFinishedAt, routingAgentId, routingDestinationId, type buildLiveRouting, type RoutingNode, type RoutingAgent, type RoutingTarget } from '../../services/usageRouting';
 import type { UsageRecord } from '../../services/usage';
 import { DEFAULT_ROUTING_DISPLAY, groupRoutingTargets, orderedRoutingRecords, projectRoutingGroups, routingRecordForNode, routingRowRelated, routingGroupControlId, type RoutingDisplay, type RoutingGroup, type RoutingRow } from '../../services/usageRoutingView';
+import type { RoutingKonvaEdgeItem } from './RoutingKonvaEdges';
+
+const LazyRoutingKonvaEdges = lazy(() => import('./RoutingKonvaEdges'));
 
 const CLIENT_ICONS: Readonly<Record<string, string>> = { openclaw: openclawIcon, hermes: hermesIcon, workbuddy: workbuddyIcon, grok: grokIcon };
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
@@ -76,8 +80,11 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
   const privacy = usePrivacyMask();
   const controlsPrefix = useId();
   const containerRef = useRef<HTMLDivElement>(null);
+  const [mapSize, setMapSize] = useState({ width: 0, height: 0 });
   const [modelEdges, setModelEdges] = useState<Record<string, string>>({});
   const [targetEdges, setTargetEdges] = useState<Record<string, string>>({});
+  const [modelCoords, setModelCoords] = useState<Record<string, { from: [number, number]; to: [number, number] }>>({});
+  const [targetCoords, setTargetCoords] = useState<Record<string, { from: [number, number]; to: [number, number] }>>({});
   const lastFocusedTarget = useRef<{ element: HTMLElement; id: string; agentId?: string } | undefined>(undefined);
   const [expandedAgents, setExpandedAgents] = useState<ReadonlySet<string> | null>(null);
   const initialAgent = expandedAgents === null ? orderedRoutingRecords(view.records)[0] : undefined;
@@ -108,6 +115,9 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
     const container = containerRef.current;
     if (!container) return;
     const cRect = container.getBoundingClientRect();
+    const nextW = Math.max(0, Math.round(cRect.width));
+    const nextH = Math.max(0, Math.round(cRect.height));
+    setMapSize((prev) => (prev.width === nextW && prev.height === nextH ? prev : { width: nextW, height: nextH }));
     const gatewayEl = container.querySelector<HTMLElement>('[data-route-gateway]');
     if (!gatewayEl) return;
     const gwRect = gatewayEl.getBoundingClientRect();
@@ -126,6 +136,7 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
     const modelEls = container.querySelectorAll<HTMLElement>('[data-route-model]');
     const N = modelEls.length;
     const newModelEdges: Record<string, string> = {};
+    const newModelCoords: Record<string, { from: [number, number]; to: [number, number] }> = {};
     modelEls.forEach((el, i) => {
       const key = el.getAttribute('data-route-model') || String(i);
       const portEl = el.querySelector<HTMLElement>('.port-out') || el;
@@ -134,12 +145,15 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
       const y1 = pRect.top - cRect.top + pRect.height / 2;
       const dockY = gwCenterY + (i - (N - 1) / 2) * Math.min(8, 32 / Math.max(1, N - 1));
       newModelEdges[key] = buildEdge([x1, y1], [gwLeft, dockY]);
+      newModelCoords[key] = { from: [x1, y1], to: [gwLeft, dockY] };
     });
     setModelEdges(newModelEdges);
+    setModelCoords(newModelCoords);
 
     const targetEls = container.querySelectorAll<HTMLElement>('[data-route-target]');
     const M = targetEls.length;
     const newTargetEdges: Record<string, string> = {};
+    const newTargetCoords: Record<string, { from: [number, number]; to: [number, number] }> = {};
     targetEls.forEach((el, j) => {
       const key = el.getAttribute('data-route-target') || String(j);
       const portEl = el.querySelector<HTMLElement>('.port-in') || el;
@@ -150,11 +164,14 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
       const parentId = el.getAttribute('data-route-parent');
       const parent = parentId ? [...targetEls].find(node => node.getAttribute('data-route-target') === parentId) : undefined;
       const parentPort = parent?.querySelector<HTMLElement>('.port-in')?.getBoundingClientRect();
-      newTargetEdges[key] = buildEdge(parentPort
+      const fromPt: [number, number] = parentPort
         ? [parentPort.left - cRect.left + parentPort.width / 2, parentPort.top - cRect.top + parentPort.height / 2]
-        : [gwRight, dockY], [x2, y2]);
+        : [gwRight, dockY];
+      newTargetEdges[key] = buildEdge(fromPt, [x2, y2]);
+      newTargetCoords[key] = { from: fromPt, to: [x2, y2] };
     });
     setTargetEdges(newTargetEdges);
+    setTargetCoords(newTargetCoords);
   }, []);
 
   useIsomorphicLayoutEffect(() => {
@@ -240,7 +257,7 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
     if (record) onFocusRecord?.(record);
   };
   const mark = (icon: string) => (
-    <span className="routing-node-mark" data-monochrome={/^(openai|opencode|kimi|pi|grok|copilot)$/i.test(icon) || undefined}>
+    <span className="routing-node-mark" data-monochrome={/^(openai|opencode|pi|grok|copilot)$/i.test(icon) || undefined}>
       {Object.prototype.hasOwnProperty.call(CLIENT_ICONS, icon) ? <img src={CLIENT_ICONS[icon]} width={22} height={22} alt="" aria-hidden="true" />
         : icon ? <BrandIcon name={icon} size={22} /> : <Terminal size={22} aria-hidden="true" />}
     </span>
@@ -290,8 +307,8 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
               <span className="routing-node-state">
                 {summary ? <>
                   {node.failures > 0 ? <span className="routing-row-failures">{t('routing.failures', { count: formatNumber(node.failures) })}</span> : null}
-                  {group.coolingCount > 0 ? <span className="routing-cooldown-pill">{t('routing.coolingCount', { count: group.coolingCount })}</span> : null}
-                </> : cooldown ? <span className="routing-cooldown-pill">{t('routing.cooldown', { seconds: routingCooldownSeconds(cooldown, now) })}</span>
+                  {group.coolingCount > 0 ? <span className="routing-cooldown-pill"><OssHourglassIcon size={12} /><span>{t('routing.coolingCount', { count: group.coolingCount })}</span></span> : null}
+                </> : cooldown ? <span className="routing-cooldown-pill"><OssHourglassIcon size={12} /><span>{t('routing.cooldown', { seconds: routingCooldownSeconds(cooldown, now) })}</span></span>
                   : node.failures > 0 ? <span className="routing-row-failures routing-failure-pill">{t('routing.failures', { count: formatNumber(node.failures) })}</span> : null}
               </span>
             </span>
@@ -315,10 +332,82 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
     </ul>
   ) : null;
 
+  const konvaEdges = useMemo<RoutingKonvaEdgeItem[]>(() => {
+    const items: RoutingKonvaEdgeItem[] = [];
+    view.agents.forEach((node, index) => {
+      const latest = traffic.agents.get(node.id);
+      const state = linkState(node, latest, paused);
+      const offset = index - (view.agents.length - 1) / 2;
+      const coords = modelCoords[node.id] ?? {
+        from: [240, 120 + offset * 44] as [number, number],
+        to: [420, 120 + offset * 8] as [number, number],
+      };
+      const volume = peakModel > 0 ? Math.sqrt(Math.min(1, node.count / peakModel)) : 0;
+      const related = !focusedAgent || focusedAgent === node.id;
+      const baseOpacity = state === 'idle' ? 0.22 : state === 'flowing' ? 0.85 : 0.28 + 0.24 * volume;
+      items.push({
+        id: `m:${node.id}`,
+        label: privacy.text(clientName(node)),
+        from: coords.from,
+        to: coords.to,
+        state,
+        focused: related,
+        hasFocusRecord: Boolean(focusedRecord),
+        width: node.count > 0 ? Math.min(2.4, 1.6 + 0.8 * volume) : 1.2,
+        opacity: related ? baseOpacity : Math.max(0.18, baseOpacity * 0.6),
+        count: node.count,
+        latency: node.latency,
+        failures: node.failures,
+        onSelect: () => focusNode(node.id),
+      });
+    });
+    sectionsByAgent.rows.forEach((row, index) => {
+      const node = row.node;
+      const state = linkState(node, rowTraffic(row), paused);
+      const offset = index - (sectionsByAgent.rows.length - 1) / 2;
+      const coords = targetCoords[node.id] ?? {
+        from: [580, 120 + offset * 8] as [number, number],
+        to: [760, 120 + offset * 44] as [number, number],
+      };
+      const volume = peakTarget > 0 ? Math.sqrt(Math.min(1, node.count / peakTarget)) : 0;
+      const related = relatedRow(row);
+      const baseOpacity = state === 'idle' ? 0.22 : state === 'flowing' ? 0.85 : 0.28 + 0.24 * volume;
+      items.push({
+        id: `t:${node.id}`,
+        label: privacy.text(node.name),
+        from: coords.from,
+        to: coords.to,
+        state,
+        focused: related,
+        hasFocusRecord: Boolean(focusedRecord),
+        width: node.count > 0 ? Math.min(2.4, 1.6 + 0.8 * volume) : 1.2,
+        opacity: related ? baseOpacity : Math.max(0.18, baseOpacity * 0.6),
+        count: node.count,
+        latency: node.latency,
+        failures: node.failures,
+        onSelect: () => focusNode(row.group.agentId, row.targetIds),
+      });
+    });
+    return items;
+  }, [
+    view.agents,
+    sectionsByAgent.rows,
+    traffic,
+    paused,
+    modelCoords,
+    targetCoords,
+    peakModel,
+    peakTarget,
+    focusedAgent,
+    focusedRecord,
+    privacy,
+  ]);
+
   if (!view.records.length) {
     return (
       <div className="routing-map-frame routing-empty" data-testid="routing-empty">
         <p className={error ? 'live-routing-warning' : undefined} role="status">
+          <EcpaLottieBeacon tone={error ? 'error' : paused ? 'warning' : 'info'} size={15} />
           {error ? <TriangleAlert size={16} aria-hidden="true" /> : <Radio size={16} aria-hidden="true" />}
           {error || t(paused ? 'routing.pausedEmpty' : 'routing.waiting')}
         </p>
@@ -335,10 +424,21 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
         if (target?.dataset.routeTarget) lastFocusedTarget.current = { element, id: target.dataset.routeTarget, agentId: target.dataset.routeAgentId };
         else lastFocusedTarget.current = undefined;
       }}>
-        <svg className="live-routing-edges" aria-hidden="true">
-          {view.agents.map((node, index) => renderLink(node, 'model', index))}
-          {sectionsByAgent.rows.map((row, index) => renderLink(row.node, 'target', index, row))}
-        </svg>
+        {mapSize.width > 0 && mapSize.height > 0 ? (
+          <Suspense fallback={null}>
+            <LazyRoutingKonvaEdges
+              width={mapSize.width}
+              height={mapSize.height}
+              edges={konvaEdges}
+              paused={paused}
+            />
+          </Suspense>
+        ) : (
+          <svg className="live-routing-edges" aria-hidden="true">
+            {view.agents.map((node, index) => renderLink(node, 'model', index))}
+            {sectionsByAgent.rows.map((row, index) => renderLink(row.node, 'target', index, row))}
+          </svg>
+        )}
         <div className="routing-map-column routing-map-models">
           <div className="routing-column-head"><span>{t('routing.agents')}</span><span className="routing-column-count">{formatNumber(view.agents.length)}</span></div>
           <div className="routing-node-list">{view.agents.map(renderAgent)}</div>
@@ -346,7 +446,7 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
         <div className="routing-map-center">
           <div className="routing-gateway" data-route-gateway="true">
             <span className="gateway-rail gateway-rail-in" aria-hidden="true" /><span className="gateway-rail gateway-rail-out" aria-hidden="true" />
-            <span className="gateway-mark" aria-hidden="true"><img src={appLogo} width={30} height={30} alt="" /></span><span className="gateway-name">ECPA</span>
+            <span className="gateway-mark" aria-hidden="true"><img src="/icon.svg" width={30} height={30} alt="" /></span><span className="gateway-name">Work Flow</span>
           </div>
         </div>
         <div className="routing-map-column routing-map-targets">

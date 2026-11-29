@@ -1,6 +1,9 @@
 import { EmptyState } from '../components/EmptyState';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Activity, Check, ChevronRight, Circle, LoaderCircle, Play, RefreshCw, Search, Square, TriangleAlert, X } from 'lucide-react';
+import { OssScienceIcon } from '../../assets/oss-icons';
+import { LottieEmptyOrbit } from '../../components/ui/LottieMicro';
+import { EcpaLottieBeacon } from '../components/EcpaLottieBeacon';
 import { useI18n } from '../i18n';
 import { Dialog } from '../components/Dialog';
 import {
@@ -115,7 +118,7 @@ export function CoreHealthPanel({
       <button type="button" className="icon-button quiet small-button core-health-close" onClick={close} aria-label={t('common.close')} title={t('common.close')}><X size={18} aria-hidden="true" /></button>
       <div className="core-health-heading">
         <div className="core-health-title">
-          <span className="core-health-icon"><Activity size={19} aria-hidden="true" /></span>
+          <span className="core-health-icon"><OssScienceIcon size={19} aria-hidden="true" /></span>
           <div><h2 id={`${dialogId}-title`}>{t('home.health.title')}</h2><p id={`${dialogId}-description`}>{t('home.health.description')}</p></div>
         </div>
         <div className="core-health-actions">
@@ -135,15 +138,22 @@ export function CoreHealthPanel({
       </div>
 
       <div className="core-health-overview" aria-live="polite">
-        <span className="core-health-summary"><span className="core-health-summary-dot" />{summary}</span>
+        <span className="core-health-summary">
+          <EcpaLottieBeacon
+            tone={running ? 'info' : failed > 0 ? 'error' : healthy > 0 ? 'success' : 'warning'}
+            size={14}
+            pulseKey={`${running}:${healthy}:${failed}`}
+          />
+          {summary}
+        </span>
         <span>{stopped ? t('home.health.stopped') : progress.total ? t('home.health.progress', progress) : t('home.health.idle')}</span>
       </div>
       {running && !stopped && <div className="core-health-progress" role="progressbar" aria-label={t('home.health.title')} aria-valuenow={progress.done} aria-valuemax={progress.total}><span style={{ width: `${progress.total ? progress.done / progress.total * 100 : 0}%` }} /></div>}
 
-      {!coreReady ? <EmptyState className="core-health-empty" icon={<Activity size={22} />}>{t('home.health.offline')}</EmptyState>
+      {!coreReady ? <EmptyState className="core-health-empty" icon={<LottieEmptyOrbit size={34} />}>{t('home.health.offline')}</EmptyState>
         : modelsLoading && models.length === 0 ? <EmptyState className="core-health-empty" role="status" icon={<LoaderCircle size={22} className="spin" />}>{t('apiAccess.health.loadingModels')}</EmptyState>
           : modelsError ? <EmptyState className="core-health-empty core-health-error" tone="error" role="alert">{t('home.health.loadError', { error: modelsError })}</EmptyState>
-            : filtered.length === 0 ? <EmptyState className="core-health-empty">{t(models.length ? 'apiAccess.health.noMatch' : 'home.health.empty')}</EmptyState>
+            : filtered.length === 0 ? <EmptyState className="core-health-empty" icon={<LottieEmptyOrbit size={34} />}>{t(models.length ? 'apiAccess.health.noMatch' : 'home.health.empty')}</EmptyState>
               : <div className="core-health-table-wrap">
                 <table className="core-health-table">
                   <thead><tr><th>{t('home.health.model')}</th><th>{t('home.health.status')}</th><th>{t('home.health.latency')}</th><th>{t('home.health.checkedAt')}</th><th><span className="core-health-sr-only">{t('home.health.checkAll')}</span></th></tr></thead>

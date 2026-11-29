@@ -142,7 +142,9 @@ function createEcpaPostcssScopePlugin() {
       const rawFile = root.source?.input?.file;
       if (!rawFile) return;
       const normalized = rawFile.replace(/\\/g, '/');
-      if (!normalized.includes('/src/ecpa/')) return;
+      const cleanFile = normalized.split(/[?#]/, 1)[0];
+      if (!cleanFile.includes('/src/ecpa/')) return;
+      if (/\.module\.(?:css|scss|sass)$/i.test(cleanFile)) return;
 
       root.walkAtRules?.((atRule) => {
         if (atRule.name === 'layer' && atRule.params) {
@@ -224,12 +226,19 @@ export default defineConfig(({ mode }) => ({
             normalized.includes('/node_modules/animejs/') ||
             normalized.includes('/node_modules/motion/') ||
             normalized.includes('/node_modules/framer-motion/') ||
-            normalized.includes('/node_modules/ola/')
+            normalized.includes('/node_modules/ola/') ||
+            normalized.includes('/node_modules/shifty/')
           ) {
             return 'vendor-motion';
           }
           if (normalized.includes('/node_modules/lottie-web/')) {
             return 'vendor-lottie';
+          }
+          if (normalized.includes('/node_modules/three/')) {
+            return 'vendor-three';
+          }
+          if (normalized.includes('/node_modules/konva/')) {
+            return 'vendor-konva';
           }
           if (normalized.includes('/node_modules/@tauri-apps/')) {
             return 'vendor-tauri';

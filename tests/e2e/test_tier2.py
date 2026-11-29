@@ -9,6 +9,7 @@ import re
 import sqlite3
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import tomllib
@@ -202,7 +203,11 @@ def _sanitized_node_env() -> dict[str, str]:
         "all_proxy",
     ):
         env.pop(var, None)
-    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+    if (
+        not env.get("PLAYWRIGHT_BROWSERS_PATH")
+        and sys.platform == "win32"
+        and Path(DEFAULT_PLAYWRIGHT_BROWSERS).is_dir()
+    ):
         env["PLAYWRIGHT_BROWSERS_PATH"] = DEFAULT_PLAYWRIGHT_BROWSERS
     return env
 
@@ -2528,4 +2533,5 @@ def get_tests() -> list[TestCase]:
         TestCase("T2-F26-04", 2, "F26", "wp-hub idle RSS & CPU footprint within low-memory budget", ["hub", "workspace"], t2_f26_04),
         TestCase("T2-F26-05", 2, "F26", "wp-relay idle RSS & CPU footprint within 2GB VPS budget", ["relay", "workspace"], t2_f26_05),
         *__import__("suites").get_enhancement_tier2_tests(),
+        *__import__("suites").get_r1_r3_tier2_tests(),
     ]

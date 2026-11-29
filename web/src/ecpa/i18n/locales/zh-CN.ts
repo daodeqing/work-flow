@@ -626,9 +626,9 @@ export const zhCN: Record<string, string> = {
   'easyMode.agent.installedBadge': '本机已安装',
   'easyMode.agent.notDetected': '未检测到',
   'easyMode.agent.chooseModel': '选择使用的模型',
-  'easyMode.agent.applyConfig': '⚡ 一键应用配置',
+  'easyMode.agent.applyConfig': '一键应用配置',
   'easyMode.agent.applySuccess': '配置已成功应用！',
-  'easyMode.agent.launchClient': '🚀 启动客户端 / 打开终端',
+  'easyMode.agent.launchClient': '启动客户端 / 打开终端',
   'easyMode.agent.launching': '正在启动...',
   'easyMode.complete.title': '配置就绪！',
   'easyMode.apiCopy.desc': '你也可以直接将本地代理地址填入任何支持 OpenAI / Claude / Gemini 协议的工具中。',
@@ -2596,6 +2596,8 @@ export const zhCN: Record<string, string> = {
   'ecpaPlugins.copied': '已复制',
   'ecpaPlugins.emptyFiltered': '没有匹配的插件',
   'ecpaPlugins.clearFilters': '清除筛选',
+  'common.success': '成功',
+  'common.error': '错误',
 } as const;
 
 export type MessageKey = string;

@@ -25,6 +25,7 @@ import {
 import { managementApi, readString } from "../services/managementApi";
 import { quotaKey } from "../services/quotaService";
 import { mergeCredentialTags, parseCredentialTagInput } from "../services/credentialTags";
+import { OssStatusErrorIcon, OssStatusSuccessIcon } from "../../assets/oss-icons";
 import "./AuthFileBatchDialog.css";
 
 export function AuthFileBatchDialog({
@@ -410,8 +411,22 @@ export function AuthFileBatchDialog({
                 })}
               </p>
               {results.map((result, index) => (
-                <p key={index}>
-                  {privacy.text(result.id, [result.id])} · {result.success ? "✓" : "✗"}
+                <p key={index} className="flex flex-wrap items-center gap-1.5">
+                  <span>{privacy.text(result.id, [result.id])}</span>
+                  <span aria-hidden="true">·</span>
+                  {result.success ? (
+                    <OssStatusSuccessIcon
+                      size={14}
+                      className="inline-block text-[var(--color-success)]"
+                      aria-label={t("common.success")}
+                    />
+                  ) : (
+                    <OssStatusErrorIcon
+                      size={14}
+                      className="inline-block text-[var(--color-danger)]"
+                      aria-label={t("common.error")}
+                    />
+                  )}
                   {result.error ? (
                     <small>
                       {" "}

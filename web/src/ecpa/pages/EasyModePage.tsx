@@ -22,7 +22,6 @@ import {
   RefreshCw,
   X,
 } from "lucide-react";
-import appLogo from "../assets/logo.jpg";
 import { useI18n, languageOptions, type AppLocale } from "../i18n";
 import type { MessageKey } from "../i18n/resources";
 import { MessageNotice, FloatingNotice, useAppNotice, type NoticeMessage } from "../appNotice";
@@ -47,6 +46,7 @@ import { normalizeProviderProxyUrl } from "../services/providerProxy";
 import { normalizeOAuthProvider } from "../services/authFiles";
 import { type ThemePreference } from "../theme";
 import { AgentsPage } from "./AgentsPage";
+import "../components/BrandIcon.css";
 import codexIcon from "../assets/icons/codex.svg";
 import claudeIcon from "../assets/icons/claude.svg";
 import antigravityIcon from "../assets/icons/antigravity.svg";
@@ -176,6 +176,8 @@ export function EasyModePage({
   } | null>(null);
   const guideTooltipRef = useRef<HTMLElement | null>(null);
   const [guideCardPosition, setGuideCardPosition] = useState<{ top: number; left: number } | null>(null);
+  const [guideDocked, setGuideDocked] = useState(false);
+  const scrolledTargetRef = useRef<string | null>(null);
   const [langMenuOpen, setLangMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const langMenuRef = useRef<HTMLDivElement>(null);
@@ -542,8 +544,8 @@ export function EasyModePage({
     if (el) {
       const rect = el.getBoundingClientRect();
       const next = {
-        top: Math.max(0, rect.top),
-        left: Math.max(0, rect.left),
+        top: rect.top,
+        left: rect.left,
         width: rect.width,
         height: rect.height,
       };
@@ -555,6 +557,10 @@ export function EasyModePage({
   }, [guideActive, currentTargetId]);
 
   useEffect(() => {
+    if (!guideActive || !currentTargetId) {
+      setSpotlightRect(null);
+      return;
+    }
     let frame: number | null = null;
     const schedulePosition = () => {
       if (frame !== null) return;
@@ -563,27 +569,52 @@ export function EasyModePage({
         updateSpotlightPosition();
       });
     };
-    const timer = setTimeout(() => {
-      if (currentTargetId) document.getElementById(currentTargetId)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const handleResize = () => {
+      setGuideDocked(false);
       schedulePosition();
-    }, 100);
-    window.addEventListener("resize", schedulePosition);
+    };
+    const targetEl = document.getElementById(currentTargetId);
+    if (targetEl) {
+      targetEl.scrollIntoView({ behavior: "auto", block: "nearest" });
+    }
+    schedulePosition();
+    const timer = window.setTimeout(schedulePosition, 100);
+    const resizeObserver = typeof ResizeObserver !== "undefined" && targetEl
+      ? new ResizeObserver(() => schedulePosition())
+      : null;
+    if (resizeObserver && targetEl) {
+      resizeObserver.observe(targetEl);
+    }
+    window.addEventListener("resize", handleResize);
     window.addEventListener("scroll", schedulePosition, { capture: true, passive: true });
     return () => {
-      clearTimeout(timer);
+      window.clearTimeout(timer);
       if (frame !== null) window.cancelAnimationFrame(frame);
-      window.removeEventListener("resize", schedulePosition);
+      resizeObserver?.disconnect();
+      window.removeEventListener("resize", handleResize);
       window.removeEventListener("scroll", schedulePosition, true);
     };
-  }, [currentTargetId, updateSpotlightPosition]);
+  }, [guideActive, currentTargetId, updateSpotlightPosition]);
 
   useEffect(() => {
     setGuideCardPosition(null);
-  }, [currentTargetId]);
+    setGuideDocked(false);
+    scrolledTargetRef.current = null;
+  }, [currentTargetId, guideActive]);
 
   useLayoutEffect(() => {
     if (!guideActive || !spotlightRect || !guideTooltipRef.current) {
-      setGuideCardPosition(null);
+      if (!guideActive) {
+        setGuideCardPosition(null);
+      }
+      return;
+    }
+
+    if (guideDocked) {
+      if (currentTargetId && scrolledTargetRef.current !== currentTargetId) {
+        scrolledTargetRef.current = currentTargetId;
+        guideTooltipRef.current.scrollIntoView({ behavior: "auto", block: "start" });
+      }
       return;
     }
 
@@ -592,6 +623,10 @@ export function EasyModePage({
     const gap = 18;
     const viewportWidth = window.innerWidth;
     const viewportHeight = window.innerHeight;
+    const workspaceEl = guideTooltipRef.current.closest(".workspace");
+    const workspaceTop = workspaceEl ? Math.max(0, workspaceEl.getBoundingClientRect().top) : 0;
+    const minTop = Math.max(viewportPadding, workspaceTop + 12);
+    const maxBottom = viewportHeight - viewportPadding;
     const cardWidth = cardRect.width;
     const cardHeight = cardRect.height;
     const targetTop = spotlightRect.top;
@@ -601,23 +636,39 @@ export function EasyModePage({
     const centeredLeft = clamp(spotlightRect.left, viewportPadding, viewportWidth - cardWidth - viewportPadding);
     const belowTop = targetBottom + gap;
     const aboveTop = targetTop - cardHeight - gap;
+
+    const canFitSide =
+      targetRight + gap + cardWidth <= viewportWidth - viewportPadding ||
+      spotlightRect.left - gap - cardWidth >= viewportPadding;
+    const canFitVerticalTogether =
+      spotlightRect.height + gap + cardHeight <= maxBottom - minTop;
+
+    if (!canFitSide && !canFitVerticalTogether) {
+      setGuideDocked(true);
+      return;
+    }
+
     let top: number;
     let left = centeredLeft;
 
-    if (belowTop + cardHeight <= viewportHeight - viewportPadding) {
+    if (belowTop >= minTop && belowTop + cardHeight <= maxBottom) {
       top = belowTop;
-    } else if (aboveTop >= viewportPadding) {
+    } else if (aboveTop >= minTop && aboveTop + cardHeight <= maxBottom) {
       top = aboveTop;
     } else if (targetRight + gap + cardWidth <= viewportWidth - viewportPadding) {
       left = targetRight + gap;
-      top = clamp(targetTop, viewportPadding, viewportHeight - cardHeight - viewportPadding);
+      top = clamp(targetTop, minTop, maxBottom - cardHeight);
     } else if (spotlightRect.left - gap - cardWidth >= viewportPadding) {
       left = spotlightRect.left - cardWidth - gap;
-      top = clamp(targetTop, viewportPadding, viewportHeight - cardHeight - viewportPadding);
+      top = clamp(targetTop, minTop, maxBottom - cardHeight);
     } else {
-      top = clamp(belowTop, viewportPadding, viewportHeight - cardHeight - viewportPadding);
+      setGuideDocked(true);
+      return;
     }
 
+    if (currentTargetId && scrolledTargetRef.current !== currentTargetId) {
+      scrolledTargetRef.current = currentTargetId;
+    }
     setGuideCardPosition({ top, left });
   }, [
     authMethod,
@@ -625,6 +676,7 @@ export function EasyModePage({
     guideActive,
     guideAgentConfigured,
     guideApiSaved,
+    guideDocked,
     guideOAuthCompleted,
     guideStep,
     spotlightRect,
@@ -642,6 +694,8 @@ export function EasyModePage({
 
   const handleNextGuideStep = () => {
     if (!guideCanAdvance) return;
+    setGuideDocked(false);
+    setGuideCardPosition(null);
     if (guideStep === 1) {
       setGuideStep(2);
     } else if (guideStep === 2) {
@@ -655,6 +709,8 @@ export function EasyModePage({
   };
 
   const handlePrevGuideStep = () => {
+    setGuideDocked(false);
+    setGuideCardPosition(null);
     if (guideStep === 4) {
       setActiveStep(1);
       setGuideStep(3);
@@ -664,6 +720,8 @@ export function EasyModePage({
   };
 
   const handleGuideToggle = () => {
+    setGuideDocked(false);
+    setGuideCardPosition(null);
     if (guideActive) {
       setGuideActive(false);
       return;
@@ -696,18 +754,166 @@ export function EasyModePage({
     options[next]?.focus();
   };
 
+  const renderGuideCard = (docked: boolean) => (
+    <aside
+      ref={guideTooltipRef}
+      className={`guide-interactive-card${docked ? " guide-interactive-card--docked" : ""}`}
+      data-theme-surface="overlay"
+      style={docked ? undefined : {
+        top: guideCardPosition ? `${guideCardPosition.top}px` : "0px",
+        left: guideCardPosition ? `${guideCardPosition.left}px` : "0px",
+        visibility: guideCardPosition ? "visible" : "hidden",
+      }}
+    >
+      <div className="guide-tooltip-header">
+        <div className="guide-tooltip-badge">
+          <span>
+            {guideStep === 1 && t("easyMode.guide.badgeStep1")}
+            {guideStep === 2 && (authMethod === "oauth" ? t("easyMode.guide.badgeStep2OAuth") : t("easyMode.guide.badgeStep2Api"))}
+            {guideStep === 3 && t("easyMode.guide.badgeStep3")}
+            {guideStep === 4 && t("easyMode.guide.badgeStep4")}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          className="icon-button quiet ghost tiny-button"
+          title={t("easyMode.guide.close")}
+          onClick={() => setGuideActive(false)}
+        >
+          <X size={15} />
+        </button>
+      </div>
+
+      <div className="guide-tooltip-body">
+        {guideStep === 1 ? (
+          <>
+            <h4>{t("easyMode.guide.cardStep1Title")}</h4>
+            <p>
+              <strong>{t("easyMode.guide.cardStep1OAuth")}</strong>{t("easyMode.guide.cardStep1OAuthDesc")}<br />
+              <strong>{t("easyMode.guide.cardStep1Api")}</strong>{t("easyMode.guide.cardStep1ApiDesc")}
+            </p>
+            <div className="guide-tooltip-tip">
+              {guideChoice ? t("easyMode.guide.cardStep1TipSelected") : t("easyMode.guide.cardStep1TipUnselected")}
+            </div>
+          </>
+        ) : null}
+
+        {guideStep === 2 && authMethod === "oauth" ? (
+          <>
+            <h4>{t("easyMode.guide.cardStep2OAuthTitle")}</h4>
+            <p>
+              {t("easyMode.guide.oauthInstructions", { start: t("oauth.startLogin"), relogin: t("easyMode.oauth.relogin") })}<br />
+              {t("easyMode.guide.oauthCompletion", { signedIn: t("easyMode.oauth.loggedIn") })}
+            </p>
+            <div className="guide-tooltip-tip">
+              {guideOAuthCompleted && guideOAuthProvider ? (
+                <strong>{t("easyMode.guide.cardStep2OAuthSuccessTip", { provider: oauthProviders.find((provider) => provider.id === guideOAuthProvider)?.name ?? "" })}</strong>
+              ) : (
+                t("easyMode.guide.cardStep2OAuthWaitTip")
+              )}
+            </div>
+          </>
+        ) : null}
+
+        {guideStep === 2 && authMethod === "api" ? (
+          <>
+            <h4>{t("easyMode.guide.cardStep2ApiTitle")}</h4>
+            <p>
+              {t("easyMode.guide.cardStep2Api1")}<br />
+              {t("easyMode.guide.apiCredentials", { baseUrl: t("easyMode.api.baseUrl"), apiKey: t("easyMode.api.apiKey") })}<br />
+              {t("easyMode.guide.apiModels", { fetch: t("easyMode.api.fetchModels"), save: t("easyMode.api.saveAndConnect") })}
+            </p>
+            <div className="guide-tooltip-tip">
+              {guideApiSaved ? (
+                <strong>{t("easyMode.guide.cardStep2ApiSavedTip")}</strong>
+              ) : !apiBaseUrl.trim() || !apiKey.trim() ? (
+                t("easyMode.guide.cardStep2ApiFillTip")
+              ) : !guideApiModelsFetched || apiTestedModels.length === 0 ? (
+                t("easyMode.guide.cardStep2ApiFetchTip")
+              ) : apiSelectedModels.length === 0 ? (
+                t("easyMode.guide.cardStep2ApiSelectTip")
+              ) : (
+                <span>{t(apiSelectedModels.length === 1 ? "easyMode.guide.cardStep2ApiSelectedTipOne" : "easyMode.guide.cardStep2ApiSelectedTip", { count: apiSelectedModels.length })}</span>
+              )}
+            </div>
+          </>
+        ) : null}
+
+        {guideStep === 3 ? (
+          <>
+            <h4>{t("easyMode.guide.cardStep3Title")}</h4>
+            <p>
+              {t("easyMode.guide.sourcesSummary", { count: guideConnectedSourceCount })}<br />
+              {t("easyMode.guide.sourcesNext", { next: t("easyMode.navigation.nextAgent") })}
+            </p>
+            <div className="guide-tooltip-tip">
+              {guideCanAdvance ? t("easyMode.guide.cardStep3TipReady") : t("easyMode.guide.cardStep3TipPending")}
+            </div>
+          </>
+        ) : null}
+
+        {guideStep === 4 ? (
+          <>
+            <h4>{t("easyMode.guide.cardStep4Title")}</h4>
+            <p>
+              {t("easyMode.guide.clientSelection")}<br />
+              {t("easyMode.guide.clientApply")}
+            </p>
+            <div className="guide-tooltip-tip">
+              {guideAgentConfigured ? t("easyMode.guide.cardStep4TipConfigured") : t("easyMode.guide.cardStep4TipPending")}
+            </div>
+          </>
+        ) : null}
+      </div>
+
+      <div className="guide-tooltip-footer">
+        <div className="guide-tooltip-step-dots">
+          {[1, 2, 3, 4].map((step) => (
+            <span
+              key={step}
+              className={`guide-step-dot${guideStep === step ? " active" : ""}`}
+              aria-hidden="true"
+            />
+          ))}
+        </div>
+
+        <div className="guide-tooltip-actions">
+          {guideStep > 1 ? (
+            <button
+              type="button"
+              className="secondary-button small-button guide-btn-sm"
+              onClick={handlePrevGuideStep}
+            >
+              {t("easyMode.navigation.back")}
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            className="primary-button small-button guide-btn-sm"
+            onClick={handleNextGuideStep}
+            disabled={!guideCanAdvance}
+          >
+            {guideStep === 4 ? t("easyMode.guide.finish") : t("easyMode.navigation.next")}
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+
   return (
-    <section className="page simple-mode-page simple-mode-expanded">
+    <section className={`page simple-mode-page simple-mode-expanded${guideActive ? " guide-active" : ""}${guideDocked ? " guide-docked" : ""}`}>
       <h1 className="sr-only">{t('app.nav.easy')}</h1>
       {guideActive ? <div className="guide-dimmed-overlay" /> : null}
 
       <header className="simple-mode-topbar">
         <div className="simple-mode-topbar-left">
           <div className="simple-mode-brand">
-            <img src={appLogo} alt="" className="brand-mark brand-logo" />
+            <img src="/icon.svg" alt="" className="brand-mark brand-logo" />
             <div className="simple-mode-brand-text">
               <div className="simple-mode-brand-title">
-                <strong>EasyCLIProxyAPI</strong>
+                <strong>Work Flow</strong>
                 <span className="simple-mode-badge">{t("easyMode.badge")}</span>
               </div>
               <span className="simple-mode-brand-sub">{t("easyMode.brandSub")}</span>
@@ -841,6 +1047,8 @@ export function EasyModePage({
             </div>
           </div>
 
+          {guideActive && guideDocked && guideStep === 1 ? renderGuideCard(true) : null}
+
           <div
             id="easy-guide-choice-grid"
             className={`simple-mode-choice-grid${guideActive && guideStep === 1 ? " guide-focus-highlight" : ""}`}
@@ -891,8 +1099,10 @@ export function EasyModePage({
           </div>
 
           {authMethod === "oauth" ? (
-            <div
-              id="easy-guide-oauth-box"
+            <>
+              {guideActive && guideDocked && guideStep === 2 ? renderGuideCard(true) : null}
+              <div
+                id="easy-guide-oauth-box"
               className={`simple-mode-embedded-box${guideActive && guideStep === 2 ? " guide-focus-highlight" : ""}`}
             >
               <FloatingNotice key={oauthFeedback.revision} notice={oauthFeedback.notice} onDismiss={clearOAuthNotice} />
@@ -908,7 +1118,7 @@ export function EasyModePage({
                     >
                       <div className="simple-mode-provider-card-head">
                         <div className="simple-mode-provider-logo">
-                          <img src={provider.icon} alt="" className={provider.id === "devin" ? "devin-logo" : undefined} />
+                          <img src={provider.icon} alt="" className={provider.id === "devin" ? "devin-logo" : undefined} data-brand-light-badge={provider.id === "kimi" ? "true" : undefined} />
                         </div>
                         <div className="simple-mode-provider-copy">
                           <strong>{provider.name}</strong>
@@ -981,11 +1191,14 @@ export function EasyModePage({
                 })}
               </div>
             </div>
+            </>
           ) : null}
 
           {authMethod === "api" ? (
-            <div
-              id="easy-guide-api-box"
+            <>
+              {guideActive && guideDocked && guideStep === 2 ? renderGuideCard(true) : null}
+              <div
+                id="easy-guide-api-box"
               className={`simple-mode-embedded-box${guideActive && guideStep === 2 ? " guide-focus-highlight" : ""}`}
             >
               <FloatingNotice key={apiFeedback.revision} notice={apiFeedback.notice} onDismiss={clearApiNotice} />
@@ -1146,7 +1359,10 @@ export function EasyModePage({
                 </div>
               </div>
             </div>
+            </>
           ) : null}
+
+          {guideActive && guideDocked && guideStep >= 3 ? renderGuideCard(true) : null}
 
           <div
             id="easy-guide-footer-action"
@@ -1181,8 +1397,10 @@ export function EasyModePage({
       ) : null}
 
       {activeStep === 2 ? (
-        <section
-          id="easy-guide-agents-panel"
+        <>
+          {guideActive && guideDocked ? renderGuideCard(true) : null}
+          <section
+            id="easy-guide-agents-panel"
           className={`panel simple-mode-task${guideActive && guideStep === 4 ? " guide-focus-highlight" : ""}`}
         >
           <AgentsPage embedded onConfigurationApplied={() => setGuideAgentConfigured(true)} />
@@ -1202,155 +1420,10 @@ export function EasyModePage({
 
           </div>
         </section>
+        </>
       ) : null}
 
-      {guideActive && spotlightRect ? (
-        <aside
-          ref={guideTooltipRef}
-          className="guide-interactive-card"
-          data-theme-surface="overlay"
-          style={{
-            top: guideCardPosition ? `${guideCardPosition.top}px` : "0px",
-            left: guideCardPosition ? `${guideCardPosition.left}px` : "0px",
-            visibility: guideCardPosition ? "visible" : "hidden",
-          }}
-        >
-          <div className="guide-tooltip-header">
-            <div className="guide-tooltip-badge">
-              <span>
-                {guideStep === 1 && t("easyMode.guide.badgeStep1")}
-                {guideStep === 2 && (authMethod === "oauth" ? t("easyMode.guide.badgeStep2OAuth") : t("easyMode.guide.badgeStep2Api"))}
-                {guideStep === 3 && t("easyMode.guide.badgeStep3")}
-                {guideStep === 4 && t("easyMode.guide.badgeStep4")}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              className="icon-button quiet ghost tiny-button"
-              title={t("easyMode.guide.close")}
-              onClick={() => setGuideActive(false)}
-            >
-              <X size={15} />
-            </button>
-          </div>
-
-          <div className="guide-tooltip-body">
-            {guideStep === 1 ? (
-              <>
-                <h4>{t("easyMode.guide.cardStep1Title")}</h4>
-                <p>
-                  <strong>{t("easyMode.guide.cardStep1OAuth")}</strong>{t("easyMode.guide.cardStep1OAuthDesc")}<br />
-                  <strong>{t("easyMode.guide.cardStep1Api")}</strong>{t("easyMode.guide.cardStep1ApiDesc")}
-                </p>
-                <div className="guide-tooltip-tip">
-                  {guideChoice ? t("easyMode.guide.cardStep1TipSelected") : t("easyMode.guide.cardStep1TipUnselected")}
-                </div>
-              </>
-            ) : null}
-
-            {guideStep === 2 && authMethod === "oauth" ? (
-              <>
-                <h4>{t("easyMode.guide.cardStep2OAuthTitle")}</h4>
-                <p>
-                  {t("easyMode.guide.oauthInstructions", { start: t("oauth.startLogin"), relogin: t("easyMode.oauth.relogin") })}<br />
-                  {t("easyMode.guide.oauthCompletion", { signedIn: t("easyMode.oauth.loggedIn") })}
-                </p>
-                <div className="guide-tooltip-tip">
-                  {guideOAuthCompleted && guideOAuthProvider ? (
-                    <strong>{t("easyMode.guide.cardStep2OAuthSuccessTip", { provider: oauthProviders.find((provider) => provider.id === guideOAuthProvider)?.name ?? "" })}</strong>
-                  ) : (
-                    t("easyMode.guide.cardStep2OAuthWaitTip")
-                  )}
-                </div>
-              </>
-            ) : null}
-
-            {guideStep === 2 && authMethod === "api" ? (
-              <>
-                <h4>{t("easyMode.guide.cardStep2ApiTitle")}</h4>
-                <p>
-                  {t("easyMode.guide.cardStep2Api1")}<br />
-                  {t("easyMode.guide.apiCredentials", { baseUrl: t("easyMode.api.baseUrl"), apiKey: t("easyMode.api.apiKey") })}<br />
-                  {t("easyMode.guide.apiModels", { fetch: t("easyMode.api.fetchModels"), save: t("easyMode.api.saveAndConnect") })}
-                </p>
-                <div className="guide-tooltip-tip">
-                  {guideApiSaved ? (
-                    <strong>{t("easyMode.guide.cardStep2ApiSavedTip")}</strong>
-                  ) : !apiBaseUrl.trim() || !apiKey.trim() ? (
-                    t("easyMode.guide.cardStep2ApiFillTip")
-                  ) : !guideApiModelsFetched || apiTestedModels.length === 0 ? (
-                    t("easyMode.guide.cardStep2ApiFetchTip")
-                  ) : apiSelectedModels.length === 0 ? (
-                    t("easyMode.guide.cardStep2ApiSelectTip")
-                  ) : (
-                    <span>{t(apiSelectedModels.length === 1 ? "easyMode.guide.cardStep2ApiSelectedTipOne" : "easyMode.guide.cardStep2ApiSelectedTip", { count: apiSelectedModels.length })}</span>
-                  )}
-                </div>
-              </>
-            ) : null}
-
-            {guideStep === 3 ? (
-              <>
-                <h4>{t("easyMode.guide.cardStep3Title")}</h4>
-                <p>
-                  {t("easyMode.guide.sourcesSummary", { count: guideConnectedSourceCount })}<br />
-                  {t("easyMode.guide.sourcesNext", { next: t("easyMode.navigation.nextAgent") })}
-                </p>
-                <div className="guide-tooltip-tip">
-                  {guideCanAdvance ? t("easyMode.guide.cardStep3TipReady") : t("easyMode.guide.cardStep3TipPending")}
-                </div>
-              </>
-            ) : null}
-
-            {guideStep === 4 ? (
-              <>
-                <h4>{t("easyMode.guide.cardStep4Title")}</h4>
-                <p>
-                  {t("easyMode.guide.clientSelection")}<br />
-                  {t("easyMode.guide.clientApply")}
-                </p>
-                <div className="guide-tooltip-tip">
-                  {guideAgentConfigured ? t("easyMode.guide.cardStep4TipConfigured") : t("easyMode.guide.cardStep4TipPending")}
-                </div>
-              </>
-            ) : null}
-          </div>
-
-          <div className="guide-tooltip-footer">
-            <div className="guide-tooltip-step-dots">
-              {[1, 2, 3, 4].map((step) => (
-                <span
-                  key={step}
-                  className={`guide-step-dot${guideStep === step ? " active" : ""}`}
-                  aria-hidden="true"
-                />
-              ))}
-            </div>
-
-            <div className="guide-tooltip-actions">
-              {guideStep > 1 ? (
-                <button
-                  type="button"
-                  className="secondary-button small-button guide-btn-sm"
-                  onClick={handlePrevGuideStep}
-                >
-                  {t("easyMode.navigation.back")}
-                </button>
-              ) : null}
-
-              <button
-                type="button"
-                className="primary-button small-button guide-btn-sm"
-                onClick={handleNextGuideStep}
-                disabled={!guideCanAdvance}
-              >
-                {guideStep === 4 ? t("easyMode.guide.finish") : t("easyMode.navigation.next")}
-              </button>
-            </div>
-          </div>
-        </aside>
-      ) : null}
+      {guideActive && spotlightRect && !guideDocked ? renderGuideCard(false) : null}
     </section>
   );
 }

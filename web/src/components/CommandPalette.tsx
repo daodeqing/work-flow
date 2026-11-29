@@ -11,12 +11,12 @@ import {
   Radar,
   Scissors,
   Search,
-  Server,
   Sparkles,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { hubApi } from '../api/client';
+import { OssAccountTreeIcon } from '../assets/oss-icons';
 import type { EcpaNavigationIntent } from '../ecpa/EcpaWorkspace';
 import { useI18n } from '../i18n';
 import type { ManagedSkillItemDto, PrimaryClient, ProjectDto } from '../types/api';
@@ -323,7 +323,7 @@ function CommandPaletteModal({
         id: 'nav-usage',
         label: tx('用量统计', 'Usage'),
         detail: 'EasyCLIProxyAPI · Usage',
-        intent: { page: 'usage' },
+        intent: { page: 'usage', usageSubTab: 'overview' },
       },
       {
         id: 'nav-sync',
@@ -335,7 +335,7 @@ function CommandPaletteModal({
         id: 'nav-sessions',
         label: tx('Agent 使用记录', 'Agent Sessions'),
         detail: 'EasyCLIProxyAPI · Usage',
-        intent: { page: 'usage' },
+        intent: { page: 'usage', usageSubTab: 'agent-usage' },
       },
     ];
     for (const sc of ecpaShortcuts) {
@@ -564,12 +564,12 @@ function CommandPaletteModal({
                     selected ? 'bg-[#EFF6FF]/90' : 'bg-white hover:bg-[#F8FAFD]'
                   }`}
                 >
-                  {selected && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-gradient-to-b from-[#2563EB] to-[#06B6D4]"
-                    />
-                  )}
+                  <span
+                    aria-hidden="true"
+                    className={`absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-gradient-to-b from-[#2563EB] to-[#06B6D4] transition-[opacity,transform] duration-100 ease-out ${
+                      selected ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-50'
+                    }`}
+                  />
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {item.id === 'create-skill' ? (
                       <Plus className="h-4 w-4 shrink-0 text-[#2563EB]" />
@@ -588,7 +588,7 @@ function CommandPaletteModal({
                     ) : item.kind === 'project' ? (
                       <FolderKanban className="h-4 w-4 shrink-0 text-[#2563EB]" />
                     ) : item.id === 'nav-ecpa' ? (
-                      <Server className="h-4 w-4 shrink-0 text-[#0F172A]" />
+                      <OssAccountTreeIcon className="h-4 w-4 shrink-0 text-[#0F172A]" />
                     ) : item.id === 'nav-sync' ? (
                       <Sparkles className="h-4 w-4 shrink-0 text-[#2563EB]" />
                     ) : item.id === 'nav-usage' ? (

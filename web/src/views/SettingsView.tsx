@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -19,7 +19,10 @@ import {
   X,
 } from 'lucide-react';
 import { ApiClientError, hubApi, openExternalUrl } from '../api/client';
+import { OssCryptoKeyIcon } from '../assets/oss-icons';
 import { Button, MorphButton, StretchToggle } from '../components/ui/Button';
+import { LottieSyncBeacon } from '../components/ui/LottieMicro';
+import { useCardStagger } from '../components/ui/motion';
 import { useI18n } from '../i18n';
 import type {
   AppSettingsDto,
@@ -542,9 +545,11 @@ export function SettingsView({
       : '0.0';
 
   const watcherPaused = Boolean(watcher?.paused || watcher?.enabled === false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  useCardStagger(rootRef, '.stagger-card', 'settings');
 
   return (
-    <div className="space-y-5">
+    <div ref={rootRef} className="space-y-5">
       <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
         <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[#0F172A]">
           {tx('设置', 'Settings')}
@@ -574,7 +579,7 @@ export function SettingsView({
       {/* 1. Primary Top Card: GitHub Account Connection */}
       <section
         data-testid="settings-github-card"
-        className="surface-card rounded-2xl p-6 space-y-4"
+        className="stagger-card surface-card rounded-2xl p-6 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -733,7 +738,7 @@ export function SettingsView({
         )}
 
         {ghMatchRes && (
-          <div className="rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] px-3.5 py-2.5 text-[12.5px] space-y-1.5">
+          <div className="panel-enter rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] px-3.5 py-2.5 text-[12.5px] space-y-1.5">
             <div className="font-semibold text-[#0F172A]">
               {tx(
                 `新关联 ${ghMatchRes.matched.length} 项 · 已绑定 ${ghMatchRes.already_linked} 项 · 未匹配 ${ghMatchRes.unmatched} 项`,
@@ -775,8 +780,9 @@ export function SettingsView({
           {ghAdvancedOpen && (
             <div className="panel-enter mt-3 space-y-3 rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] p-4">
               <form onSubmit={handleSaveGitHubToken} className="space-y-1.5">
-                <label className="text-[12px] font-semibold text-[#334155] block">
-                  {tx('手动 PAT 令牌', 'Personal Access Token')}
+                <label className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#334155]">
+                  <OssCryptoKeyIcon size={13} className="text-[#64748B]" />
+                  <span>{tx('手动 PAT 令牌', 'Personal Access Token')}</span>
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <input
@@ -836,7 +842,7 @@ export function SettingsView({
 
       {/* 2. Main Card: Auto-Sync & Preferences + MCP Registration */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <section className="surface-card rounded-2xl p-6 space-y-5">
+        <section className="stagger-card surface-card rounded-2xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[16px] font-semibold text-[#0F172A]">
               {tx('自动同步与偏好', 'Auto-Sync & Preferences')}
@@ -860,17 +866,12 @@ export function SettingsView({
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-[13px]">
-                <span
-                  aria-hidden="true"
-                  className={`h-2 w-2 rounded-full shrink-0 ${
-                    watcherPaused ? 'bg-[#D97706]' : 'bg-[#10B981]'
-                  }`}
-                />
+                <LottieSyncBeacon status={watcherPaused ? 'paused' : 'live'} size={15} />
                 <span className="font-semibold text-[#0F172A]">
                   {watcherPaused ? tx('监听已暂停', 'Watcher Paused') : tx('实时文件监听', 'Live Watcher')}
                 </span>
                 <span className="text-[12px] text-[#64748B] tabular-nums">
-                  · {tx(`${watcher?.watched_dirs.length ?? 0} 目录`, `${watcher?.watched_dirs.length ?? 0} dirs`)}
+                  · {tx(`${watcher?.watched_dirs?.length ?? 0} 目录`, `${watcher?.watched_dirs?.length ?? 0} dirs`)}
                   {' · '}
                   {formatSyncTime(watcher?.last_sync_at, lang)}
                 </span>
@@ -933,7 +934,7 @@ export function SettingsView({
         </section>
 
         {/* MCP Client Registration */}
-        <section className="surface-card rounded-2xl p-6 space-y-4 flex flex-col justify-between">
+        <section className="stagger-card surface-card rounded-2xl p-6 space-y-4 flex flex-col justify-between">
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -992,7 +993,7 @@ export function SettingsView({
       </div>
 
       {/* 3. Default-Collapsed Section: Advanced & Diagnostics */}
-      <section className="surface-card rounded-2xl overflow-hidden">
+      <section className="stagger-card surface-card rounded-2xl overflow-hidden">
         <button
           type="button"
           data-testid="settings-advanced-toggle"

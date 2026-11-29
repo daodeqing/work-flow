@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Eye, EyeOff, GitBranch, RefreshCw, Save } from 'lucide-react';
+import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
+import { Eye, EyeOff, RefreshCw, Save } from 'lucide-react';
+import { OssAccountTreeIcon } from '../../../assets/oss-icons';
 import { Dialog } from '../../components/Dialog';
 import { useI18n } from '../../i18n';
 import { APP_NAVIGATION_REQUEST_EVENT, type AppNavigationRequest } from '../../navigation';
@@ -8,6 +9,8 @@ import { diffPlan, draftFromBoard, resolveRoute, type RoutingDraft } from './rou
 import { PolicyStrip } from './PolicyStrip';
 import { TierLadder } from './TierLadder';
 import './RoutingPage.css';
+
+const LazyRoutingPlanKonvaMap = lazy(() => import('./RoutingPlanKonvaMap'));
 
 const ROUTING_HIDE_DISABLED_KEY = 'cpa-gui.routing-hide-disabled';
 
@@ -74,7 +77,7 @@ export function RoutingPage() {
     return { name, field, detail: t('routing.changeDetail', { from: display(change.from), to: display(change.to) }) };
   };
   return <section className="page routing-page" aria-busy={busy}>
-    <header className="routing-heading"><div><h1><GitBranch size={24} />{t('routing.title')}</h1><p>{t('routing.description')}</p></div><div className="routing-actions">
+    <header className="routing-heading"><div><h1><OssAccountTreeIcon size={24} />{t('routing.title')}</h1><p>{t('routing.description')}</p></div><div className="routing-actions">
       {diff && dirty && <details className="routing-changes"><summary className="routing-summary-pill">{t('routing.changeCount', { count: diff.changes.length })}</summary><div className="routing-change-list routing-change-list--popover">{diff.changes.map((change, index) => { const described = describeChange(change); return <div key={index}><strong>{described.name || t('routing.title')}</strong><span>{described.field}</span><span>{described.detail}</span></div>; })}</div></details>}
       <button type="button" className={`secondary-button${hideDisabled ? ' active' : ''}`} disabled={busy} onClick={toggleHideDisabled} title={t(hideDisabled ? 'routing.showDisabled' : 'routing.hideDisabled')}>{hideDisabled ? <Eye size={15} /> : <EyeOff size={15} />}<span>{t(hideDisabled ? 'routing.showDisabled' : 'routing.hideDisabled')}</span></button>
       <button type="button" className="secondary-button" disabled={busy} onClick={() => { if (!dirty || window.confirm(t('routing.leave'))) void refresh(); }}><RefreshCw size={15} />{t('routing.refresh')}</button>
@@ -92,8 +95,13 @@ export function RoutingPage() {
     {error && <p role="alert" className="routing-error">{error}</p>}
     {board?.partial.length ? <p role="alert" className="routing-error">{t('routing.partial')} ({board.partial.join(', ')})</p> : null}
     <div role="status" className="routing-status">{saved ? t('routing.saved') : dirty ? t('routing.dirty') : busy ? t('routing.loading') : ''}</div>
-    {board && plan && diff && <div className="routing-workspace"><div className="routing-board"><TierLadder board={board} draft={plan} tierPriorities={diff.tierPriorities} preview={resolveRoute(board, plan)} disabled={disabled} hideDisabled={hideDisabled} onChange={next => { if (diffPlan(board, next)) { setPlan(next); setSaved(false); setError(''); } else setError(t('routing.fixedConflict')); }} /></div>
-      <aside className="routing-aside"><PolicyStrip settings={plan.settings} disabled={disabled} onChange={settings => { setPlan({ ...plan, settings }); setSaved(false); }} /></aside>
-    </div>}
+    {board && plan && diff && <>
+      <Suspense fallback={<div style={{ height: 152 }} />}>
+        <LazyRoutingPlanKonvaMap board={board} draft={plan} tierPriorities={diff.tierPriorities} preview={resolveRoute(board, plan)} />
+      </Suspense>
+      <div className="routing-workspace"><div className="routing-board"><TierLadder board={board} draft={plan} tierPriorities={diff.tierPriorities} preview={resolveRoute(board, plan)} disabled={disabled} hideDisabled={hideDisabled} onChange={next => { if (diffPlan(board, next)) { setPlan(next); setSaved(false); setError(''); } else setError(t('routing.fixedConflict')); }} /></div>
+        <aside className="routing-aside"><PolicyStrip settings={plan.settings} disabled={disabled} onChange={settings => { setPlan({ ...plan, settings }); setSaved(false); }} /></aside>
+      </div>
+    </>}
   </section>;
 }

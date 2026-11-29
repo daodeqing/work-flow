@@ -1,4 +1,5 @@
 import { EmptyState } from '../components/EmptyState';
+import { OssScienceIcon } from '../../assets/oss-icons';
 import { Switch } from '../components/Switch';
 import { resolveApiAccessRemarks, saveApiAccessRemark } from '../services/apiAccessRemarks';
 import type { ProviderSection, ApiAccessRemarkLocator } from '../services/apiAccessRemarks';
@@ -1953,7 +1954,10 @@ function ProviderHealthDialog({ row, onClose, onModelToggle, keySelector }: Prov
     <Dialog className="model-discovery-dialog provider-health-dialog" backdropClassName="model-discovery-backdrop" labelledBy="provider-health-title" onClose={onClose} dismissOnBackdrop>
       <div className="model-discovery-header">
         <div>
-          <h2 id="provider-health-title">{t('apiAccess.health.title')}</h2>
+          <h2 id="provider-health-title" className="inline-flex items-center gap-2">
+            <OssScienceIcon size={18} />
+            {t('apiAccess.health.title')}
+          </h2>
           <span>{t('apiAccess.health.description', { provider: row.remark || row.name })}</span>
         </div>
         <button type="button" className="icon-button quiet" onClick={onClose} title={t('common.close')} aria-label={t('common.close')}>

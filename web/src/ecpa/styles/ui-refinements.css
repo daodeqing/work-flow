@@ -3,8 +3,13 @@
    ========================================================================== */
 
 @keyframes ui-view-enter {
-  from { opacity: 0; transform: translateY(4px); }
+  from { opacity: 0.25; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes ui-backdrop-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes ui-dialog-enter {
@@ -915,6 +920,7 @@ button.oauth-account-count:focus-visible {
   height: 100%;
   border-radius: inherit;
   background: var(--ui-accent);
+  transition: width 340ms var(--ease-out), background-color 200ms ease;
 }
 
 /* Agent List & Config Scrollbar Polish */
@@ -973,14 +979,45 @@ button.oauth-account-count:focus-visible {
   opacity: 1;
 }
 
+.ecpa-page-stage {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  animation: ui-view-enter var(--motion-enter) var(--ease-out);
+}
+
+.ecpa-page-stage:has(> .usage-records-page, > .plugin-resource-page) {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+}
+
+.ecpa-page-stage > :is(.usage-records-page, .plugin-resource-page) {
+  flex: 1 1 auto;
+}
+
 .content > :not([hidden]),
 [role='tabpanel']:not([hidden]) {
   animation: ui-view-enter var(--motion-enter) var(--ease-out);
 }
 
+[role='radiogroup'] > button {
+  transition:
+    background-color 160ms var(--ease-out),
+    color 160ms var(--ease-out),
+    border-color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out),
+    transform 120ms var(--ease-out);
+}
+
+[role='radiogroup'] > button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
 .config-dialog-backdrop {
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
+  animation: ui-backdrop-enter 140ms var(--ease-out);
 }
 
 .app-dialog {
@@ -1114,19 +1151,24 @@ button.oauth-account-count:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .ecpa-page-stage,
   .content > :not([hidden]),
   [role='tabpanel']:not([hidden]),
+  .config-dialog-backdrop,
   .app-dialog,
   .app-notice-entry,
   .app-notice-entry[data-closing='true'] {
     animation: none;
   }
 
+  .real-quota-track span,
+  [role='radiogroup'] > button,
   :is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger),
   :where(input, textarea) {
     transition: none;
   }
 
+  [role='radiogroup'] > button:active:not(:disabled),
   :is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger):not(:disabled, [aria-disabled='true']):active {
     transform: none;
   }

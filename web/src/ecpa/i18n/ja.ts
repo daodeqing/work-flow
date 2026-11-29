@@ -323,9 +323,9 @@ export const jaOverrides = {
   'easyMode.agent.installedBadge': 'この端末にインストール済み',
   'easyMode.agent.notDetected': '未検出',
   'easyMode.agent.chooseModel': '使用するモデルを選択',
-  'easyMode.agent.applyConfig': '⚡ 設定を適用',
+  'easyMode.agent.applyConfig': '設定を適用',
   'easyMode.agent.applySuccess': '設定を適用しました',
-  'easyMode.agent.launchClient': '🚀 クライアントを起動 / ターミナルを開く',
+  'easyMode.agent.launchClient': 'クライアントを起動 / ターミナルを開く',
   'easyMode.agent.launching': '起動中…',
   'easyMode.complete.title': '設定完了！',
   'easyMode.apiCopy.desc': 'OpenAI / Claude / Gemini プロトコルに対応するツールにローカルプロキシのアドレスを入力して利用することもできます。',
@@ -2592,4 +2592,6 @@ export const jaOverrides = {
   'ecpaPlugins.copied': 'コピーしました',
   'ecpaPlugins.emptyFiltered': '一致するプラグインはありません',
   'ecpaPlugins.clearFilters': 'フィルターを解除',
+  'common.success': '成功',
+  'common.error': 'エラー',
 } satisfies Record<MessageKey, string>;

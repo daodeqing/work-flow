@@ -134,6 +134,7 @@ import { useConfirmation } from '../components/ConfirmationDialog';
 import { requestAppNavigation } from '../navigation';
 import { Select } from '../components/Select';
 import { ClaudeResponseLanguage } from './ClaudeResponseLanguage';
+import '../components/BrandIcon.css';
 
 const setupErrors: Record<string, MessageKey> = {
   COPILOT_SETUP_REQUIRED: 'agents.copilotSetup.required',
@@ -231,6 +232,8 @@ type AgentDefinition = {
   id: AgentClientId;
   name: string;
   icon?: string;
+  monochrome?: boolean;
+  lightBadge?: boolean;
   Icon?: ComponentType<{ size?: number; 'aria-hidden'?: boolean }>;
   descriptionKey: 'agents.description.copilotCli' | 'agents.description.vscodeCopilot' | 'agents.description.claudeCode' | 'agents.description.claudeDesktop' | 'agents.description.codex' | 'agents.description.opencode' | 'agents.description.openclaw' | 'agents.description.hermes' | 'agents.description.deepseekHarness' | 'agents.description.zcode' | 'agents.description.workbuddy' | 'agents.description.antigravityCli' | 'agents.description.kimiCode' | 'agents.description.grokBuild' | 'agents.description.omp' | 'agents.description.pi';
 };
@@ -272,28 +275,32 @@ export const agentDefinitions: AgentDefinition[] = [
     id: 'opencode',
     name: 'OpenCode',
     icon: opencodeIcon,
+    monochrome: true,
     descriptionKey: 'agents.description.opencode',
   },
   {
     id: 'omp',
     name: 'Oh My Pi',
     icon: piIcon,
+    monochrome: true,
     descriptionKey: 'agents.description.omp',
   },
   {
     id: 'pi',
     name: 'Pi',
     icon: piIcon,
+    monochrome: true,
     descriptionKey: 'agents.description.pi',
   },
   {
     id: 'grok-build',
     name: 'Grok Build',
     icon: grokIcon,
+    monochrome: true,
     descriptionKey: 'agents.description.grokBuild',
   },
-  { id: 'copilot-cli', name: 'Copilot CLI', Icon: Bot, descriptionKey: 'agents.description.copilotCli' },
-  { id: 'vscode-copilot', name: 'VSCode Copilot', icon: copilotIcon, descriptionKey: 'agents.description.vscodeCopilot' },
+  { id: 'copilot-cli', name: 'Copilot CLI', icon: copilotIcon, monochrome: true, descriptionKey: 'agents.description.copilotCli' },
+  { id: 'vscode-copilot', name: 'VSCode Copilot', icon: copilotIcon, monochrome: true, descriptionKey: 'agents.description.vscodeCopilot' },
   { id: 'antigravity-cli', name: 'Antigravity CLI', icon: antigravityIcon, descriptionKey: 'agents.description.antigravityCli' },
   {
     id: 'workbuddy',
@@ -311,6 +318,7 @@ export const agentDefinitions: AgentDefinition[] = [
     id: 'kimi-code',
     name: 'Kimi Code',
     icon: kimiIcon,
+    lightBadge: true,
     descriptionKey: 'agents.description.kimiCode',
   },
   {
@@ -521,7 +529,15 @@ const writeAgentLaunchDirectoryHistory = (history: AgentLaunchDirectoryHistory) 
 
 export function AgentMark({ definition, size = 26 }: { definition: AgentDefinition; size?: number }) {
   if (definition.icon) {
-    return <img src={definition.icon} alt="" className="provider-logo" />;
+    return (
+      <img
+        src={definition.icon}
+        alt=""
+        className="provider-logo"
+        data-brand-monochrome={definition.monochrome ? 'true' : undefined}
+        data-brand-light-badge={definition.lightBadge ? 'true' : undefined}
+      />
+    );
   }
   const Icon = definition.Icon ?? Bot;
   return <Icon size={size} aria-hidden />;

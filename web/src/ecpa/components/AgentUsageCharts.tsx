@@ -1,4 +1,6 @@
-import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
+import { animate, stagger } from 'animejs';
+import Ola from 'ola';
 import { EmptyState } from './EmptyState';
 import { useI18n } from '../i18n';
 import {
@@ -142,7 +144,7 @@ export function AgentUsageChart({ view, metric, report, groupBy, locale, seriesL
     }));
     content = (
       <>
-        <BarChart bars={bars} max={stack.max} metric={metric} kind={report.bucket} width={width} label={t('usage.agentUsage.view.trend')} />
+        <BarChart bars={bars} max={stack.max} metric={metric} chartMode={view} kind={report.bucket} width={width} label={t('usage.agentUsage.view.trend')} />
         <ChartLegend keys={stack.keys} label={label} color={seriesColor} />
       </>
     );
@@ -161,7 +163,7 @@ export function AgentUsageChart({ view, metric, report, groupBy, locale, seriesL
     const max = peakValue(rows.map((row) => row.input + row.output + row.cacheRead + row.cacheCreation));
     content = (
       <>
-        <BarChart bars={bars} max={max} metric="totalTokens" kind={report.bucket} width={width} label={t('usage.agentUsage.view.structure')} />
+        <BarChart bars={bars} max={max} metric="totalTokens" chartMode={view} kind={report.bucket} width={width} label={t('usage.agentUsage.view.structure')} />
         <ChartLegend keys={[...kinds]} label={(key) => t(`usage.agentUsage.token.${key as (typeof kinds)[number]}`)}
           color={(key) => STRUCTURE_COLORS[kinds.indexOf(key as (typeof kinds)[number])]} />
       </>
@@ -171,15 +173,31 @@ export function AgentUsageChart({ view, metric, report, groupBy, locale, seriesL
   return <div className="agent-usage-chart" ref={plotRef} data-view={view}>{content}</div>;
 }
 
-function BarChart({ bars, max, metric, kind, width, label }: {
+type OlaMultiHandle<K extends string> = Record<K, number> & {
+  get: (name: K, now?: Date) => number;
+  set: (values: Record<K, number>, time?: number) => void;
+};
+
+function prefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+function BarChart({ bars, max, metric, chartMode, kind, width, label }: {
   bars: Bar[];
   max: number;
   metric: AgentUsageMetric;
+  chartMode: AgentUsageView;
   kind: AgentUsageReport['bucket'];
   width: number;
   label: string;
 }) {
   const [active, setActive] = useState<number | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
+  const highlightRef = useRef<SVGRectElement>(null);
+  const scrubberRef = useRef<OlaMultiHandle<'x' | 'alpha'> | null>(null);
+  const scrubberTargetRef = useRef({ x: 0, alpha: 0 });
+  const scrubberRafRef = useRef<number | null>(null);
   const height = Math.round(Math.max(220, Math.min(320, width * 0.2)));
   const baseline = height - 24;
   const sparse = bars.length <= SPARSE_BARS;
@@ -201,6 +219,87 @@ function BarChart({ bars, max, metric, kind, width, label }: {
     rows: activeBar.segments.filter((segment) => segment.value > 0).reverse()
       .map((segment) => ({ label: segment.label, value: valueText(segment.value, metric), color: segment.color })),
   } : null;
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || prefersReducedMotion()) return;
+    const stacks = Array.from(svg.querySelectorAll<SVGGElement>('.agent-usage-bar-stack'));
+    if (stacks.length === 0) return;
+    stacks.forEach((stack) => {
+      stack.style.transformBox = 'view-box';
+      stack.style.transformOrigin = `0px ${baseline}px`;
+    });
+    const anim = animate(stacks, {
+      scaleY: [0.2, 1],
+      opacity: [0.35, 1],
+      duration: 300,
+      delay: stagger(10, { from: 'first' }),
+      ease: 'outCubic',
+    });
+    return () => {
+      anim.pause();
+      stacks.forEach((stack) => {
+        stack.style.transform = '';
+        stack.style.opacity = '';
+      });
+    };
+  }, [bars.length, baseline, metric, kind, chartMode]);
+
+  useEffect(() => {
+    const startLoop = () => {
+      if (scrubberRafRef.current !== null) return;
+      const tick = () => {
+        const sp = scrubberRef.current;
+        if (!sp) {
+          scrubberRafRef.current = null;
+          return;
+        }
+        const cx = sp.get('x');
+        const ca = sp.get('alpha');
+        if (highlightRef.current) {
+          highlightRef.current.setAttribute('x', cx.toFixed(1));
+          highlightRef.current.setAttribute('opacity', ca.toFixed(3));
+        }
+        const tgt = scrubberTargetRef.current;
+        if (Math.abs(cx - tgt.x) < 0.35 && Math.abs(ca - tgt.alpha) < 0.01) {
+          if (highlightRef.current) {
+            highlightRef.current.setAttribute('x', tgt.x.toFixed(1));
+            highlightRef.current.setAttribute('opacity', tgt.alpha.toFixed(3));
+          }
+          scrubberRafRef.current = null;
+          return;
+        }
+        scrubberRafRef.current = window.requestAnimationFrame(tick);
+      };
+      scrubberRafRef.current = window.requestAnimationFrame(tick);
+    };
+
+    if (active !== null) {
+      const targetX = left + active * slot;
+      if (!scrubberRef.current) {
+        scrubberRef.current = Ola({ x: targetX, alpha: 0 }, 145) as unknown as OlaMultiHandle<'x' | 'alpha'>;
+      }
+      const sp = scrubberRef.current;
+      scrubberTargetRef.current = { x: targetX, alpha: 1 };
+      sp.set({ x: targetX, alpha: 1 }, prefersReducedMotion() ? 1 : 135);
+      startLoop();
+    } else if (scrubberRef.current) {
+      const sp = scrubberRef.current;
+      scrubberTargetRef.current = { ...scrubberTargetRef.current, alpha: 0 };
+      sp.set({ x: scrubberTargetRef.current.x, alpha: 0 }, prefersReducedMotion() ? 1 : 120);
+      startLoop();
+    }
+  }, [active, left, slot]);
+
+  useEffect(() => {
+    return () => {
+      if (scrubberRafRef.current !== null) {
+        window.cancelAnimationFrame(scrubberRafRef.current);
+        scrubberRafRef.current = null;
+      }
+    };
+  }, []);
+
   const move = (event: PointerEvent<SVGSVGElement>) => {
     const bounds = event.currentTarget.getBoundingClientRect();
     setActive(slotIndexAt(((event.clientX - bounds.left) / bounds.width) * width, left, plotWidth, bars.length));
@@ -218,6 +317,7 @@ function BarChart({ bars, max, metric, kind, width, label }: {
   return (
     <div className="agent-usage-plot" style={{ height: height }}>
       <svg
+        ref={svgRef}
         className="agent-usage-svg"
         viewBox={`0 0 ${width} ${height}`}
         width={width}
@@ -239,25 +339,39 @@ function BarChart({ bars, max, metric, kind, width, label }: {
             </g>
           );
         })}
-        {active !== null ? (
-          <rect className="agent-usage-highlight" x={left + active * slot} y={BAR_TOP - 4} width={slot} height={baseline - BAR_TOP + 4} rx="3" />
-        ) : null}
+        <rect
+          ref={highlightRef}
+          className="agent-usage-highlight"
+          x={left}
+          y={BAR_TOP - 4}
+          width={slot}
+          height={baseline - BAR_TOP + 4}
+          rx="3"
+          opacity={active !== null ? 1 : 0}
+        />
         {bars.map((bar, index) => {
           let cursor = 0;
           const x = left + index * slot + (slot - barWidth) / 2;
           const visible = bar.segments.filter((segment) => segment.value > 0);
           return (
             <g key={bar.bucket} className="agent-usage-bar" data-bucket={bar.bucket}>
-              {visible.map((segment, segmentIndex) => {
-                const height = scale(segment.value);
-                const y = baseline - cursor - height;
-                cursor += height;
-                const top = segmentIndex === visible.length - 1;
-                return (
-                  <rect key={segment.key} x={x} y={y} width={barWidth} height={Math.max(0.5, height)} fill={segment.color}
-                    rx={top && barWidth > 4 ? Math.min(3, barWidth / 3) : 0} />
-                );
-              })}
+              {visible.length > 0 ? (
+                <g
+                  className="agent-usage-bar-stack"
+                  style={{ transformBox: 'view-box', transformOrigin: `0px ${baseline}px` }}
+                >
+                  {visible.map((segment, segmentIndex) => {
+                    const height = scale(segment.value);
+                    const y = baseline - cursor - height;
+                    cursor += height;
+                    const top = segmentIndex === visible.length - 1;
+                    return (
+                      <rect key={segment.key} x={x} y={y} width={barWidth} height={Math.max(0.5, height)} fill={segment.color}
+                        rx={top && barWidth > 4 ? Math.min(3, barWidth / 3) : 0} />
+                    );
+                  })}
+                </g>
+              ) : null}
               {sparse && cursor > 0 ? (
                 <text className="agent-usage-bar-value" x={x + barWidth / 2} y={baseline - cursor - 6} textAnchor="middle">
                   {valueText(bar.segments.reduce((sum, segment) => sum + segment.value, 0), metric)}
@@ -325,6 +439,7 @@ function CalendarHeatmap({ report, weekdays, locale, label }: {
 }) {
   const [tip, setTip] = useState<Tip | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
   const available = useWidth(scrollRef);
   const end = localDay(new Date());
   const first = report.calendar[0]?.date ?? end;
@@ -346,6 +461,24 @@ function CalendarHeatmap({ report, weekdays, locale, label }: {
     observer.observe(node);
     return () => observer.disconnect();
   }, [grid.length]);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || prefersReducedMotion()) return;
+    const cells = Array.from(svg.querySelectorAll<SVGRectElement>('rect.agent-usage-heat'));
+    if (cells.length === 0) return;
+    const anim = animate(cells, {
+      opacity: [0.3, 1],
+      duration: 240,
+      delay: stagger(3, { from: 'last' }),
+      ease: 'outCubic',
+    });
+    return () => {
+      anim.pause();
+      cells.forEach((c) => { c.style.opacity = ''; });
+    };
+  }, [grid.length]);
+
   return (
     <div className="agent-usage-calendar">
       <svg className="agent-usage-svg" viewBox={`0 0 ${HEAT_LEFT} ${height}`} width={HEAT_LEFT} height={height} aria-hidden="true">
@@ -356,7 +489,7 @@ function CalendarHeatmap({ report, weekdays, locale, label }: {
         ))}
       </svg>
       <div className="agent-usage-plot agent-usage-scroll" ref={scrollRef} onPointerLeave={() => setTip(null)}>
-      <svg className="agent-usage-svg" viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={label}>
+      <svg ref={svgRef} className="agent-usage-svg" viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={label}>
         {grid.map((week, weekIndex) => {
           const x = weekIndex * pitch;
           const monthStart = monthStarts[weekIndex];
@@ -410,14 +543,33 @@ function HoursHeatmap({ report, weekdays, label }: {
   label: string;
 }) {
   const [tip, setTip] = useState<Tip | null>(null);
+  const svgRef = useRef<SVGSVGElement>(null);
   const grid = buildHourGrid(report.hourly);
   const thresholds = heatThresholds(grid.flat());
   const pitch = HEAT_CELL + HEAT_GAP;
   const width = HEAT_LEFT + 24 * pitch;
   const height = HEAT_TOP + 7 * pitch;
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg || prefersReducedMotion()) return;
+    const cells = Array.from(svg.querySelectorAll<SVGRectElement>('rect.agent-usage-heat'));
+    if (cells.length === 0) return;
+    const anim = animate(cells, {
+      opacity: [0.3, 1],
+      duration: 240,
+      delay: stagger(2, { from: 'first' }),
+      ease: 'outCubic',
+    });
+    return () => {
+      anim.pause();
+      cells.forEach((c) => { c.style.opacity = ''; });
+    };
+  }, [report.hourly.length]);
+
   return (
     <div className="agent-usage-plot" onPointerLeave={() => setTip(null)}>
-      <svg className="agent-usage-svg" viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={label}>
+      <svg ref={svgRef} className="agent-usage-svg" viewBox={`0 0 ${width} ${height}`} width={width} height={height} role="img" aria-label={label}>
         {[0, 6, 12, 18].map((hour) => (
           <text key={hour} className="agent-usage-axis-label" x={HEAT_LEFT + hour * pitch} y={11}>{hour}</text>
         ))}

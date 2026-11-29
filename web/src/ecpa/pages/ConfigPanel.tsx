@@ -1,4 +1,5 @@
 import { Notice } from '../components/Notice';
+import { OssBugIcon, OssCryptoKeyIcon } from '../../assets/oss-icons';
 import { EmptyState } from '../components/EmptyState';
 import { Switch } from '../components/Switch';
 import { onConfigFilesChanged } from '../services/events';
@@ -1653,7 +1654,7 @@ export function ConfigPanelPage() {
 <section id="config-native-keys" tabIndex={-1} hidden={searching || activeSubpage !== 'general'} className="panel surface-card config-keys-panel">
           <div className="config-panel-heading">
             <div className="config-heading-title">
-              <KeyRound size={18} aria-hidden="true" />
+              <OssCryptoKeyIcon size={18} aria-hidden="true" />
               <h2>{t('config.keys.title')}</h2>
             </div>
             <div className="config-heading-actions">
@@ -2748,7 +2749,7 @@ export function ConfigPanelPage() {
 <section id="config-native-logging" tabIndex={-1} hidden={searching || activeSubpage !== 'diagnostics'} className="panel surface-card config-diagnostics-panel">
           <div className="config-panel-heading">
             <div className="config-heading-title">
-              <FileText size={18} aria-hidden="true" />
+              <OssBugIcon size={18} aria-hidden="true" />
               <h2>{t('config.diagnostics.title')}</h2>
             </div>
             <div className="config-heading-actions">
