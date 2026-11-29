@@ -91,3 +91,27 @@ pub struct MemoryHitDto {
 pub struct SearchMemoryOutput {
     pub hits: Vec<MemoryHitDto>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GetWorkflowBriefInput {
+    #[serde(default)]
+    pub project_slug_or_path: Option<String>,
+    #[serde(default)]
+    pub include_experiences: Option<bool>,
+    #[serde(default)]
+    pub include_skill_hints: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GetWorkflowBriefOutput {
+    pub health_score: u8,
+    pub dominant_client: Option<String>,
+    pub dominant_model: Option<String>,
+    pub wip_summary: String,
+    pub project_slug: Option<String>,
+    pub next_steps: Vec<String>,
+    pub pinned_experiences: Vec<String>,
+    pub skill_hints: Vec<String>,
+    pub latest_advisor_summary: Option<String>,
+    pub generated_at: String,
+}

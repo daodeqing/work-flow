@@ -240,7 +240,8 @@ fn wp_mcp_stdio_protocol_and_offline_wal_fallback_subsecond() {
             "capture_idea",
             "get_project_context",
             "handoff_update",
-            "search_memory"
+            "search_memory",
+            "get_workflow_brief"
         ]
     );
 
@@ -410,4 +411,71 @@ fn wp_mcp_mock_http_chunked_and_4xx_no_fallback_and_ignores_proxy_env() {
         resps[2]["result"]["content"][0]["text"],
         "hub rejected request: project missing"
     );
+}
+
+#[test]
+fn wp_mcp_get_workflow_brief_tool_offline_sqlite() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let core = WpCore::open_with_roots(&data_dir, ClientRootsConfig::isolated_empty()).unwrap();
+    core.create_project(CreateProjectRequest {
+        name: "Brief Proj".to_string(),
+        slug: Some("brief-proj".to_string()),
+        description: Some("Testing get_workflow_brief".to_string()),
+        status: None,
+        next_action: Some("Review integration test".to_string()),
+        local_path: Some(tmp.path().to_string_lossy().into_owned()),
+        quick_commands: vec![],
+    })
+    .unwrap();
+    core.upsert_experience_card(wp_core::dto::intelligence::UpsertExperienceCardRequest {
+        category: "workflow".to_string(),
+        title: "Keep changes crisp".to_string(),
+        summary: "Run workspace test suite before merge.".to_string(),
+        evidence: vec![],
+        suggested_rule_text: None,
+        source: Some("manual".to_string()),
+        pinned: Some(true),
+    })
+    .unwrap();
+    drop(core);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_hub_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+
+    let requests = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "get_workflow_brief",
+                "arguments": {
+                    "project_slug_or_path": "brief-proj",
+                    "include_experiences": true,
+                    "include_skill_hints": true
+                }
+            }
+        }),
+    ];
+
+    let (resps, _stderr, _) =
+        spawn_wp_mcp_and_communicate(&data_dir, &closed_hub_url, &requests, &[]);
+    assert_eq!(resps.len(), 2);
+    assert_eq!(resps[1]["result"]["isError"], false);
+    assert_eq!(
+        resps[1]["result"]["structuredContent"]["project_slug"],
+        "brief-proj"
+    );
+    let exps = resps[1]["result"]["structuredContent"]["pinned_experiences"]
+        .as_array()
+        .unwrap();
+    assert!(!exps.is_empty());
 }

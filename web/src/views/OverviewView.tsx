@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { hubApi, openExternalUrl } from '../api/client';
+import { intelligenceApi } from '../api/intelligence';
 import {
   AchievementBadge,
   formatAchievementRefBadge,
@@ -50,6 +51,7 @@ import type {
   GlobalAnalyticsDto,
   GlobalShippedPulseDto,
   ProjectDto,
+  ProjectHoverTagDto,
   ProjectStatus,
 } from '../types/api';
 import {
@@ -116,8 +118,21 @@ export function OverviewView({
 
   const rootRef = useRef<HTMLDivElement>(null);
   const shippedPulseRef = useRef<HTMLElement>(null);
+  const hoverTagsLoadedRef = useRef(false);
+  const [projectTags, setProjectTags] = useState<Record<string, ProjectHoverTagDto>>({});
   // Subtle initial entrance on mount only — never re-fade cards on filter/sort clicks
   useCardStagger(rootRef, '.stagger-card', 'overview');
+
+  const handleHoverProjectNode = () => {
+    if (hoverTagsLoadedRef.current) return;
+    hoverTagsLoadedRef.current = true;
+    void intelligenceApi
+      .getProjectHoverTags()
+      .then(setProjectTags)
+      .catch(() => {
+        hoverTagsLoadedRef.current = false;
+      });
+  };
 
   const disambiguationMap = useMemo(
     () => buildProjectDisambiguationMap(projects),
@@ -339,6 +354,7 @@ export function OverviewView({
       <WorkflowFlowMap
         projects={projects}
         disambiguationMap={disambiguationMap}
+        projectTags={projectTags}
         statusCounts={statusCounts}
         inboxIdeas={inboxIdeas}
         stalledProjects={stalledProjects}
@@ -352,6 +368,7 @@ export function OverviewView({
         refreshPulseKey={refreshPulseKey}
         onSelectStatus={setStatusFilter}
         onOpenProject={onOpenProject}
+        onHoverProjectNode={handleHoverProjectNode}
         onGoBoard={onGoBoard}
         onGoIdeas={onGoIdeas}
         onOpenDiscovery={onOpenDiscovery}

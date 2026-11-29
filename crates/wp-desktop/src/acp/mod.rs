@@ -68,13 +68,13 @@ pub(crate) struct AcpStatus {
     authenticated: bool,
     busy: bool,
     operation: String,
-    models: Vec<AcpModel>,
-    selected_model: String,
+    pub(crate) models: Vec<AcpModel>,
+    pub(crate) selected_model: String,
     error: Option<String>,
     latest_probe: Option<ProbeResult>,
-    upstream_enabled: bool,
-    upstream_url: Option<String>,
-    accounts: Vec<accounts::Account>,
+    pub(crate) upstream_enabled: bool,
+    pub(crate) upstream_url: Option<String>,
+    pub(crate) accounts: Vec<accounts::Account>,
     active_account: String,
     pool_settings: request_pool::PoolSettings,
     active_requests: usize,
@@ -84,7 +84,7 @@ pub(crate) struct AcpStatus {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct AcpModel {
-    id: String,
+    pub(crate) id: String,
     name: String,
     #[serde(default, rename = "reasoningLevels")]
     reasoning_levels: Vec<String>,
@@ -194,7 +194,13 @@ impl AcpState {
             let model_count = rt
                 .map(|r| r.models.len())
                 .filter(|&count| count > 0)
-                .unwrap_or_else(|| if is_active_auth { status.models.len() } else { 0 });
+                .unwrap_or_else(|| {
+                    if is_active_auth {
+                        status.models.len()
+                    } else {
+                        0
+                    }
+                });
             snapshots.insert(
                 id.clone(),
                 AccountRuntimeSnapshot {
@@ -260,7 +266,8 @@ impl AcpState {
                 }
             }
         };
-        let active_enabled = status.accounts.is_empty() || enabled_ids.contains(&status.active_account);
+        let active_enabled =
+            status.accounts.is_empty() || enabled_ids.contains(&status.active_account);
         if status.authenticated && active_enabled {
             push_models(&status.models);
         }
@@ -726,16 +733,26 @@ pub(crate) async fn add_acp_account(
         let result = (|| {
             // Terminal authentication is not an ACP authenticate RPC. Use the
             // fixed official invocation, then reconnect to the same profile.
-            let login =
-                manual_auth::TerminalLogin::resolve(&executable, &directory, &proxy, &guard.cancel)?;
+            let login = manual_auth::TerminalLogin::resolve(
+                &executable,
+                &directory,
+                &proxy,
+                &guard.cancel,
+            )?;
             let command = login.command(&executable, &directory, &proxy)?;
-            let identity = state.manual_auth.run(command, &pending.id, &guard.cancel, |link| {
-                on_link.send(link).map_err(|_| String::from(manual_auth::FAILED))
-            })?;
+            let identity = state
+                .manual_auth
+                .run(command, &pending.id, &guard.cancel, |link| {
+                    on_link
+                        .send(link)
+                        .map_err(|_| String::from(manual_auth::FAILED))
+                })?;
             accounts::require_isolated_token(&directory)?;
             let mut client = rpc::Client::spawn(&executable, &directory, &proxy)?;
             let replace_id = replacement.as_ref().map(|(account, _)| account.id.as_str());
-            let activate = replacement.as_ref().is_none_or(|(_, was_active)| *was_active);
+            let activate = replacement
+                .as_ref()
+                .is_none_or(|(_, was_active)| *was_active);
             finish_manual_add_ex(
                 state.inner(),
                 &root,
@@ -751,20 +768,28 @@ pub(crate) async fn add_acp_account(
         let result = if let Err(error) = result {
             let error = match pending.rollback() {
                 Ok(()) => error,
-                Err(cleanup) => format!("{error}; pending login data could not be isolated: {cleanup}"),
+                Err(cleanup) => {
+                    format!("{error}; pending login data could not be isolated: {cleanup}")
+                }
             };
             record_error(state.inner(), &error);
             Err(error)
-        } else { Ok(()) };
+        } else {
+            Ok(())
+        };
         drop(guard);
         result?;
         get_acp_status(app.clone(), app.state::<AcpState>())
-    }).await.map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 pub(crate) fn submit_acp_account_authorization(
-    state: tauri::State<'_, AcpState>, attempt: String, response: String,
+    state: tauri::State<'_, AcpState>,
+    attempt: String,
+    response: String,
 ) -> Result<(), String> {
     state.manual_auth.submit(&attempt, &response)
 }
@@ -1513,7 +1538,8 @@ async fn connect(
                         reset_account_for(state.inner(), &active_id),
                     );
                 } else {
-                    result = combine_account_errors(result, reset_active_status_only(state.inner()));
+                    result =
+                        combine_account_errors(result, reset_active_status_only(state.inner()));
                 }
                 result = combine_account_errors(result, sync_account_models(state.inner()));
             }
@@ -1755,9 +1781,12 @@ pub(crate) async fn test_acp_connection(
         .find(|account| account.id == target_id)
         .ok_or("Unknown ACP account")?;
     let target_profile = accounts::directory(&root, &target_id)?;
-    let model = model
-        .filter(|m| !m.trim().is_empty())
-        .unwrap_or_else(|| app.state::<AcpState>().snapshot().map(|s| s.selected_model).unwrap_or_default());
+    let model = model.filter(|m| !m.trim().is_empty()).unwrap_or_else(|| {
+        app.state::<AcpState>()
+            .snapshot()
+            .map(|s| s.selected_model)
+            .unwrap_or_default()
+    });
     let global_proxy = app.state::<crate::GuiConfigState>().snapshot()?.proxy_url;
     let proxy = accounts::resolve_proxy(target_account.proxy_url.as_deref(), &global_proxy);
     tauri::async_runtime::spawn_blocking(move || {

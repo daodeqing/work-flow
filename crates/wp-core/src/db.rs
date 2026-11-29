@@ -15,6 +15,7 @@ const MIGRATION_0007_SQL: &str = include_str!("../migrations/0007_daily_client_s
 const MIGRATION_0008_SQL: &str = include_str!("../migrations/0008_sessions_parser_version.sql");
 const MIGRATION_0009_SQL: &str = include_str!("../migrations/0009_project_milestones.sql");
 const MIGRATION_0010_SQL: &str = include_str!("../migrations/0010_github_integration.sql");
+const MIGRATION_0011_SQL: &str = include_str!("../migrations/0011_workflow_intelligence.sql");
 
 pub fn open_connection(db_path: &Path) -> WpResult<Connection> {
     if let Some(parent) = db_path.parent() {
@@ -199,6 +200,19 @@ pub fn run_migrations(conn: &Connection) -> WpResult<()> {
             let now = Utc::now().to_rfc3339();
             conn.execute(
                 "INSERT INTO schema_migrations(version, name, applied_at) VALUES (10, '0010_github_integration', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m13: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 11",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m13 == 0 {
+            conn.execute_batch(MIGRATION_0011_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (11, '0011_workflow_intelligence', ?1)",
                 [now],
             )?;
         }

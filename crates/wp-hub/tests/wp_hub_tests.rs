@@ -4882,3 +4882,73 @@ async fn tauri_cors_origins_and_recent_achievements_open_prs_refresh() {
     assert_eq!(st, StatusCode::OK);
     assert!(ga["client_activity_14d"].is_array());
 }
+
+#[tokio::test]
+async fn hub_intelligence_advisor_dev_ports_and_mcp_workflow_brief() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(&data_dir, roots).unwrap();
+    let proj = core
+        .create_project(wp_core::dto::projects::CreateProjectRequest {
+            name: "Intel Alpha".to_string(),
+            slug: Some("intel-alpha".to_string()),
+            description: Some("Intelligence test project".to_string()),
+            status: None,
+            next_action: Some("Ship v1".to_string()),
+            local_path: Some(tmp.path().to_string_lossy().into_owned()),
+            quick_commands: vec![],
+        })
+        .unwrap();
+    let state = AppState::new(core, None, true);
+    let app = build_router(state);
+
+    for (method, path, body) in [
+        (Method::GET, "/api/v1/intelligence/habits?days=30", None),
+        (Method::GET, "/api/v1/intelligence/project-tags", None),
+        (Method::GET, "/api/v1/intelligence/skills/audit", None),
+        (Method::GET, "/api/v1/intelligence/instructions/audit", None),
+        (Method::GET, "/api/v1/intelligence/portfolio", None),
+        (
+            Method::GET,
+            &format!("/api/v1/intelligence/projects/{}/worktrees", proj.id),
+            None,
+        ),
+        (Method::GET, "/api/v1/intelligence/retro?days=7", None),
+        (Method::GET, "/api/v1/system/dev-ports", None),
+        (
+            Method::POST,
+            "/api/v1/intelligence/advisor/context",
+            Some(json!({ "scenario": "global", "budget_mode": "compact" })),
+        ),
+    ] {
+        let (st, val) = send_req(&app, method, path, body).await;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "expected 200 on {path}, got {st}: {val}"
+        );
+    }
+
+    let (st_mcp, mcp_res) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "tools/call",
+            "params": {
+                "name": "get_workflow_brief",
+                "arguments": { "project_slug_or_path": "intel-alpha", "include_experiences": true, "include_skill_hints": true }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_mcp, StatusCode::OK);
+    assert_eq!(mcp_res["result"]["isError"], false);
+    assert_eq!(
+        mcp_res["result"]["structuredContent"]["project_slug"],
+        "intel-alpha"
+    );
+}

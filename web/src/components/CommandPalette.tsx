@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEven
 import {
   Activity,
   ArrowRight,
+  Bot,
   Copy,
   FileCode2,
   FileText,
@@ -27,6 +28,7 @@ export type DesktopTab =
   | 'analytics'
   | 'board'
   | 'ideas'
+  | 'advisor'
   | 'ecpa'
   | 'settings';
 
@@ -52,6 +54,8 @@ interface CommandPaletteProps {
   onInspectSkill?: (slug: string) => void;
   onSelectProject: (project: ProjectDto) => void;
   onOpenDiscovery: () => void;
+  onOpenAdvisorDrawer?: () => void;
+  onOpenMiniHud?: () => void;
   onIdeasChanged: () => void;
   onNotice: (msg: string) => void;
 }
@@ -69,6 +73,8 @@ export function CommandPalette({
   onInspectSkill,
   onSelectProject,
   onOpenDiscovery,
+  onOpenAdvisorDrawer,
+  onOpenMiniHud,
   onIdeasChanged,
   onNotice,
 }: CommandPaletteProps) {
@@ -88,6 +94,8 @@ export function CommandPalette({
           onInspectSkill={onInspectSkill}
           onSelectProject={onSelectProject}
           onOpenDiscovery={onOpenDiscovery}
+          onOpenAdvisorDrawer={onOpenAdvisorDrawer}
+          onOpenMiniHud={onOpenMiniHud}
           onIdeasChanged={onIdeasChanged}
           onNotice={onNotice}
         />
@@ -108,6 +116,8 @@ function CommandPaletteModal({
   onInspectSkill,
   onSelectProject,
   onOpenDiscovery,
+  onOpenAdvisorDrawer,
+  onOpenMiniHud,
   onIdeasChanged,
   onNotice,
 }: Omit<CommandPaletteProps, 'open'>) {
@@ -218,6 +228,36 @@ function CommandPaletteModal({
         run: () => {
           setCaptureMode(true);
           setErrorMsg(null);
+        },
+      },
+      {
+        id: 'open-advisor-tab',
+        label: tx('AI 参谋工作台', 'AI Advisor View'),
+        detail: tx('习惯 · 技能口碑 · 指令审计 · 复盘', 'Habits, Skills, Rules, Retro'),
+        kind: 'nav',
+        run: () => {
+          onClose();
+          onNavigate('advisor');
+        },
+      },
+      {
+        id: 'open-advisor-drawer',
+        label: tx('AI 只读参谋抽屉', 'AI Advisor Drawer'),
+        detail: 'Ctrl+J',
+        kind: 'action',
+        run: () => {
+          onClose();
+          onOpenAdvisorDrawer?.();
+        },
+      },
+      {
+        id: 'open-mini-hud',
+        label: tx('迷你控制台 HUD', 'Mini HUD'),
+        detail: 'Ctrl+Shift+Space',
+        kind: 'action',
+        run: () => {
+          onClose();
+          onOpenMiniHud?.();
         },
       },
     ];
@@ -372,8 +412,10 @@ function CommandPaletteModal({
     onNavigate,
     onNavigateEcpa,
     onNotice,
+    onOpenAdvisorDrawer,
     onOpenClientInstructions,
     onOpenDiscovery,
+    onOpenMiniHud,
     onOpenSkillCreator,
     onSelectProject,
     projects,

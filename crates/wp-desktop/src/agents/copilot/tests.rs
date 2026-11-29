@@ -4,22 +4,46 @@ use super::*;
 fn copilot_vscode_template_rejects_missing_or_rotated_credentials_without_writes() {
     let home = Home::new();
     let path = copilot_config_paths(AgentClient::VscodeCopilot, &home.0).remove(0);
-    let template = |key: &str| build_copilot_updates(AgentClient::VscodeCopilot, &home.0,
-        "http://127.0.0.1:8317/v1", key, "model", &[], true);
-    assert_eq!(template("first-key").err().as_deref(), Some("COPILOT_SETUP_REQUIRED"));
+    let template = |key: &str| {
+        build_copilot_updates(
+            AgentClient::VscodeCopilot,
+            &home.0,
+            "http://127.0.0.1:8317/v1",
+            key,
+            "model",
+            &[],
+            true,
+        )
+    };
+    assert_eq!(
+        template("first-key").err().as_deref(),
+        Some("COPILOT_SETUP_REQUIRED")
+    );
     assert!(!path.exists());
     let cache = path.parent().unwrap().join("ezcpa-copilot/credential.json");
-    home.save(&cache, &json!({"keyHash": sha256_bytes(b"first-key"),
-        "secretReference": "${input:chat.lm.secret.first}"}));
+    home.save(
+        &cache,
+        &json!({"keyHash": sha256_bytes(b"first-key"),
+        "secretReference": "${input:chat.lm.secret.first}"}),
+    );
     let updates = template("first-key").unwrap();
-    home.save(&path, &serde_json::from_str::<Value>(&updates[0].after).unwrap());
+    home.save(
+        &path,
+        &serde_json::from_str::<Value>(&updates[0].after).unwrap(),
+    );
     let before = fs::read(&path).unwrap();
     let cache_before = fs::read(&cache).unwrap();
-    assert_eq!(template("rotated-key").err().as_deref(), Some("COPILOT_SETUP_REQUIRED"));
+    assert_eq!(
+        template("rotated-key").err().as_deref(),
+        Some("COPILOT_SETUP_REQUIRED")
+    );
     assert_eq!(fs::read(&path).unwrap(), before);
     assert_eq!(fs::read(&cache).unwrap(), cache_before);
-    home.save(&cache, &json!({"keyHash": sha256_bytes(b"rotated-key"),
-        "secretReference": "${input:chat.lm.secret.rotated}"}));
+    home.save(
+        &cache,
+        &json!({"keyHash": sha256_bytes(b"rotated-key"),
+        "secretReference": "${input:chat.lm.secret.rotated}"}),
+    );
     let updated: Value = serde_json::from_str(&template("rotated-key").unwrap()[0].after).unwrap();
     assert_eq!(updated[0]["apiKey"], "${input:chat.lm.secret.rotated}");
     assert_eq!(fs::read(&path).unwrap(), before);
@@ -194,10 +218,13 @@ fn copilot_helper_uses_environment_without_putting_key_in_arguments() {
         "--verbose".into(),
         "--verbose".into(),
     ];
-    let mut command = copilot_helper_command(&args).unwrap();
+    let command = copilot_helper_command(&args).unwrap();
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
-        args.iter().skip(4).map(|value| value.as_os_str()).collect::<Vec<_>>()
+        args.iter()
+            .skip(4)
+            .map(|value| value.as_os_str())
+            .collect::<Vec<_>>()
     );
     let environment = command
         .get_envs()
@@ -216,12 +243,25 @@ fn copilot_helper_uses_environment_without_putting_key_in_arguments() {
     );
     #[cfg(unix)]
     {
-        let expected = args.iter().skip(4).map(|value| value.to_str().unwrap().to_string())
-            .chain(["model with spaces".into(), "fixture-key".into(), "unset".into()]).collect::<Vec<_>>();
+        let expected = args
+            .iter()
+            .skip(4)
+            .map(|value| value.to_str().unwrap().to_string())
+            .chain([
+                "model with spaces".into(),
+                "fixture-key".into(),
+                "unset".into(),
+            ])
+            .collect::<Vec<_>>();
         let output = command.output().unwrap();
         assert!(output.status.success());
-        let received = output.stdout.strip_suffix(&[0]).unwrap().split(|byte| *byte == 0)
-            .map(|value| String::from_utf8(value.to_vec()).unwrap()).collect::<Vec<_>>();
+        let received = output
+            .stdout
+            .strip_suffix(&[0])
+            .unwrap()
+            .split(|byte| *byte == 0)
+            .map(|value| String::from_utf8(value.to_vec()).unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(received, expected);
     }
 }
@@ -299,20 +339,56 @@ fn copilot_detection_separates_vscode_installation_from_chat_plugin() {
 fn copilot_native_credential_rotation_and_template_preserve_user_models() {
     let home = Home::new();
     let path = copilot_config_paths(AgentClient::VscodeCopilot, &home.0).remove(0);
-    let cache = path.parent().unwrap().join("ezcpa-copilot").join("credential.json");
+    let cache = path
+        .parent()
+        .unwrap()
+        .join("ezcpa-copilot")
+        .join("credential.json");
     let reference = "${input:chat.lm.secret.fixture-native}";
-    home.save(&cache, &json!({"keyHash": sha256_bytes(b"fixture-key"), "secretReference": reference}));
-    home.save(&path, &json!([{"vendor": "ollama", "name": "Keep me", "models": []}]));
+    home.save(
+        &cache,
+        &json!({"keyHash": sha256_bytes(b"fixture-key"), "secretReference": reference}),
+    );
+    home.save(
+        &path,
+        &json!([{"vendor": "ollama", "name": "Keep me", "models": []}]),
+    );
     home.apply(AgentClient::VscodeCopilot, "native-model");
     let content = read_optional_text(&path).unwrap().unwrap();
     assert!(!content.contains("fixture-key"));
     let root = read_groups(&path, Some(&content)).unwrap();
     assert_eq!(root[1]["apiKey"], reference);
-    assert!(inspect_copilot_config(AgentClient::VscodeCopilot, &[path.clone()], 8317, "fixture-key").unwrap().0);
-    assert!(!inspect_copilot_config(AgentClient::VscodeCopilot, &[path.clone()], 8317, "rotated-key").unwrap().0);
+    assert!(
+        inspect_copilot_config(
+            AgentClient::VscodeCopilot,
+            &[path.clone()],
+            8317,
+            "fixture-key"
+        )
+        .unwrap()
+        .0
+    );
+    assert!(
+        !inspect_copilot_config(
+            AgentClient::VscodeCopilot,
+            &[path.clone()],
+            8317,
+            "rotated-key"
+        )
+        .unwrap()
+        .0
+    );
     assert!(setup::cached_vscode_secret(&path, "rotated-key").is_none());
-    let updates = build_copilot_updates(AgentClient::VscodeCopilot, &home.0,
-        "http://127.0.0.1:8317/v1", "fixture-key", "new-model", &[], true).unwrap();
+    let updates = build_copilot_updates(
+        AgentClient::VscodeCopilot,
+        &home.0,
+        "http://127.0.0.1:8317/v1",
+        "fixture-key",
+        "new-model",
+        &[],
+        true,
+    )
+    .unwrap();
     let updated = read_groups(&path, Some(&updates[0].after)).unwrap();
     assert_eq!(updated[0], root[0]);
     assert_eq!(updated[1]["apiKey"], reference);
@@ -328,17 +404,33 @@ fn copilot_windows_status_never_executes_wrappers_even_on_repeated_failure() {
     let exe = root.join("Code.exe");
     fs::create_dir_all(cli.parent().unwrap()).unwrap();
     let marker = home.0.join("unexpected-launch");
-    fs::write(&cli, format!("@echo off\r\necho launched>\"{}\"\r\n", marker.display())).unwrap();
+    fs::write(
+        &cli,
+        format!("@echo off\r\necho launched>\"{}\"\r\n", marker.display()),
+    )
+    .unwrap();
     fs::write(&exe, "not executable").unwrap();
     let app = root.join("resources/app");
-    home.save(&app.join("product.json"), &json!({"applicationName":"code"}));
+    home.save(
+        &app.join("product.json"),
+        &json!({"applicationName":"code"}),
+    );
     home.save(&app.join("package.json"), &json!({"version":"1.142.0"}));
     let package = app.join("extensions/copilot/package.json");
-    home.save(&package, &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.69.0"}));
+    home.save(
+        &package,
+        &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.69.0"}),
+    );
     for path in [&exe, &cli] {
         for _ in 0..2 {
             let status = inspect_agent_config_with_executables(
-                AgentClient::VscodeCopilot, &home.0, 8317, "fixture", Some(path), None);
+                AgentClient::VscodeCopilot,
+                &home.0,
+                8317,
+                "fixture",
+                Some(path),
+                None,
+            );
             assert_eq!(status.app_version.as_deref(), Some("1.142.0"));
             assert_eq!(status.plugin_version.as_deref(), Some("0.69.0"));
             assert!(status.installed);
@@ -356,9 +448,19 @@ fn copilot_windows_status_never_executes_wrappers_even_on_repeated_failure() {
 fn copilot_metadata_reads_macos_and_linux_layouts_without_executing() {
     let home = Home::new();
     for (directory, gui_path, cli_path, app_path) in [
-        ("mac/Visual Studio Code.app", "Contents/MacOS/Electron", "Contents/Resources/app/bin/code", "Contents/Resources/app"),
+        (
+            "mac/Visual Studio Code.app",
+            "Contents/MacOS/Electron",
+            "Contents/Resources/app/bin/code",
+            "Contents/Resources/app",
+        ),
         ("linux/usr/share/code", "code", "bin/code", "resources/app"),
-        ("linux-tar/VSCode-linux-x64", "code", "bin/code", "resources/app"),
+        (
+            "linux-tar/VSCode-linux-x64",
+            "code",
+            "bin/code",
+            "resources/app",
+        ),
     ] {
         let root = home.0.join(directory);
         let app = root.join(app_path);
@@ -369,25 +471,41 @@ fn copilot_metadata_reads_macos_and_linux_layouts_without_executing() {
         for path in [&gui, &cli] {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, &script).unwrap();
-            #[cfg(unix)] {
+            #[cfg(unix)]
+            {
                 use std::os::unix::fs::PermissionsExt;
                 fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
             }
         }
-        home.save(&app.join("product.json"), &json!({"applicationName":"code"}));
+        home.save(
+            &app.join("product.json"),
+            &json!({"applicationName":"code"}),
+        );
         home.save(&app.join("package.json"), &json!({"version":"1.142.0"}));
-        home.save(&app.join("extensions/copilot/package.json"),
-            &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.70.0"}));
+        home.save(
+            &app.join("extensions/copilot/package.json"),
+            &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.70.0"}),
+        );
         for path in [&gui, &cli] {
             for _ in 0..2 {
-                assert_eq!(read_vscode_version(path, &home.0).as_deref(), Some("1.142.0"));
-                assert_eq!(read_vscode_copilot_version(path, &home.0).as_deref(), Some("0.70.0"));
+                assert_eq!(
+                    read_vscode_version(path, &home.0).as_deref(),
+                    Some("1.142.0")
+                );
+                assert_eq!(
+                    read_vscode_copilot_version(path, &home.0).as_deref(),
+                    Some("0.70.0")
+                );
             }
         }
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             let link = root.join("code-link");
             std::os::unix::fs::symlink(&cli, &link).unwrap();
-            assert_eq!(read_vscode_version(&link, &home.0).as_deref(), Some("1.142.0"));
+            assert_eq!(
+                read_vscode_version(&link, &home.0).as_deref(),
+                Some("1.142.0")
+            );
         }
         fs::write(app.join("product.json"), "invalid JSON").unwrap();
         for _ in 0..2 {
@@ -401,19 +519,34 @@ fn copilot_metadata_reads_macos_and_linux_layouts_without_executing() {
 #[test]
 fn copilot_macos_insiders_uses_adjacent_portable_extensions() {
     let home = Home::new();
-    let bundle = home.0.join("Applications/Visual Studio Code - Insiders.app");
+    let bundle = home
+        .0
+        .join("Applications/Visual Studio Code - Insiders.app");
     let exe = bundle.join("Contents/MacOS/Electron");
     fs::create_dir_all(exe.parent().unwrap()).unwrap();
     fs::write(&exe, "must not execute").unwrap();
-    home.save(&bundle.join("Contents/Resources/app/product.json"), &json!({"applicationName":"code-insiders"}));
-    let extensions = home.0.join("Applications/code-insiders-portable-data/extensions");
-    home.save(&extensions.join("extensions.json"), &json!([{
-        "identifier":{"id":"github.copilot-chat"}, "version":"0.71.0",
-        "relativeLocation":"github.copilot-chat-0.71.0"
-    }]));
-    home.save(&extensions.join("github.copilot-chat-0.71.0/package.json"),
-        &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.71.0"}));
-    assert_eq!(read_vscode_copilot_version(&exe, &home.0).as_deref(), Some("0.71.0"));
+    home.save(
+        &bundle.join("Contents/Resources/app/product.json"),
+        &json!({"applicationName":"code-insiders"}),
+    );
+    let extensions = home
+        .0
+        .join("Applications/code-insiders-portable-data/extensions");
+    home.save(
+        &extensions.join("extensions.json"),
+        &json!([{
+            "identifier":{"id":"github.copilot-chat"}, "version":"0.71.0",
+            "relativeLocation":"github.copilot-chat-0.71.0"
+        }]),
+    );
+    home.save(
+        &extensions.join("github.copilot-chat-0.71.0/package.json"),
+        &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.71.0"}),
+    );
+    assert_eq!(
+        read_vscode_copilot_version(&exe, &home.0).as_deref(),
+        Some("0.71.0")
+    );
 }
 
 #[cfg(windows)]
@@ -428,44 +561,83 @@ fn copilot_windows_metadata_selects_active_update_and_extension_registry() {
     fs::write(&cli, "@echo off\r\n\"%~dp0..\\Code - Insiders.exe\" \"%~dp0..\\0123456789\\resources\\app\\out\\cli.js\" %*\r\n").unwrap();
     let app = root.join("0123456789/resources/app");
     for path in [&app, &root.join("resources/app")] {
-        home.save(&path.join("product.json"), &json!({"applicationName":"code-insiders"}));
+        home.save(
+            &path.join("product.json"),
+            &json!({"applicationName":"code-insiders"}),
+        );
         home.save(&path.join("package.json"), &json!({"version":"1.143.0"}));
     }
-    assert_eq!(read_vscode_version(&exe, &home.0).as_deref(), Some("1.143.0"));
+    assert_eq!(
+        read_vscode_version(&exe, &home.0).as_deref(),
+        Some("1.143.0")
+    );
     let extensions = home.0.join(".vscode-insiders/extensions");
     let package = extensions.join("github.copilot-chat-0.70.0/package.json");
-    home.save(&package, &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.70.0"}));
+    home.save(
+        &package,
+        &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.70.0"}),
+    );
     assert!(read_vscode_copilot_version(&exe, &home.0).is_none());
-    home.save(&extensions.join("extensions.json"), &json!([{
-        "identifier":{"id":"GitHub.copilot-chat"}, "version":"0.70.0",
-        "relativeLocation":"github.copilot-chat-0.70.0"
-    }]));
-    assert_eq!(read_vscode_copilot_version(&exe, &home.0).as_deref(), Some("0.70.0"));
+    home.save(
+        &extensions.join("extensions.json"),
+        &json!([{
+            "identifier":{"id":"GitHub.copilot-chat"}, "version":"0.70.0",
+            "relativeLocation":"github.copilot-chat-0.70.0"
+        }]),
+    );
+    assert_eq!(
+        read_vscode_copilot_version(&exe, &home.0).as_deref(),
+        Some("0.70.0")
+    );
     // Portable installations must not borrow extensions from the user's profile.
     fs::create_dir_all(root.join("data/extensions")).unwrap();
     assert!(read_vscode_copilot_version(&exe, &home.0).is_none());
     let portable = root.join("data/extensions");
-    home.save(&portable.join("extensions.json"), &json!([{
-        "identifier":{"id":"github.copilot-chat"}, "version":"0.71.0",
-        "relativeLocation":"github.copilot-chat-0.71.0"
-    }]));
+    home.save(
+        &portable.join("extensions.json"),
+        &json!([{
+            "identifier":{"id":"github.copilot-chat"}, "version":"0.71.0",
+            "relativeLocation":"github.copilot-chat-0.71.0"
+        }]),
+    );
     let portable_package = portable.join("github.copilot-chat-0.71.0/package.json");
-    home.save(&portable_package, &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.71.0"}));
-    assert_eq!(read_vscode_copilot_version(&exe, &home.0).as_deref(), Some("0.71.0"));
+    home.save(
+        &portable_package,
+        &json!({"publisher":"GitHub","name":"copilot-chat","version":"0.71.0"}),
+    );
+    assert_eq!(
+        read_vscode_copilot_version(&exe, &home.0).as_deref(),
+        Some("0.71.0")
+    );
     fs::remove_file(portable_package).unwrap();
     assert!(read_vscode_copilot_version(&exe, &home.0).is_none());
     fs::remove_file(app.join("product.json")).unwrap();
-    assert!(read_vscode_version(&exe, &home.0).is_none(), "must not use stale root metadata");
+    assert!(
+        read_vscode_version(&exe, &home.0).is_none(),
+        "must not use stale root metadata"
+    );
 }
 
 #[test]
 fn copilot_vscode_registers_all_models_with_individual_capabilities() {
     let path = Path::new("chatLanguageModels.json");
-    let mut models = ["gpt-model", "claude-model", "gemini-model", "custom-alias", "unknown-model"]
-        .map(|name| AgentModelOption {
-            name: name.into(), alias: None, is_alias: false, context_window: None,
-            input_modalities: None, harness_metadata: None, reasoning_levels: Vec::new(),
-        }).to_vec();
+    let mut models = [
+        "gpt-model",
+        "claude-model",
+        "gemini-model",
+        "custom-alias",
+        "unknown-model",
+    ]
+    .map(|name| AgentModelOption {
+        name: name.into(),
+        alias: None,
+        is_alias: false,
+        context_window: None,
+        input_modalities: None,
+        harness_metadata: None,
+        reasoning_levels: Vec::new(),
+    })
+    .to_vec();
     models[0].context_window = Some(256_000);
     models[0].input_modalities = Some(vec!["text".into(), "image".into()]);
     models[1].context_window = Some(200_000);
@@ -477,12 +649,23 @@ fn copilot_vscode_registers_all_models_with_individual_capabilities() {
     models[3].context_window = Some(8_192);
     models[4].context_window = Some(0);
     models.push(models[0].clone());
-    let other = json!({"vendor": "openai", "name": "User provider", "models": [{"id": "user-model"}]});
+    let other =
+        json!({"vendor": "openai", "name": "User provider", "models": [{"id": "user-model"}]});
     let before = json!([other, {"vendor": "customendpoint", "name": GROUP_NAME,
-        "apiKey": "${input:chat.lm.secret.fixture}", "models": [{"id": "stale-model"}]}]).to_string();
-    let build = |existing: &str, selected: &str| build_copilot_config(
-        AgentClient::VscodeCopilot, path, Some(existing), "http://localhost/v1/",
-        "plaintext-key", selected, &models).unwrap();
+        "apiKey": "${input:chat.lm.secret.fixture}", "models": [{"id": "stale-model"}]}])
+    .to_string();
+    let build = |existing: &str, selected: &str| {
+        build_copilot_config(
+            AgentClient::VscodeCopilot,
+            path,
+            Some(existing),
+            "http://localhost/v1/",
+            "plaintext-key",
+            selected,
+            &models,
+        )
+        .unwrap()
+    };
     let content = build(&before, "claude-model");
     let root: Value = serde_json::from_str(&content).unwrap();
     assert_eq!(root[0], other);
@@ -490,10 +673,25 @@ fn copilot_vscode_registers_all_models_with_individual_capabilities() {
     assert_eq!(root[1]["apiKey"], "${input:chat.lm.secret.fixture}");
     assert!(!content.contains("plaintext-key"));
     let entries = root[1]["models"].as_array().unwrap();
-    assert_eq!(entries.iter().map(|m| m["id"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["claude-model", "gpt-model", "gemini-model", "custom-alias", "unknown-model"]);
+    assert_eq!(
+        entries
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "claude-model",
+            "gpt-model",
+            "gemini-model",
+            "custom-alias",
+            "unknown-model"
+        ]
+    );
     for (entry, (context, vision)) in entries.iter().zip([
-        (200_000, false), (256_000, true), (1_000_000, true), (8_192, true), (128_000, true),
+        (200_000, false),
+        (256_000, true),
+        (1_000_000, true),
+        (8_192, true),
+        (128_000, true),
     ]) {
         assert_eq!(entry["contextWindow"], context);
         assert_eq!(entry["vision"], vision);
@@ -512,12 +710,28 @@ fn copilot_vscode_registers_all_models_with_individual_capabilities() {
 #[test]
 fn copilot_vscode_keeps_uncatalogued_selection_and_defaults_to_vision() {
     let path = Path::new("chatLanguageModels.json");
-    for models in [vec![], vec![AgentModelOption {
-        name: "available-model".into(), alias: None, is_alias: false,
-        context_window: None, input_modalities: None, harness_metadata: None, reasoning_levels: Vec::new(),
-    }]] {
-        let content = build_copilot_config(AgentClient::VscodeCopilot, path, None,
-            "http://localhost/v1", "key", "selected-model", &models).unwrap();
+    for models in [
+        vec![],
+        vec![AgentModelOption {
+            name: "available-model".into(),
+            alias: None,
+            is_alias: false,
+            context_window: None,
+            input_modalities: None,
+            harness_metadata: None,
+            reasoning_levels: Vec::new(),
+        }],
+    ] {
+        let content = build_copilot_config(
+            AgentClient::VscodeCopilot,
+            path,
+            None,
+            "http://localhost/v1",
+            "key",
+            "selected-model",
+            &models,
+        )
+        .unwrap();
         let root: Value = serde_json::from_str(&content).unwrap();
         let entries = root[0]["models"].as_array().unwrap();
         assert_eq!(entries.len(), models.len() + 1);
@@ -536,17 +750,37 @@ fn copilot_vscode_uses_codex_context_parameters_and_reserves_output_budget() {
         {"slug": "limited-model", "context_window": 200_000},
         {"slug": "small-model", "max_context_window": 8_192},
         {"slug": "gpt-6-sol", "context_window": 272_000, "max_context_window": 872_000}
-    ]})).unwrap();
+    ]}))
+    .unwrap();
     codex_catalog::apply_configured_context_limits(&mut runtime,
         "codex-api-key:\n  - models:\n      - name: upstream\n        alias: limited-model\n        max-context-length: 64000\n").unwrap();
-    let mut models = ["large-model", "limited-model", "small-model", "gpt-6-sol"].map(|name| AgentModelOption {
-        name: name.into(), alias: None, is_alias: false, context_window: None,
-        input_modalities: None, harness_metadata: None, reasoning_levels: Vec::new(),
-    });
+    let mut models =
+        ["large-model", "limited-model", "small-model", "gpt-6-sol"].map(|name| AgentModelOption {
+            name: name.into(),
+            alias: None,
+            is_alias: false,
+            context_window: None,
+            input_modalities: None,
+            harness_metadata: None,
+            reasoning_levels: Vec::new(),
+        });
     enrich_vscode_context_windows(&mut models, &runtime).unwrap();
-    for (name, expected) in [("large-model", 1_000_000_u64), ("limited-model", 64_000), ("small-model", 8_192), ("gpt-6-sol", 272_000)] {
-        let content = build_copilot_config(AgentClient::VscodeCopilot, &path, None,
-            "http://localhost/v1", "${input:chat.lm.secret.fixture}", name, &models).unwrap();
+    for (name, expected) in [
+        ("large-model", 1_000_000_u64),
+        ("limited-model", 64_000),
+        ("small-model", 8_192),
+        ("gpt-6-sol", 272_000),
+    ] {
+        let content = build_copilot_config(
+            AgentClient::VscodeCopilot,
+            &path,
+            None,
+            "http://localhost/v1",
+            "${input:chat.lm.secret.fixture}",
+            name,
+            &models,
+        )
+        .unwrap();
         let root: Value = serde_json::from_str(&content).unwrap();
         let model = &root[0]["models"][0];
         assert_eq!(model["contextWindow"], expected);

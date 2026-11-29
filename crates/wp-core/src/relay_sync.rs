@@ -5,16 +5,18 @@ use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::analytics::global_analytics;
-use crate::config::system_home_dir;
+use crate::config::{system_home_dir, ResolvedClientRoots};
 use crate::dto::common::IdeaStatus;
 use crate::dto::ideas::IdeaDto;
+use crate::dto::mcp::GetWorkflowBriefInput;
 use crate::dto::projects::{ListProjectsQuery, ProjectDto};
 use crate::dto::relay::{
     RelayIdeaDto, RelayNoteDto, RelayProjectSnapshot, RelaySyncRequest, RelaySyncResponse,
-    RelaySyncResultDto,
+    RelaySyncResultDto, RelayWorkflowBriefSnapshot,
 };
 use crate::error::WpResult;
 use crate::ideas::upsert_remote_idea_in_tx;
+use crate::project_advisor::get_workflow_brief;
 use crate::projects::list_projects;
 
 const RELAY_LAST_SEQ_KEY: &str = "relay_last_seq";
@@ -146,6 +148,16 @@ pub fn prepare_relay_sync_request(
     data_root: &Path,
     stale_threshold_days: u32,
 ) -> WpResult<RelaySyncRequest> {
+    let roots = ResolvedClientRoots::default();
+    prepare_relay_sync_request_with_roots(conn, data_root, &roots, stale_threshold_days)
+}
+
+pub fn prepare_relay_sync_request_with_roots(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    stale_threshold_days: u32,
+) -> WpResult<RelaySyncRequest> {
     let since_seq = get_relay_last_seq(conn)?;
     let projects = list_projects(conn, stale_threshold_days, ListProjectsQuery::default())?;
     let sensitive_paths = collect_sensitive_paths(data_root, &projects);
@@ -201,12 +213,48 @@ pub fn prepare_relay_sync_request(
     }
 
     let global_metrics = global_analytics(conn, stale_threshold_days, Some(30))?;
+    let workflow_brief = get_workflow_brief(
+        conn,
+        data_root,
+        roots,
+        stale_threshold_days,
+        GetWorkflowBriefInput {
+            project_slug_or_path: None,
+            include_experiences: Some(true),
+            include_skill_hints: Some(false),
+        },
+    )
+    .ok()
+    .map(|b| RelayWorkflowBriefSnapshot {
+        health_score: b.health_score,
+        wip_summary: sanitize_for_relay(&b.wip_summary, &sensitive_paths),
+        dominant_client: b
+            .dominant_client
+            .map(|c| sanitize_for_relay(&c, &sensitive_paths)),
+        dominant_model: b
+            .dominant_model
+            .map(|m| sanitize_for_relay(&m, &sensitive_paths)),
+        daily_focus: b
+            .next_steps
+            .into_iter()
+            .take(3)
+            .map(|s| sanitize_for_relay(&s, &sensitive_paths))
+            .collect(),
+        pinned_experiences: b
+            .pinned_experiences
+            .into_iter()
+            .take(3)
+            .map(|s| sanitize_for_relay(&s, &sensitive_paths))
+            .collect(),
+        generated_at: b.generated_at,
+    });
 
     Ok(RelaySyncRequest {
         since_seq,
         local_ideas,
         projects_snapshot,
         global_metrics,
+        workflow_brief,
     })
 }
 

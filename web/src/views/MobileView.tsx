@@ -231,6 +231,40 @@ function RelayMobileView() {
         </div>
       </header>
 
+      {overview.workflow_brief && (
+        <details
+          data-testid="mobile-workflow-brief"
+          className="surface-card rounded-2xl border border-[#DBEAFE] bg-[#F8FAFF] px-3.5 py-2.5 text-[12.5px]"
+        >
+          <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-semibold text-[#0F172A]">
+            <span>{tx('今日作战简报', 'Daily Brief')}</span>
+            <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#1D4ED8] tabular-nums">
+              {overview.workflow_brief.health_score}/100
+            </span>
+          </summary>
+          <div className="mt-2 space-y-1.5 text-[12px] text-[#334155]">
+            <div className="text-[#475569]">{overview.workflow_brief.wip_summary}</div>
+            {(overview.workflow_brief.dominant_client || overview.workflow_brief.dominant_model) && (
+              <div className="font-mono text-[11px] text-[#2563EB]">
+                {[overview.workflow_brief.dominant_client, overview.workflow_brief.dominant_model]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </div>
+            )}
+            {overview.workflow_brief.daily_focus.slice(0, 3).map((item, idx) => (
+              <div key={idx} className="truncate">
+                • {item}
+              </div>
+            ))}
+            {overview.workflow_brief.pinned_experiences.slice(0, 2).map((exp, idx) => (
+              <div key={idx} className="rounded-lg bg-white px-2 py-1 text-[11px] text-[#475569] truncate">
+                ★ {exp}
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+
       <form
         onSubmit={handleCaptureIdea}
         className="surface-card relative overflow-hidden rounded-2xl p-3.5 space-y-2.5"

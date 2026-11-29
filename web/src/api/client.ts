@@ -127,6 +127,21 @@ function normalizeHubBaseUrl(raw: string): string {
  */
 const STARTED_IN_NATIVE_TAURI = Boolean(getTauriInternals());
 
+export function isNativeTauriRuntime(): boolean {
+  return STARTED_IN_NATIVE_TAURI && Boolean(getTauriInternals());
+}
+
+export async function invokeNativeTauri<T>(
+  cmd: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  const internals = isNativeTauriRuntime() ? getTauriInternals() : null;
+  if (!internals || typeof internals.invoke !== 'function') {
+    throw new Error(`Tauri native IPC unavailable for ${cmd}`);
+  }
+  return (await internals.invoke(cmd, args)) as T;
+}
+
 let cachedHubBaseUrl: string | null = null;
 let pendingHubBaseUrl: Promise<string> | null = null;
 
@@ -194,7 +209,7 @@ function buildApiUrl(baseUrl: string, path: string): string {
   return path.startsWith('/') ? `${baseUrl}${path}` : `${baseUrl}/${path}`;
 }
 
-async function requestJson<T>(
+export async function requestJson<T>(
   path: string,
   init: RequestInit = {},
 ): Promise<T> {

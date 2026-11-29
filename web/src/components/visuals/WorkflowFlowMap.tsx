@@ -22,6 +22,7 @@ import type {
   GlobalShippedPulseDto,
   PrimaryClient,
   ProjectDto,
+  ProjectHoverTagDto,
   ProjectStatus,
 } from '../../types/api';
 import {
@@ -60,6 +61,7 @@ interface FlowEdge {
 export interface WorkflowFlowMapProps {
   projects: ProjectDto[];
   disambiguationMap: Map<string, string>;
+  projectTags?: Record<string, ProjectHoverTagDto>;
   statusCounts: Record<ProjectStatus, number>;
   inboxIdeas: number;
   stalledProjects: number;
@@ -73,6 +75,7 @@ export interface WorkflowFlowMapProps {
   refreshPulseKey: number;
   onSelectStatus: (status: 'all' | ProjectStatus) => void;
   onOpenProject: (project: ProjectDto) => void;
+  onHoverProjectNode?: (projectId: string) => void;
   onGoBoard: () => void;
   onGoIdeas?: () => void;
   onOpenDiscovery: () => void;
@@ -106,6 +109,7 @@ function sameActiveNode(a: ActiveFlowNode | null, b: ActiveFlowNode | null): boo
 export function WorkflowFlowMap({
   projects,
   disambiguationMap,
+  projectTags,
   statusCounts,
   inboxIdeas,
   stalledProjects,
@@ -119,6 +123,7 @@ export function WorkflowFlowMap({
   refreshPulseKey,
   onSelectStatus,
   onOpenProject,
+  onHoverProjectNode,
   onGoBoard,
   onGoIdeas,
   onOpenDiscovery,
@@ -579,9 +584,12 @@ export function WorkflowFlowMap({
       const p = focusProjects.find((x) => x.id === activeNode.id);
       if (!p) return tx('点击打开项目详情', 'Click to open project');
       const summary = shippedPulse?.project_summaries?.[p.id];
+      const tag = projectTags?.[p.id];
       const nextStep = p.next_action?.trim() || summary?.latest_achievement?.title || p.latest_handoff_summary;
       const prs = openPrByProject.get(p.id) ?? 0;
       const parts = [p.name, statusLabel(p.status)];
+      if (tag?.dominant_model) parts.push(tag.dominant_model);
+      if (tag?.top_skill) parts.push(`Skill: ${tag.top_skill}`);
       if (prs > 0) parts.push(tx(`${prs} 个待合并 PR`, `${prs} open PR`));
       if (nextStep) parts.push(nextStep);
       return parts.join(' · ');
@@ -620,6 +628,7 @@ export function WorkflowFlowMap({
     openPrByProject,
     openPrCount,
     primaryStalled,
+    projectTags,
     shippedPulse?.project_summaries,
     shippedStats?.merged_prs_14d,
     shippedStats?.milestones_done_14d,
@@ -877,12 +886,18 @@ export function WorkflowFlowMap({
 
                   const isHighlighted =
                     !highlightSets.filtering || highlightSets.activeProjects.has(p.id);
+                  const isNodeHovered =
+                    activeNode?.kind === 'project' && activeNode.id === p.id;
+                  const hoverTag = isNodeHovered ? projectTags?.[p.id] : undefined;
 
                   return (
                     <article
                       key={p.id}
                       data-testid={`workflow-focus-project-${p.slug}`}
-                      onMouseEnter={() => setHoveredNode({ kind: 'project', id: p.id })}
+                      onMouseEnter={() => {
+                        setHoveredNode({ kind: 'project', id: p.id });
+                        onHoverProjectNode?.(p.id);
+                      }}
                       onClick={() => onOpenProject(p)}
                       className={`tactile-card-press relative flex w-full cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2 text-left transition-all min-w-0 ${
                         isHighlighted
@@ -936,7 +951,10 @@ export function WorkflowFlowMap({
                           )}
                           <button
                             type="button"
-                            onFocus={() => setHoveredNode({ kind: 'project', id: p.id })}
+                            onFocus={() => {
+                              setHoveredNode({ kind: 'project', id: p.id });
+                              onHoverProjectNode?.(p.id);
+                            }}
                             onBlur={() => setHoveredNode(null)}
                             onClick={(e) => {
                               e.stopPropagation();
@@ -952,13 +970,20 @@ export function WorkflowFlowMap({
 
                       <div className="flex items-center justify-between gap-2 min-w-0 text-[11px] text-[#526074]">
                         <span className="min-w-0 truncate">{subtitle}</span>
-                        {(chats7d > 0 || sessTotal > 0) && (
-                          <span className="shrink-0 font-medium text-[#64748B] tabular-nums">
-                            {chats7d > 0
-                              ? tx(`7天 ${chats7d}次`, `7d · ${chats7d}`)
-                              : tx(`${sessTotal} 会话`, `${sessTotal} chats`)}
-                          </span>
-                        )}
+                        <div className="flex items-center gap-1.5 shrink-0 tabular-nums">
+                          {hoverTag && (hoverTag.dominant_model || hoverTag.top_skill) && (
+                            <span className="rounded bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#1D4ED8] truncate max-w-[170px]">
+                              {[hoverTag.dominant_model, hoverTag.top_skill].filter(Boolean).join(' · ')}
+                            </span>
+                          )}
+                          {(chats7d > 0 || sessTotal > 0) && (
+                            <span className="font-medium text-[#64748B]">
+                              {chats7d > 0
+                                ? tx(`7天 ${chats7d}次`, `7d · ${chats7d}`)
+                                : tx(`${sessTotal} 会话`, `${sessTotal} chats`)}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       <span

@@ -2,6 +2,7 @@ pub mod git_ctx;
 pub mod github;
 pub mod health;
 pub mod ideas;
+pub mod intelligence;
 pub mod mcp_http;
 pub mod projects;
 pub mod sessions;
@@ -188,6 +189,136 @@ pub fn api_v1_router() -> Router<AppState> {
             "/internal/mcp/search_memory",
             post(mcp_http::internal_search_memory),
         )
+        .route(
+            "/internal/mcp/get_workflow_brief",
+            post(mcp_http::internal_get_workflow_brief),
+        )
+        // Workflow Intelligence, Skill Reputation, Instructions Audit & Read-Only Advisor
+        .route("/intelligence/habits", get(intelligence::get_habits))
+        .route(
+            "/intelligence/project-tags",
+            get(intelligence::get_project_hover_tags),
+        )
+        .route(
+            "/intelligence/experiences",
+            get(intelligence::list_experiences).post(intelligence::create_experience),
+        )
+        .route(
+            "/intelligence/experiences/{id}",
+            axum::routing::patch(intelligence::patch_experience)
+                .delete(intelligence::delete_experience),
+        )
+        .route(
+            "/intelligence/work-modes",
+            get(intelligence::list_work_modes).post(intelligence::upsert_work_mode),
+        )
+        .route(
+            "/intelligence/work-modes/{id}/activate",
+            post(intelligence::activate_work_mode),
+        )
+        .route(
+            "/intelligence/work-modes/{id}",
+            axum::routing::delete(intelligence::delete_work_mode),
+        )
+        .route(
+            "/intelligence/sessions/{id}/feedback",
+            axum::routing::put(intelligence::upsert_session_feedback),
+        )
+        .route(
+            "/intelligence/sessions/resume-groups",
+            get(intelligence::list_session_resume_groups),
+        )
+        .route(
+            "/intelligence/skills/audit",
+            get(intelligence::get_skills_audit),
+        )
+        .route(
+            "/intelligence/skills/{slug}/refresh-reputation",
+            post(intelligence::refresh_skill_reputation),
+        )
+        .route(
+            "/intelligence/skills/{slug}/review",
+            axum::routing::put(intelligence::upsert_skill_review),
+        )
+        .route(
+            "/intelligence/skills/simulate-trigger",
+            post(intelligence::simulate_skill_trigger),
+        )
+        .route(
+            "/intelligence/instructions/audit",
+            get(intelligence::get_instructions_audit),
+        )
+        .route(
+            "/intelligence/snapshots",
+            get(intelligence::list_snapshots).post(intelligence::create_snapshot),
+        )
+        .route(
+            "/intelligence/snapshots/{id}/diff",
+            get(intelligence::diff_snapshot),
+        )
+        .route("/intelligence/portfolio", get(intelligence::get_portfolio))
+        .route(
+            "/intelligence/projects/{id}/brief",
+            get(intelligence::get_project_brief),
+        )
+        .route(
+            "/intelligence/projects/{id}/worktrees",
+            get(intelligence::get_project_worktrees),
+        )
+        .route(
+            "/intelligence/projects/{id}/worktrees/open",
+            post(intelligence::open_project_worktree),
+        )
+        .route(
+            "/intelligence/projects/{id}/secret-scan",
+            post(intelligence::secret_scan_project),
+        )
+        .route("/intelligence/sanitize", post(intelligence::sanitize_text))
+        .route(
+            "/intelligence/friction",
+            get(intelligence::get_friction_report),
+        )
+        .route(
+            "/intelligence/idea-radar",
+            get(intelligence::get_idea_radar),
+        )
+        .route("/intelligence/snippets", get(intelligence::search_snippets))
+        .route(
+            "/intelligence/error-triage",
+            post(intelligence::triage_error),
+        )
+        .route(
+            "/intelligence/task-route",
+            post(intelligence::recommend_task_route),
+        )
+        .route("/intelligence/retro", get(intelligence::get_weekly_retro))
+        .route(
+            "/intelligence/advisor/context",
+            post(intelligence::build_advisor_context),
+        )
+        .route(
+            "/intelligence/advisor/reports",
+            get(intelligence::list_advisor_reports).post(intelligence::create_advisor_report),
+        )
+        .route(
+            "/intelligence/advisor/reports/{id}",
+            axum::routing::patch(intelligence::patch_advisor_report)
+                .delete(intelligence::delete_advisor_report),
+        )
+        .route(
+            "/intelligence/advisor/conversations",
+            get(intelligence::list_advisor_conversations)
+                .post(intelligence::create_advisor_conversation),
+        )
+        .route(
+            "/intelligence/advisor/conversations/{id}",
+            axum::routing::delete(intelligence::delete_advisor_conversation),
+        )
+        .route(
+            "/intelligence/advisor/conversations/{id}/messages",
+            get(intelligence::list_advisor_messages).post(intelligence::append_advisor_message),
+        )
+        .route("/system/dev-ports", get(intelligence::get_dev_ports))
         // Guard unknown /api/v1/* paths
         .fallback(api_not_found)
 }

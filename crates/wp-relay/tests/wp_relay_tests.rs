@@ -551,3 +551,77 @@ async fn unauthenticated_malformed_requests_return_401_and_count_toward_rate_lim
     .await;
     assert_eq!(st_sync, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn relay_sync_workflow_brief_roundtrip_and_backward_compat() {
+    let tmp = TempDir::new().unwrap();
+    let db = RelayDb::open(&tmp.path().join("relay.db")).unwrap();
+    let token = "wp-e2e-synthetic-token-brief";
+    let app = build_router(RelayState::new(db, sha256_bytes(token), None));
+
+    // 1. Legacy sync without workflow_brief succeeds and leaves workflow_brief None
+    let (st_legacy, _) = send_relay(
+        &app,
+        Method::POST,
+        "/api/v1/sync",
+        Some(token),
+        Some(json!({
+            "since_seq": 0,
+            "local_ideas": [],
+            "projects_snapshot": [],
+            "global_metrics": wp_relay::db::empty_global_metrics()
+        })),
+    )
+    .await;
+    assert_eq!(st_legacy, StatusCode::OK);
+    let (st_ov1, ov1) = send_relay(
+        &app,
+        Method::GET,
+        "/api/v1/mobile/overview",
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(st_ov1, StatusCode::OK);
+    assert!(ov1.get("workflow_brief").is_none() || ov1["workflow_brief"].is_null());
+
+    // 2. Sync WITH workflow_brief persists cleanly and surfaces on /api/v1/mobile/overview
+    let (st_new, _) = send_relay(
+        &app,
+        Method::POST,
+        "/api/v1/sync",
+        Some(token),
+        Some(json!({
+            "since_seq": 0,
+            "local_ideas": [],
+            "projects_snapshot": [],
+            "global_metrics": wp_relay::db::empty_global_metrics(),
+            "workflow_brief": {
+                "health_score": 88,
+                "wip_summary": "2 active / 0 stalled",
+                "dominant_client": "codex",
+                "dominant_model": "gpt-5.4",
+                "daily_focus": ["Finish checkout refactor", "Merge PR #42"],
+                "pinned_experiences": ["Run clippy before pushing"],
+                "generated_at": "2026-11-29T12:00:00Z"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_new, StatusCode::OK);
+    let (st_ov2, ov2) = send_relay(
+        &app,
+        Method::GET,
+        "/api/v1/mobile/overview",
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(st_ov2, StatusCode::OK);
+    assert_eq!(ov2["workflow_brief"]["health_score"], 88);
+    assert_eq!(ov2["workflow_brief"]["dominant_model"], "gpt-5.4");
+    assert_eq!(
+        ov2["workflow_brief"]["daily_focus"][0],
+        "Finish checkout refactor"
+    );
+}

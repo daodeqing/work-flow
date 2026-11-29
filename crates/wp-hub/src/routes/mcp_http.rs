@@ -19,7 +19,8 @@ use uuid::Uuid;
 use wp_core::dto::common::HubEvent;
 use wp_core::dto::mcp::{
     CaptureIdeaInput, CaptureIdeaOutput, GetProjectContextInput, GetProjectContextOutput,
-    HandoffUpdateInput, HandoffUpdateOutput, SearchMemoryInput, SearchMemoryOutput,
+    GetWorkflowBriefInput, GetWorkflowBriefOutput, HandoffUpdateInput, HandoffUpdateOutput,
+    SearchMemoryInput, SearchMemoryOutput,
 };
 
 use crate::error::{ApiError, AppJson};
@@ -87,6 +88,15 @@ pub async fn exec_search_memory(
     state.run_core(move |core| core.search_memory(input)).await
 }
 
+pub async fn exec_get_workflow_brief(
+    state: &AppState,
+    input: GetWorkflowBriefInput,
+) -> Result<GetWorkflowBriefOutput, ApiError> {
+    state
+        .run_core(move |core| core.get_workflow_brief(input))
+        .await
+}
+
 // --- Internal Bridge Endpoints for wp-mcp ---
 
 pub async fn internal_capture_idea(
@@ -115,6 +125,13 @@ pub async fn internal_search_memory(
     AppJson(input): AppJson<SearchMemoryInput>,
 ) -> Result<Json<SearchMemoryOutput>, ApiError> {
     Ok(Json(exec_search_memory(&state, input).await?))
+}
+
+pub async fn internal_get_workflow_brief(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<GetWorkflowBriefInput>,
+) -> Result<Json<GetWorkflowBriefOutput>, ApiError> {
+    Ok(Json(exec_get_workflow_brief(&state, input).await?))
 }
 
 // --- Streamable HTTP (/mcp) & Legacy SSE (/sse + /mcp/message) ---
@@ -531,6 +548,16 @@ async fn handle_tools_call(
                 Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
             }
         }
+        "get_workflow_brief" => {
+            let input: GetWorkflowBriefInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_get_workflow_brief(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
         unknown => jsonrpc_error(req_id, -32602, format!("unknown tool: {unknown}")),
     }
 }
@@ -658,6 +685,19 @@ pub fn mcp_tools_schema() -> Vec<Value> {
                     },
                     "project_id": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
+            }
+        }),
+        json!({
+            "name": "get_workflow_brief",
+            "description": "Read-only advisor brief: workflow health score, next steps, pinned experiences, dominant model, and skill hints.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "project_slug_or_path": { "type": "string" },
+                    "include_experiences": { "type": "boolean", "default": true },
+                    "include_skill_hints": { "type": "boolean", "default": true }
                 }
             }
         }),

@@ -62,8 +62,12 @@ fn antigravity_cli_paths_and_launch_targets() {
         cli[1],
         home.0.join(".gemini/antigravity-cli/cpa-connection.json")
     );
-    let targets =
-        agent_launch_targets(AgentClient::AntigravityCli, Some(Path::new("fixture")), None, false);
+    let targets = agent_launch_targets(
+        AgentClient::AntigravityCli,
+        Some(Path::new("fixture")),
+        None,
+        false,
+    );
     assert_eq!(targets.len(), 1);
     assert_eq!(targets[0].id, "cli");
     assert!(should_probe_primary_agent_executable_version(
@@ -91,8 +95,7 @@ fn antigravity_updates_and_disable_preserve_external_settings() {
     let applied = config_images(&paths).unwrap();
     home.apply(client, "model-one");
     assert_eq!(config_images(&paths).unwrap(), applied);
-    let mut current =
-        parse(&paths[0], read_optional_text(&paths[0]).unwrap().as_deref()).unwrap();
+    let mut current = parse(&paths[0], read_optional_text(&paths[0]).unwrap().as_deref()).unwrap();
     current["user-added"] = json!({"keep": [1, 2]});
     home.save(&paths[0], &current);
     home.apply(client, "model-two");
@@ -178,14 +181,35 @@ fn antigravity_cli_template_covers_settings_and_credentials() {
 
 #[test]
 fn antigravity_helper_rejects_only_managed_option_overrides() {
-    for option in ["--model", "--gemini_dir", "--model=other", "--gemini_dir=elsewhere"] {
+    for option in [
+        "--model",
+        "--gemini_dir",
+        "--model=other",
+        "--gemini_dir=elsewhere",
+    ] {
         assert!(validate_managed_antigravity_arguments(&[option.into()]).is_err());
-        let args = ["cpa".into(), "--cpa-antigravity-cli".into(), "home".into(), option.into()];
-        assert!(antigravity_helper_command(&args).unwrap_err().contains("cannot be overridden"));
+        let args = [
+            "cpa".into(),
+            "--cpa-antigravity-cli".into(),
+            "home".into(),
+            option.into(),
+        ];
+        assert!(antigravity_helper_command(&args)
+            .unwrap_err()
+            .contains("cannot be overridden"));
     }
-    let arguments = ["--cpa-antigravity-cli".into(), "--cpa-copilot-cli".into(), "--portable-update-helper".into(), "--model-name=literal".into()];
+    let arguments = [
+        "--cpa-antigravity-cli".into(),
+        "--cpa-copilot-cli".into(),
+        "--portable-update-helper".into(),
+        "--model-name=literal".into(),
+    ];
     validate_managed_antigravity_arguments(&arguments).unwrap();
-    assert!(!antigravity_helper_requested(&["cpa".into(), "ordinary".into(), "--cpa-antigravity-cli".into()]));
+    assert!(!antigravity_helper_requested(&[
+        "cpa".into(),
+        "ordinary".into(),
+        "--cpa-antigravity-cli".into()
+    ]));
 }
 
 #[test]
@@ -213,7 +237,7 @@ fn antigravity_cli_helper_uses_managed_credentials_and_model() {
         "--verbose".into(),
         "--verbose".into(),
     ];
-    let mut command = antigravity_helper_command(&args).unwrap();
+    let command = antigravity_helper_command(&args).unwrap();
     assert_eq!(Path::new(command.get_program()), binary.as_path());
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
@@ -247,12 +271,24 @@ fn antigravity_cli_helper_uses_managed_credentials_and_model() {
     #[cfg(unix)]
     {
         fs::write(&binary, "#!/bin/sh\nprintf '%s\\0' \"$@\"; printf '%s\\0' \"$GEMINI_API_KEY\" \"$GOOGLE_GEMINI_BASE_URL\" \"${GOOGLE_API_KEY-unset}\"\n").unwrap();
-        let expected = command.get_args().map(|value| value.to_str().unwrap().to_string())
-            .chain(["test-key".into(), "http://127.0.0.1:8317".into(), "unset".into()]).collect::<Vec<_>>();
+        let expected = command
+            .get_args()
+            .map(|value| value.to_str().unwrap().to_string())
+            .chain([
+                "test-key".into(),
+                "http://127.0.0.1:8317".into(),
+                "unset".into(),
+            ])
+            .collect::<Vec<_>>();
         let output = command.output().unwrap();
         assert!(output.status.success());
-        let received = output.stdout.strip_suffix(&[0]).unwrap().split(|byte| *byte == 0)
-            .map(|value| String::from_utf8(value.to_vec()).unwrap()).collect::<Vec<_>>();
+        let received = output
+            .stdout
+            .strip_suffix(&[0])
+            .unwrap()
+            .split(|byte| *byte == 0)
+            .map(|value| String::from_utf8(value.to_vec()).unwrap())
+            .collect::<Vec<_>>();
         assert_eq!(received, expected);
     }
     let paths = antigravity_config_paths(AgentClient::AntigravityCli, &home.0);
@@ -274,8 +310,7 @@ fn antigravity_removal_without_history_keeps_unmanaged_settings() {
     let home = Home::new();
     home.apply(client, "model-one");
     let paths = antigravity_config_paths(client, &home.0);
-    let mut settings =
-        parse(&paths[0], read_optional_text(&paths[0]).unwrap().as_deref()).unwrap();
+    let mut settings = parse(&paths[0], read_optional_text(&paths[0]).unwrap().as_deref()).unwrap();
     settings["externalSetting"] = json!(42);
     home.save(&paths[0], &settings);
     let removals = prepare_antigravity_removal(client, &paths).unwrap();

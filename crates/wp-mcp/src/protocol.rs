@@ -1,6 +1,7 @@
 use serde_json::{json, Map, Value};
 use wp_core::dto::mcp::{
-    CaptureIdeaInput, GetProjectContextInput, HandoffUpdateInput, SearchMemoryInput,
+    CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput, HandoffUpdateInput,
+    SearchMemoryInput,
 };
 
 use crate::bridge::{format_tool_outcome, McpBridge};
@@ -189,6 +190,12 @@ impl McpServer {
                     return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
                 }
             },
+            "get_workflow_brief" => match serde_json::from_value::<GetWorkflowBriefInput>(args) {
+                Ok(input) => self.bridge.execute_get_workflow_brief(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
             unknown => {
                 return jsonrpc_error(req_id, -32602, format!("unknown tool: {unknown}"));
             }
@@ -297,6 +304,19 @@ pub fn mcp_tools_schema() -> Vec<Value> {
                     },
                     "project_id": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
+            }
+        }),
+        json!({
+            "name": "get_workflow_brief",
+            "description": "Read-only advisor brief: workflow health score, next steps, pinned experiences, dominant model, and skill hints.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "project_slug_or_path": { "type": "string" },
+                    "include_experiences": { "type": "boolean", "default": true },
+                    "include_skill_hints": { "type": "boolean", "default": true }
                 }
             }
         }),

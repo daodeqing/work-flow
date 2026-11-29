@@ -63,11 +63,26 @@ pub struct RelayProjectSnapshot {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct RelayWorkflowBriefSnapshot {
+    pub health_score: u8,
+    pub wip_summary: String,
+    pub dominant_client: Option<String>,
+    pub dominant_model: Option<String>,
+    #[serde(default)]
+    pub daily_focus: Vec<String>,
+    #[serde(default)]
+    pub pinned_experiences: Vec<String>,
+    pub generated_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MobileOverviewResponse {
     pub projects: Vec<RelayProjectSnapshot>,
     pub global_metrics: GlobalAnalyticsDto,
     pub recent_ideas: Vec<RelayIdeaDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_brief: Option<RelayWorkflowBriefSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,6 +91,8 @@ pub struct RelaySyncRequest {
     pub local_ideas: Vec<RelayIdeaDto>,
     pub projects_snapshot: Vec<RelayProjectSnapshot>,
     pub global_metrics: GlobalAnalyticsDto,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow_brief: Option<RelayWorkflowBriefSnapshot>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

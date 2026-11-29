@@ -148,6 +148,13 @@ pub enum HubEvent {
         unimported_projects_count: usize,
         synced_at: String,
     },
+    SessionReplyDetected {
+        client: ClientSource,
+        project_name: Option<String>,
+        session_title: String,
+        session_id: String,
+        detected_at: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

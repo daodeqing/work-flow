@@ -1,57 +1,50 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![allow(clippy::all, dead_code, unused_imports, unused_variables, deprecated)]
 
-mod agents;
 mod acp;
+mod advisor_client;
 mod agent_skills;
 mod agent_usage;
 mod agent_usage_store;
+mod agents;
 mod app_settings;
 mod app_update;
 mod app_version_series;
+mod auto_update;
 mod claude_catalog;
 mod codex_catalog;
 mod codex_sessions;
 mod configuration_watcher;
 mod core_config;
-mod sensitive_words;
-mod core_runtime;
 mod core_recovery;
+mod core_runtime;
 mod desktop_theme;
 mod instance_lock;
 #[cfg(any(target_os = "linux", test))]
 mod linux_graphics;
 mod management_api;
 mod mcp_servers;
-mod network_proxy;
-#[cfg(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "windows"
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod native_i18n;
+mod network_proxy;
 mod oauth_browser;
 mod plugin_webview;
 mod plugins;
 mod privacy_mode;
 mod progress;
-mod remote_cpa;
 mod provider_health;
+mod remote_cpa;
 mod reverse_proxy;
-mod auto_update;
-#[cfg(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "windows"
-))]
+mod sensitive_words;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod tray;
 mod usage;
-#[cfg(target_os = "windows")]
-mod windows_frame;
-mod window_material;
-mod window_activity;
 #[cfg(any(windows, test))]
 mod webview_recovery;
+mod window_activity;
+mod window_material;
+#[cfg(target_os = "windows")]
+mod windows_frame;
 
 #[cfg(test)]
 use configuration_watcher::nearest_existing_watch_directory;
@@ -100,11 +93,7 @@ use tar::Archive;
 use tauri::menu::PredefinedMenuItem;
 #[cfg(target_os = "macos")]
 use tauri::tray::{MouseButtonState, TrayIcon};
-#[cfg(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "windows"
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
@@ -113,11 +102,7 @@ use tauri::{Emitter, LogicalSize, Manager};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio_util::sync::CancellationToken;
-#[cfg(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "windows"
-))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 use tray::*;
 use zip::ZipArchive;
 
@@ -221,8 +206,11 @@ const CLAUDE_DESKTOP_PROFILE_ID: &str = "00000000-0000-4000-8000-000000831700";
 const CLAUDE_DESKTOP_OPUS_MODEL_ID: &str = "claude-opus-5";
 const CLAUDE_DESKTOP_SONNET_MODEL_ID: &str = "claude-sonnet-5";
 const CLAUDE_DESKTOP_HAIKU_MODEL_ID: &str = "claude-haiku-4-5";
-const LEGACY_CLAUDE_DESKTOP_MODEL_IDS: [&str; 3] =
-    ["claude-opus-5-cpa", "claude-sonnet-5-cpa", "claude-haiku-4-5-cpa"];
+const LEGACY_CLAUDE_DESKTOP_MODEL_IDS: [&str; 3] = [
+    "claude-opus-5-cpa",
+    "claude-sonnet-5-cpa",
+    "claude-haiku-4-5-cpa",
+];
 const MANAGED_CLAUDE_OPUS_ALIAS_DISPLAY_NAME: &str = "EasyCLIProxyAPI managed Claude Opus mapping";
 const MANAGED_CLAUDE_SONNET_ALIAS_DISPLAY_NAME: &str =
     "EasyCLIProxyAPI managed Claude Sonnet mapping";
@@ -709,7 +697,10 @@ struct GuiConfigFile {
     logs_max_total_size_mb: u32,
     error_logs_max_files: u32,
     usage_statistics_enabled: bool,
-    #[serde(rename = "usage_statistics_disabled", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "usage_statistics_disabled",
+        skip_serializing_if = "Option::is_none"
+    )]
     usage_statistics_disabled: Option<bool>,
     redis_usage_queue_retention_seconds: u32,
     request_log: bool,
@@ -858,8 +849,8 @@ fn validate_version_download_source(
 }
 
 fn normalize_custom_download_mirror_url(value: &str) -> Result<String, String> {
-    let mut url =
-        reqwest::Url::parse(value.trim()).map_err(|error| format!("Invalid mirror URL: {error}"))?;
+    let mut url = reqwest::Url::parse(value.trim())
+        .map_err(|error| format!("Invalid mirror URL: {error}"))?;
     if url.scheme() != "https"
         || url.host_str().is_none()
         || url.port().is_some()
@@ -1229,7 +1220,6 @@ struct AgentModelOption {
     #[serde(skip)]
     reasoning_levels: Vec<String>,
 }
-
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1825,7 +1815,10 @@ struct DownloadedArchive {
 
 impl CoreDownloadState {
     fn silent() -> Self {
-        Self { silent: true, ..Self::default() }
+        Self {
+            silent: true,
+            ..Self::default()
+        }
     }
     fn start(&self, token: CancellationToken, version: Option<String>) -> Result<(), String> {
         let mut inner = self
@@ -2056,7 +2049,9 @@ impl CoreProcessState {
     }
 
     fn ensure_active(&self) -> Result<(), String> {
-        if self.remote_selected.load(Ordering::Acquire) { return Err("Remote CPA selected".into()); }
+        if self.remote_selected.load(Ordering::Acquire) {
+            return Err("Remote CPA selected".into());
+        }
         if self.is_shutting_down() || self.preserve_on_exit.load(Ordering::Acquire) {
             Err("Application is exiting; kernel operation canceled".to_string())
         } else {
@@ -2078,7 +2073,8 @@ impl CoreProcessState {
                 match process.try_wait() {
                     Ok(None) => return Some(process.id()),
                     Ok(Some(exit)) => {
-                        self.recovery.exited(format!("PID {}: {exit}", process.id()));
+                        self.recovery
+                            .exited(format!("PID {}: {exit}", process.id()));
                         *child = None;
                     }
                     // A status-check error is not proof of exit. Dropping a live
@@ -2208,7 +2204,9 @@ impl GuiConfigState {
     }
 
     fn snapshot(&self) -> Result<GuiConfigFile, String> {
-        if let Ok(config) = remote_cpa::AGENT_CONFIG.try_with(Clone::clone) { return Ok(config); }
+        if let Ok(config) = remote_cpa::AGENT_CONFIG.try_with(Clone::clone) {
+            return Ok(config);
+        }
         self.inner
             .lock()
             .map(|config| config.clone())
@@ -2396,7 +2394,10 @@ impl GuiConfigState {
         self.sync_core_settings_internal(settings, None, false, false, None)
     }
 
-    fn sync_core_logging_settings(&self, settings: &CoreConfigSettings) -> Result<GuiConfigFile, String> {
+    fn sync_core_logging_settings(
+        &self,
+        settings: &CoreConfigSettings,
+    ) -> Result<GuiConfigFile, String> {
         self.sync_core_settings_internal(settings, None, false, true, None)
     }
 
@@ -2440,13 +2441,16 @@ impl GuiConfigState {
             config.error_logs_max_files = settings.error_logs_max_files;
             config.usage_statistics_enabled = settings.usage_statistics_enabled;
             if save_usage_preference {
-                config.usage_statistics_disabled = (!settings.usage_statistics_enabled).then_some(true);
+                config.usage_statistics_disabled =
+                    (!settings.usage_statistics_enabled).then_some(true);
             }
             config.redis_usage_queue_retention_seconds =
                 settings.redis_usage_queue_retention_seconds;
             config.request_log = settings.request_log;
             if let Some(secret_key) = management_key_override.or_else(|| {
-                settings.management_secret_key.as_deref()
+                settings
+                    .management_secret_key
+                    .as_deref()
                     .filter(|secret_key| !is_hashed_management_secret_key(secret_key))
             }) {
                 config.management_secret_key = secret_key.to_string();
@@ -2590,8 +2594,8 @@ fn start_linux_activation_for_main_window(_app: &tauri::AppHandle) {
         let activation_app = _app.clone();
         if let Err(error) = start_app_activation_listener(move || {
             let app_handle = activation_app.clone();
-            if let Err(error) = activation_app
-                .run_on_main_thread(move || show_windows_main_window(&app_handle))
+            if let Err(error) =
+                activation_app.run_on_main_thread(move || show_windows_main_window(&app_handle))
             {
                 eprintln!("Failed to schedule showing the main window: {error}");
             }
@@ -2738,13 +2742,22 @@ fn cleanup_stale_webview2_caches_before_launch() {
 
 fn main() {
     let helper_args = env::args_os().collect::<Vec<_>>();
-    if helper_args.get(1).is_some_and(|arg| arg == "--cpa-acp-tools") {
+    if helper_args
+        .get(1)
+        .is_some_and(|arg| arg == "--cpa-acp-tools")
+    {
         let result = acp::run_mcp_helper();
-        if let Err(error) = result { eprintln!("{error}"); std::process::exit(1); }
+        if let Err(error) = result {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
         return;
     }
     if helper_args.get(1).is_some_and(|a| a == "--cpa-copilot-cli") {
-        let code = run_copilot_helper(&helper_args).unwrap_or_else(|error| { eprintln!("{error}"); 1 });
+        let code = run_copilot_helper(&helper_args).unwrap_or_else(|error| {
+            eprintln!("{error}");
+            1
+        });
         std::process::exit(code);
     }
     if antigravity_helper_requested(&helper_args) {
@@ -2760,7 +2773,9 @@ fn main() {
             let result = args
                 .next()
                 .map(PathBuf::from)
-                .ok_or_else(|| "Application update helper is missing its descriptor file".to_string())
+                .ok_or_else(|| {
+                    "Application update helper is missing its descriptor file".to_string()
+                })
                 .and_then(|path| run_portable_update_helper(&path));
             if let Err(error) = result {
                 eprintln!("{error}");
@@ -2866,7 +2881,8 @@ fn main() {
             initial_window_position,
         ))
         .manage(AgentConfigStatusCache::default())
-        .manage(reverse_proxy::ReverseProxyManagerState::default());
+        .manage(reverse_proxy::ReverseProxyManagerState::default())
+        .manage(advisor_client::AdvisorClientState::default());
 
     let app = app.on_window_event(|window, event| {
         if window.label() != "main" {
@@ -2883,7 +2899,10 @@ fn main() {
             webview_recovery::request(window.app_handle());
         }
 
-        if matches!(event, tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)) {
+        if matches!(
+            event,
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Focused(_)
+        ) {
             window_activity::sync(window.app_handle());
         }
 
@@ -2924,7 +2943,13 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     let app = app.on_window_event(move |window, event| {
-        if !remote_launch && !window.state::<CoreProcessState>().remote_selected.load(Ordering::Acquire) && window.label() == "main" {
+        if !remote_launch
+            && !window
+                .state::<CoreProcessState>()
+                .remote_selected
+                .load(Ordering::Acquire)
+            && window.label() == "main"
+        {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 set_macos_dock_visible(window.app_handle(), false);
@@ -2938,15 +2963,22 @@ fn main() {
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     let app = app.on_window_event(move |window, event| {
-        if !remote_launch && !window.state::<CoreProcessState>().remote_selected.load(Ordering::Acquire) && window.label() == "main" {
+        if !remote_launch
+            && !window
+                .state::<CoreProcessState>()
+                .remote_selected
+                .load(Ordering::Acquire)
+            && window.label() == "main"
+        {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 let close_behavior = window
                     .state::<GuiConfigState>()
                     .snapshot()
                     .map(|config| config.close_behavior)
                     .unwrap_or(WindowsCloseBehavior::Exit);
-                let minimize_to_tray = matches!(close_behavior, WindowsCloseBehavior::MinimizeToTray)
-                    || wp_hub::cli::is_truthy_env("WP_DESKTOP_MINIMIZE_TO_TRAY");
+                let minimize_to_tray =
+                    matches!(close_behavior, WindowsCloseBehavior::MinimizeToTray)
+                        || wp_hub::cli::is_truthy_env("WP_DESKTOP_MINIMIZE_TO_TRAY");
                 if minimize_to_tray {
                     api.prevent_close();
                     if let Err(error) = window_activity::hide(window) {
@@ -3207,306 +3239,371 @@ fn main() {
         }};
     }
     let remote_handler = target_commands![
-            usage::get_usage_collector_status,
-            usage::get_usage_overview,
-            usage::get_usage_analysis,
-            usage::get_usage_events,
-            usage::save_usage_events_export,
-            usage::get_usage_pricing,
-            usage::get_usage_storage_settings,
-            usage::repair_usage_cache_records,
-            usage::save_usage_storage_settings,
-            usage::shrink_usage_database,
-            usage::save_usage_model_price,
-            usage::delete_usage_model_price,
-            usage::preview_usage_model_prices,
-            usage::apply_usage_model_prices,
-            agent_usage::get_agent_usage, agent_usage::sync_agent_usage, agent_usage::get_agent_usage_storage, agent_usage::clear_agent_usage_history,
-            remote_cpa::get_cpa_connection,
-            remote_cpa::config_document::read_cpa_config_document,
-            remote_cpa::config_document::save_cpa_config_document,
-            remote_cpa::test_remote_cpa,
-            remote_cpa::select_cpa_connection,
-            remote_cpa::forget_cpa_instance,
-            remote_cpa::get_remote_cpa_keys,
-            remote_cpa::save_remote_cpa_keys,
-            remote_cpa::remote_core_settings,
-            get_thinking_aliases,
-            get_model_alias_sources,
-            get_thinking_alias_sources,
-            get_speed_aliases,
-            get_speed_alias_sources,
-            create_thinking_alias,
-            create_speed_alias,
-            get_model_alias_edit_source,
-            delete_thinking_alias,
-            delete_speed_alias,
-            get_agent_models, get_agent_config_statuses, refresh_agent_config_statuses,
-            apply_agent_config, update_agent_config, set_agent_config_enabled,
-            preview_agent_config_template, apply_agent_config_template,
-            get_agent_environment_options, get_deepseek_harness_process_status,
-            launch_agent, restart_agent_app, restart_opencode_app, restart_codex_app,
-            get_codex_cli_daemon_running, restart_codex_cli_daemon,
-            stop_deepseek_harness_process, restart_deepseek_harness_process,
-            mcp_servers::list_mcp_servers, mcp_servers::save_mcp_server, mcp_servers::delete_mcp_server,
-            mcp_servers::set_mcp_server_enabled, mcp_servers::sync_mcp_server_to_openclaw,
-            mcp_servers::import_mcp_servers_json, mcp_servers::export_mcp_servers_json, mcp_servers::open_mcp_skills_directory,
-            agent_skills::list_skills, agent_skills::get_skill_detail, agent_skills::set_skill_enabled,
-            check_app_version_display, get_update_channel, get_app_version_baselines,
-            check_app_update, get_app_update_task, get_version_source_settings,
-            sensitive_words::fetch_latest_sensitive_word_rules,
-            plugin_webview::close_plugin_webview, plugin_webview::hide_plugin_webview,
-            desktop_theme::list_custom_themes, desktop_theme::get_theme_selection,
-            get_codex_subagent_config, save_codex_subagent_config, get_zcode_subagent_config, save_zcode_subagent_config,
-            check_codex_oauth_login, restore_agent_config_backup, delete_agent_config_backup, create_agent_config_backup, list_agent_config_backups, preview_agent_config_backup,
-            get_gui_settings, get_software_settings, save_software_settings, get_usage_view_preferences, save_usage_view_preferences,
-            desktop_theme::save_theme_selection, window_material::detect_window_material, window_material::set_window_material,
-            privacy_mode::get_privacy_mode, privacy_mode::save_privacy_mode,
-            list_oauth_browsers, open_oauth_url, open_external_url,
-            management_api::import_vertex_credential, management_api::start_oauth_login,
-            management_api::get_oauth_status, management_api::submit_oauth_callback,
-            provider_health::get_core_models, provider_health::core_health_probe,
-            plugins::get_plugin_support,
-            management_api::management_request,
-            management_api::upload_auth_file,
-            management_api::prepare_management_request,
-            management_api::cancel_management_request,
-            window_activity::main_window_active,
-            desktop_theme::get_linux_system_theme,
-            wp_get_hub_url,
-        ];
+        usage::get_usage_collector_status,
+        usage::get_usage_overview,
+        usage::get_usage_analysis,
+        usage::get_usage_events,
+        usage::save_usage_events_export,
+        usage::get_usage_pricing,
+        usage::get_usage_storage_settings,
+        usage::repair_usage_cache_records,
+        usage::save_usage_storage_settings,
+        usage::shrink_usage_database,
+        usage::save_usage_model_price,
+        usage::delete_usage_model_price,
+        usage::preview_usage_model_prices,
+        usage::apply_usage_model_prices,
+        agent_usage::get_agent_usage,
+        agent_usage::sync_agent_usage,
+        agent_usage::get_agent_usage_storage,
+        agent_usage::clear_agent_usage_history,
+        remote_cpa::get_cpa_connection,
+        remote_cpa::config_document::read_cpa_config_document,
+        remote_cpa::config_document::save_cpa_config_document,
+        remote_cpa::test_remote_cpa,
+        remote_cpa::select_cpa_connection,
+        remote_cpa::forget_cpa_instance,
+        remote_cpa::get_remote_cpa_keys,
+        remote_cpa::save_remote_cpa_keys,
+        remote_cpa::remote_core_settings,
+        get_thinking_aliases,
+        get_model_alias_sources,
+        get_thinking_alias_sources,
+        get_speed_aliases,
+        get_speed_alias_sources,
+        create_thinking_alias,
+        create_speed_alias,
+        get_model_alias_edit_source,
+        delete_thinking_alias,
+        delete_speed_alias,
+        get_agent_models,
+        get_agent_config_statuses,
+        refresh_agent_config_statuses,
+        apply_agent_config,
+        update_agent_config,
+        set_agent_config_enabled,
+        preview_agent_config_template,
+        apply_agent_config_template,
+        get_agent_environment_options,
+        get_deepseek_harness_process_status,
+        launch_agent,
+        restart_agent_app,
+        restart_opencode_app,
+        restart_codex_app,
+        get_codex_cli_daemon_running,
+        restart_codex_cli_daemon,
+        stop_deepseek_harness_process,
+        restart_deepseek_harness_process,
+        mcp_servers::list_mcp_servers,
+        mcp_servers::save_mcp_server,
+        mcp_servers::delete_mcp_server,
+        mcp_servers::set_mcp_server_enabled,
+        mcp_servers::sync_mcp_server_to_openclaw,
+        mcp_servers::import_mcp_servers_json,
+        mcp_servers::export_mcp_servers_json,
+        mcp_servers::open_mcp_skills_directory,
+        agent_skills::list_skills,
+        agent_skills::get_skill_detail,
+        agent_skills::set_skill_enabled,
+        check_app_version_display,
+        get_update_channel,
+        get_app_version_baselines,
+        check_app_update,
+        get_app_update_task,
+        get_version_source_settings,
+        sensitive_words::fetch_latest_sensitive_word_rules,
+        plugin_webview::close_plugin_webview,
+        plugin_webview::hide_plugin_webview,
+        desktop_theme::list_custom_themes,
+        desktop_theme::get_theme_selection,
+        get_codex_subagent_config,
+        save_codex_subagent_config,
+        get_zcode_subagent_config,
+        save_zcode_subagent_config,
+        check_codex_oauth_login,
+        restore_agent_config_backup,
+        delete_agent_config_backup,
+        create_agent_config_backup,
+        list_agent_config_backups,
+        preview_agent_config_backup,
+        get_gui_settings,
+        get_software_settings,
+        save_software_settings,
+        get_usage_view_preferences,
+        save_usage_view_preferences,
+        desktop_theme::save_theme_selection,
+        window_material::detect_window_material,
+        window_material::set_window_material,
+        privacy_mode::get_privacy_mode,
+        privacy_mode::save_privacy_mode,
+        list_oauth_browsers,
+        open_oauth_url,
+        open_external_url,
+        management_api::import_vertex_credential,
+        management_api::start_oauth_login,
+        management_api::get_oauth_status,
+        management_api::submit_oauth_callback,
+        provider_health::get_core_models,
+        provider_health::core_health_probe,
+        plugins::get_plugin_support,
+        management_api::management_request,
+        management_api::upload_auth_file,
+        management_api::prepare_management_request,
+        management_api::cancel_management_request,
+        window_activity::main_window_active,
+        desktop_theme::get_linux_system_theme,
+        wp_get_hub_url,
+        advisor_client::advisor_list_backends,
+        advisor_client::advisor_import_client_file,
+        advisor_client::advisor_remove_client_file,
+        advisor_client::advisor_test_connection,
+        advisor_client::advisor_stream_chat,
+        advisor_client::advisor_abort_stream,
+        advisor_client::advisor_launch_session_resume,
+    ];
     let local_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
-            wp_get_hub_url,
-            remote_cpa::get_cpa_connection,
-            remote_cpa::config_document::read_cpa_config_document,
-            remote_cpa::config_document::save_cpa_config_document,
-            remote_cpa::test_remote_cpa,
-            remote_cpa::select_cpa_connection,
-            remote_cpa::forget_cpa_instance,
-            acp::get_acp_status,
-            acp::acp_connect,
-            acp::switch_acp_account,
-            acp::add_acp_account,
-            acp::submit_acp_account_authorization,
-            acp::relogin_acp_account,
-            acp::rename_acp_account,
-            acp::update_acp_account_settings,
-            acp::update_acp_pool_settings,
-            acp::verify_acp_account,
-            acp::verify_all_acp_accounts,
-            acp::reset_acp_account_cooldown,
-            acp::remove_acp_account,
-            acp::logout_acp_account,
-            acp::cancel_acp_operation,
-            acp::select_acp_model,
-            acp::test_acp_connection,
-            acp::set_acp_upstream_enabled,
-            window_activity::main_window_active,
-            desktop_theme::get_linux_system_theme,
-            desktop_theme::list_custom_themes,
-            desktop_theme::open_custom_themes_directory,
-            desktop_theme::import_custom_theme,
-            desktop_theme::get_theme_selection,
-            desktop_theme::save_theme_selection,
-            window_material::detect_window_material,
-            window_material::set_window_material,
-            privacy_mode::get_privacy_mode,
-            privacy_mode::save_privacy_mode,
-            health_check,
-            detect_core_platform,
-            get_core_status,
-            get_gui_settings,
-            get_usage_view_preferences,
-            save_usage_view_preferences,
-            agent_usage::get_agent_usage,
-            agent_usage::sync_agent_usage,
-            agent_usage::get_agent_usage_storage,
-            agent_usage::clear_agent_usage_history,
-            mcp_servers::list_mcp_servers,
-            mcp_servers::save_mcp_server,
-            mcp_servers::delete_mcp_server,
-            mcp_servers::set_mcp_server_enabled,
-            mcp_servers::sync_mcp_server_to_openclaw,
-            mcp_servers::import_mcp_servers_json,
-            mcp_servers::export_mcp_servers_json,
-            mcp_servers::open_mcp_skills_directory,
-            agent_skills::list_skills,
-            agent_skills::get_skill_detail,
-            agent_skills::set_skill_enabled,
-            resolve_api_access_remarks,
-            save_api_access_remark,
-            set_app_locale,
-            resolve_windows_close_request,
-            get_software_settings,
-            save_software_settings,
-            get_agent_config_statuses,
-            get_agent_environment_options,
-            create_agent_config_backup,
-            list_agent_config_backups,
-            preview_agent_config_backup,
-            restore_agent_config_backup,
-            delete_agent_config_backup,
-            preview_agent_config_template,
-            apply_agent_config_template,
-            refresh_agent_config_statuses,
-            get_agent_models,
-            check_pi_provider_update,
-            install_pi_provider,
-            update_pi_provider,
-            repair_pi_provider,
-            uninstall_pi_provider,
-            check_codex_oauth_login,
-            update_codex_model_catalog,
-            refresh_managed_codex_model_catalog,
-            get_deepseek_harness_model_catalog_editor,
-            save_deepseek_harness_model_catalog_editor,
-            get_codex_model_catalog_editor,
-            save_codex_model_catalog_editor,
-            get_zcode_model_catalog_editor,
-            save_zcode_model_catalog_editor,
-            get_thinking_aliases,
-            get_model_alias_sources,
-            get_model_alias_edit_source,
-            get_thinking_alias_sources,
-            create_thinking_alias,
-            delete_thinking_alias,
-            get_speed_aliases,
-            get_speed_alias_sources,
-            create_speed_alias,
-            delete_speed_alias,
-            apply_agent_config,
-            clear_codex_config,
-            restore_codex_official_config,
-            set_codex_openai_provider,
-            set_codex_remote_compaction,
-            get_codex_subagent_config,
-            save_codex_subagent_config,
-            get_zcode_subagent_config,
-            save_zcode_subagent_config,
-            get_agent_system_prompt_editor,
-            save_agent_system_prompt_editor,
-            close_codex_config_modification,
-            set_agent_config_enabled,
-            update_agent_config,
-            launch_agent,
-            get_deepseek_harness_process_status,
-            stop_deepseek_harness_process,
-            restart_deepseek_harness_process,
-            restart_agent_app,
-            restart_codex_app,
-            restart_opencode_app,
-            get_codex_cli_daemon_running,
-            restart_codex_cli_daemon,
-            get_lan_ipv4,
-            save_gui_settings,
-            save_network_routing_settings,
-            save_network_endpoint_settings,
-            save_retry_settings,
-            save_session_routing_settings,
-            get_core_tls_settings,
-            save_core_tls_settings,
-            get_core_sensitive_words_settings,
-            save_core_sensitive_words_settings,
-            sensitive_words::fetch_latest_sensitive_word_rules,
-            get_core_config_settings,
-            get_extended_core_config,
-            save_extended_core_config,
-            save_core_logging_settings,
-            set_core_request_log,
-            add_core_api_key,
-            update_core_api_key,
-            delete_core_api_key,
-            set_core_management_secret_key,
-            clear_core_management_secret_key,
-            management_api::management_request,
-            management_api::prepare_management_request,
-            management_api::cancel_management_request,
-            plugins::get_plugin_support,
-            plugins::local_install::install_local_plugin,
-            plugin_webview::show_plugin_webview,
-            plugin_webview::set_plugin_webview_bounds,
-            plugin_webview::hide_plugin_webview,
-            plugin_webview::close_plugin_webview,
-            plugins::get_plugin_latest_releases,
-            provider_health::provider_health_probe,
-            provider_health::get_core_models,
-            provider_health::core_health_probe,
-            management_api::upload_auth_file,
-            management_api::import_vertex_credential,
-            management_api::open_auth_files_directory,
-            management_api::open_core_logs_directory,
-            set_core_plugins_enabled,
-            set_core_routing_strategy,
-            set_core_proxy_url,
-            set_core_session_affinity,
-            set_core_session_affinity_ttl,
-            management_api::start_oauth_login,
-            management_api::get_oauth_status,
-            management_api::submit_oauth_callback,
-            list_oauth_browsers,
-            open_oauth_url,
-            open_external_url,
-            get_version_source_settings,
-            set_download_source,
-            add_custom_download_mirror,
-            remove_custom_download_mirror,
-            set_prefer_gitcode_downloads,
-            get_update_channel,
-            list_update_channels,
-            set_update_channel,
-            check_app_update,
-            check_app_version_display,
-            get_app_version_baselines,
-            get_app_update_task,
-            start_app_update,
-            cancel_app_update,
-            auto_update::get_auto_update_status,
-            auto_update::set_auto_update_settings,
-            auto_update::retry_auto_update,
-            check_latest_core,
-            core_runtime::list_core_versions,
-            detect_bundled_core,
-            install_core_version,
-            install_bundled_core,
-            cancel_core_install,
-            get_core_install_task,
-            usage::get_usage_collector_status,
-            usage::get_usage_overview,
-            usage::get_usage_analysis,
-            usage::get_usage_events,
-            usage::save_usage_events_export,
-            usage::get_usage_pricing,
-            usage::get_usage_storage_settings,
-            usage::repair_usage_cache_records,
-            usage::save_usage_storage_settings,
-            usage::shrink_usage_database,
-            usage::save_usage_model_price,
-            usage::delete_usage_model_price,
-            usage::preview_usage_model_prices,
-            usage::apply_usage_model_prices,
-            start_core_process,
-            stop_core_process,
-            restart_core_process,
-            codex_sessions::list_codex_sessions,
-            codex_sessions::delete_codex_sessions,
-            codex_sessions::repair_codex_session_metadata,
-            codex_sessions::preview_codex_session_index_cleanup,
-            codex_sessions::apply_codex_session_index_cleanup,
-            codex_sessions::context::get_codex_session_context,
-            codex_sessions::context::save_codex_session_context,
-            codex_sessions::context::open_codex_session_rollout,
-            reverse_proxy::reverse_proxy_get_state,
-            reverse_proxy::reverse_proxy_apply,
-            reverse_proxy::reverse_proxy_start,
-            reverse_proxy::reverse_proxy_stop
-        ];
+        wp_get_hub_url,
+        remote_cpa::get_cpa_connection,
+        remote_cpa::config_document::read_cpa_config_document,
+        remote_cpa::config_document::save_cpa_config_document,
+        remote_cpa::test_remote_cpa,
+        remote_cpa::select_cpa_connection,
+        remote_cpa::forget_cpa_instance,
+        acp::get_acp_status,
+        acp::acp_connect,
+        acp::switch_acp_account,
+        acp::add_acp_account,
+        acp::submit_acp_account_authorization,
+        acp::relogin_acp_account,
+        acp::rename_acp_account,
+        acp::update_acp_account_settings,
+        acp::update_acp_pool_settings,
+        acp::verify_acp_account,
+        acp::verify_all_acp_accounts,
+        acp::reset_acp_account_cooldown,
+        acp::remove_acp_account,
+        acp::logout_acp_account,
+        acp::cancel_acp_operation,
+        acp::select_acp_model,
+        acp::test_acp_connection,
+        acp::set_acp_upstream_enabled,
+        window_activity::main_window_active,
+        desktop_theme::get_linux_system_theme,
+        desktop_theme::list_custom_themes,
+        desktop_theme::open_custom_themes_directory,
+        desktop_theme::import_custom_theme,
+        desktop_theme::get_theme_selection,
+        desktop_theme::save_theme_selection,
+        window_material::detect_window_material,
+        window_material::set_window_material,
+        privacy_mode::get_privacy_mode,
+        privacy_mode::save_privacy_mode,
+        health_check,
+        detect_core_platform,
+        get_core_status,
+        get_gui_settings,
+        get_usage_view_preferences,
+        save_usage_view_preferences,
+        agent_usage::get_agent_usage,
+        agent_usage::sync_agent_usage,
+        agent_usage::get_agent_usage_storage,
+        agent_usage::clear_agent_usage_history,
+        mcp_servers::list_mcp_servers,
+        mcp_servers::save_mcp_server,
+        mcp_servers::delete_mcp_server,
+        mcp_servers::set_mcp_server_enabled,
+        mcp_servers::sync_mcp_server_to_openclaw,
+        mcp_servers::import_mcp_servers_json,
+        mcp_servers::export_mcp_servers_json,
+        mcp_servers::open_mcp_skills_directory,
+        agent_skills::list_skills,
+        agent_skills::get_skill_detail,
+        agent_skills::set_skill_enabled,
+        resolve_api_access_remarks,
+        save_api_access_remark,
+        set_app_locale,
+        resolve_windows_close_request,
+        get_software_settings,
+        save_software_settings,
+        get_agent_config_statuses,
+        get_agent_environment_options,
+        create_agent_config_backup,
+        list_agent_config_backups,
+        preview_agent_config_backup,
+        restore_agent_config_backup,
+        delete_agent_config_backup,
+        preview_agent_config_template,
+        apply_agent_config_template,
+        refresh_agent_config_statuses,
+        get_agent_models,
+        check_pi_provider_update,
+        install_pi_provider,
+        update_pi_provider,
+        repair_pi_provider,
+        uninstall_pi_provider,
+        check_codex_oauth_login,
+        update_codex_model_catalog,
+        refresh_managed_codex_model_catalog,
+        get_deepseek_harness_model_catalog_editor,
+        save_deepseek_harness_model_catalog_editor,
+        get_codex_model_catalog_editor,
+        save_codex_model_catalog_editor,
+        get_zcode_model_catalog_editor,
+        save_zcode_model_catalog_editor,
+        get_thinking_aliases,
+        get_model_alias_sources,
+        get_model_alias_edit_source,
+        get_thinking_alias_sources,
+        create_thinking_alias,
+        delete_thinking_alias,
+        get_speed_aliases,
+        get_speed_alias_sources,
+        create_speed_alias,
+        delete_speed_alias,
+        apply_agent_config,
+        clear_codex_config,
+        restore_codex_official_config,
+        set_codex_openai_provider,
+        set_codex_remote_compaction,
+        get_codex_subagent_config,
+        save_codex_subagent_config,
+        get_zcode_subagent_config,
+        save_zcode_subagent_config,
+        get_agent_system_prompt_editor,
+        save_agent_system_prompt_editor,
+        close_codex_config_modification,
+        set_agent_config_enabled,
+        update_agent_config,
+        launch_agent,
+        get_deepseek_harness_process_status,
+        stop_deepseek_harness_process,
+        restart_deepseek_harness_process,
+        restart_agent_app,
+        restart_codex_app,
+        restart_opencode_app,
+        get_codex_cli_daemon_running,
+        restart_codex_cli_daemon,
+        get_lan_ipv4,
+        save_gui_settings,
+        save_network_routing_settings,
+        save_network_endpoint_settings,
+        save_retry_settings,
+        save_session_routing_settings,
+        get_core_tls_settings,
+        save_core_tls_settings,
+        get_core_sensitive_words_settings,
+        save_core_sensitive_words_settings,
+        sensitive_words::fetch_latest_sensitive_word_rules,
+        get_core_config_settings,
+        get_extended_core_config,
+        save_extended_core_config,
+        save_core_logging_settings,
+        set_core_request_log,
+        add_core_api_key,
+        update_core_api_key,
+        delete_core_api_key,
+        set_core_management_secret_key,
+        clear_core_management_secret_key,
+        management_api::management_request,
+        management_api::prepare_management_request,
+        management_api::cancel_management_request,
+        plugins::get_plugin_support,
+        plugins::local_install::install_local_plugin,
+        plugin_webview::show_plugin_webview,
+        plugin_webview::set_plugin_webview_bounds,
+        plugin_webview::hide_plugin_webview,
+        plugin_webview::close_plugin_webview,
+        plugins::get_plugin_latest_releases,
+        provider_health::provider_health_probe,
+        provider_health::get_core_models,
+        provider_health::core_health_probe,
+        management_api::upload_auth_file,
+        management_api::import_vertex_credential,
+        management_api::open_auth_files_directory,
+        management_api::open_core_logs_directory,
+        set_core_plugins_enabled,
+        set_core_routing_strategy,
+        set_core_proxy_url,
+        set_core_session_affinity,
+        set_core_session_affinity_ttl,
+        management_api::start_oauth_login,
+        management_api::get_oauth_status,
+        management_api::submit_oauth_callback,
+        list_oauth_browsers,
+        open_oauth_url,
+        open_external_url,
+        get_version_source_settings,
+        set_download_source,
+        add_custom_download_mirror,
+        remove_custom_download_mirror,
+        set_prefer_gitcode_downloads,
+        get_update_channel,
+        list_update_channels,
+        set_update_channel,
+        check_app_update,
+        check_app_version_display,
+        get_app_version_baselines,
+        get_app_update_task,
+        start_app_update,
+        cancel_app_update,
+        auto_update::get_auto_update_status,
+        auto_update::set_auto_update_settings,
+        auto_update::retry_auto_update,
+        check_latest_core,
+        core_runtime::list_core_versions,
+        detect_bundled_core,
+        install_core_version,
+        install_bundled_core,
+        cancel_core_install,
+        get_core_install_task,
+        usage::get_usage_collector_status,
+        usage::get_usage_overview,
+        usage::get_usage_analysis,
+        usage::get_usage_events,
+        usage::save_usage_events_export,
+        usage::get_usage_pricing,
+        usage::get_usage_storage_settings,
+        usage::repair_usage_cache_records,
+        usage::save_usage_storage_settings,
+        usage::shrink_usage_database,
+        usage::save_usage_model_price,
+        usage::delete_usage_model_price,
+        usage::preview_usage_model_prices,
+        usage::apply_usage_model_prices,
+        start_core_process,
+        stop_core_process,
+        restart_core_process,
+        codex_sessions::list_codex_sessions,
+        codex_sessions::delete_codex_sessions,
+        codex_sessions::repair_codex_session_metadata,
+        codex_sessions::preview_codex_session_index_cleanup,
+        codex_sessions::apply_codex_session_index_cleanup,
+        codex_sessions::context::get_codex_session_context,
+        codex_sessions::context::save_codex_session_context,
+        codex_sessions::context::open_codex_session_rollout,
+        reverse_proxy::reverse_proxy_get_state,
+        reverse_proxy::reverse_proxy_apply,
+        reverse_proxy::reverse_proxy_start,
+        reverse_proxy::reverse_proxy_stop,
+        advisor_client::advisor_list_backends,
+        advisor_client::advisor_import_client_file,
+        advisor_client::advisor_remove_client_file,
+        advisor_client::advisor_test_connection,
+        advisor_client::advisor_stream_chat,
+        advisor_client::advisor_abort_stream,
+        advisor_client::advisor_launch_session_resume
+    ];
     let app = app.invoke_handler(move |invoke| {
         let remote = invoke
             .message
             .webview()
             .state::<remote_cpa::RemoteCpaState>()
             .uses_external_dispatch();
-        if remote { remote_handler(invoke) } else { local_handler(invoke) }
+        if remote {
+            remote_handler(invoke)
+        } else {
+            local_handler(invoke)
+        }
     });
     let app = app.build(context).expect("failed to build app");
 
@@ -3545,7 +3642,9 @@ fn main() {
                 eprintln!("Failed to save main window geometry: {error}");
             }
             app_handle.state::<CoreDownloadState>().cancel();
-            app_handle.state::<auto_update::AutoUpdateState>().shutdown();
+            app_handle
+                .state::<auto_update::AutoUpdateState>()
+                .shutdown();
             let app_handle = app_handle.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let _guard = CORE_OPERATION_LOCK

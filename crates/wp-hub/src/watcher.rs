@@ -144,6 +144,7 @@ impl WatcherController {
             st.state = "syncing".to_string();
             st.unimported_projects_count
         };
+        let prev_total_syncs = self.status.lock().map(|st| st.total_syncs).unwrap_or(0);
 
         let started = Instant::now();
         let index_res = state
@@ -190,6 +191,30 @@ impl WatcherController {
                         indexed_files: idx.indexed_files,
                         indexed_messages: idx.indexed_messages,
                     });
+                    if prev_total_syncs > 0 && idx.indexed_messages > 0 {
+                        if let Ok(Some((client, title, sid, proj_name))) = state
+                            .run_core(|core| {
+                                let recent = core.list_recent_sessions(None, Some(1))?;
+                                let Some(hit) = recent.hits.into_iter().next() else {
+                                    return Ok(None);
+                                };
+                                let proj_name = hit
+                                    .project_path
+                                    .as_deref()
+                                    .and_then(|p| core.resolve_project(p).ok().map(|pr| pr.name));
+                                Ok(Some((hit.client_source, hit.title, hit.id, proj_name)))
+                            })
+                            .await
+                        {
+                            state.emit_event(HubEvent::SessionReplyDetected {
+                                client,
+                                project_name: proj_name,
+                                session_title: title,
+                                session_id: sid,
+                                detected_at: synced_at.clone(),
+                            });
+                        }
+                    }
                 }
 
                 let changed = idx.indexed_files > 0

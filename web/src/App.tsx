@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   BarChart3,
+  Bot,
   Command,
   FolderKanban,
   Lightbulb,
@@ -17,7 +18,7 @@ import {
 import { OssAccountTreeIcon } from './assets/oss-icons';
 import { MotionConfig, motion } from 'motion/react';
 import { toast } from 'sonner';
-import { hubApi, resolveHubBaseUrl } from './api/client';
+import { hubApi, isNativeTauriRuntime, resolveHubBaseUrl } from './api/client';
 import type { DesktopTab } from './components/CommandPalette';
 import { LottieSyncBeacon } from './components/ui/LottieMicro';
 import { hasOpenModalLayer } from './components/ui/modalStack';
@@ -35,6 +36,7 @@ import type {
   InstructionsOverviewResponse,
   PrimaryClient,
   ProjectDto,
+  SessionReplyDetectedPayload,
   SkillWorkbenchResponse,
   WatcherStatusDto,
 } from './types/api';
@@ -46,6 +48,9 @@ const IS_RELAY_TARGET =
 
 const preloadBoardView = () => import('./views/BoardView');
 const preloadIdeasView = () => import('./views/IdeasView');
+const preloadAdvisorView = () => import('./views/AdvisorView');
+const preloadAdvisorDrawer = () => import('./components/AdvisorDrawer');
+const preloadMiniHudOverlay = () => import('./components/MiniHudOverlay');
 const preloadMobileView = () => import('./views/MobileView');
 const preloadSettingsView = () => import('./views/SettingsView');
 const preloadSyncView = () => import('./views/SyncView');
@@ -62,6 +67,15 @@ const BoardView = lazy(() =>
 );
 const IdeasView = lazy(() =>
   preloadIdeasView().then((m) => ({ default: m.IdeasView })),
+);
+const AdvisorView = lazy(() =>
+  preloadAdvisorView().then((m) => ({ default: m.AdvisorView })),
+);
+const AdvisorDrawer = lazy(() =>
+  preloadAdvisorDrawer().then((m) => ({ default: m.AdvisorDrawer })),
+);
+const MiniHudOverlay = lazy(() =>
+  preloadMiniHudOverlay().then((m) => ({ default: m.MiniHudOverlay })),
 );
 const MobileView = lazy(() =>
   preloadMobileView().then((m) => ({ default: m.MobileView })),
@@ -95,6 +109,7 @@ const NAV_ITEMS: {
   { id: 'analytics', testId: 'nav-analytics', zh: '总览', en: 'Overview', Icon: BarChart3 },
   { id: 'board', testId: 'nav-board', zh: '项目', en: 'Projects', Icon: FolderKanban },
   { id: 'ideas', testId: 'nav-ideas', zh: '灵感', en: 'Ideas', Icon: Lightbulb },
+  { id: 'advisor', testId: 'nav-advisor', zh: 'AI 参谋', en: 'Advisor', Icon: Bot },
   {
     id: 'ecpa',
     testId: 'nav-ecpa',
@@ -152,6 +167,11 @@ export default function App() {
   const [quickIdeaMounted, setQuickIdeaMounted] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [discoveryMounted, setDiscoveryMounted] = useState(false);
+  const [advisorDrawerOpen, setAdvisorDrawerOpen] = useState(false);
+  const [advisorDrawerMounted, setAdvisorDrawerMounted] = useState(false);
+  const [advisorDrawerProject, setAdvisorDrawerProject] = useState<ProjectDto | null>(null);
+  const [miniHudOpen, setMiniHudOpen] = useState(false);
+  const [miniHudMounted, setMiniHudMounted] = useState(false);
   const [beaconPulseSeq, setBeaconPulseSeq] = useState(0);
 
   // App-level lazy caches
@@ -188,6 +208,21 @@ export default function App() {
     setDiscoveryOpen(true);
   }, []);
 
+  const openAdvisorDrawer = useCallback((project?: ProjectDto | null) => {
+    setAdvisorDrawerProject(project ?? null);
+    void preloadAdvisorDrawer().then(() => {
+      setAdvisorDrawerMounted(true);
+      setAdvisorDrawerOpen(true);
+    });
+  }, []);
+
+  const openMiniHud = useCallback(() => {
+    void preloadMiniHudOverlay().then(() => {
+      setMiniHudMounted(true);
+      setMiniHudOpen(true);
+    });
+  }, []);
+
   const activateTab = useCallback((nextTab: DesktopTab) => {
     if (nextTab === 'ecpa' && !IS_RELAY_TARGET) {
       setEcpaEverOpened(true);
@@ -200,6 +235,8 @@ export default function App() {
       void preloadBoardView();
     } else if (targetTab === 'ideas') {
       void preloadIdeasView();
+    } else if (targetTab === 'advisor') {
+      void preloadAdvisorView();
     } else if (targetTab === 'settings') {
       void preloadSettingsView();
     } else if (targetTab === 'ecpa' && !IS_RELAY_TARGET) {
@@ -412,6 +449,35 @@ export default function App() {
           scheduleSseRefresh(false);
         }
       });
+      es.addEventListener('session_reply_detected', (ev: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(ev.data) as { data?: SessionReplyDetectedPayload };
+          const d = parsed?.data;
+          if (!d) return;
+          const label = d.project_name
+            ? `${d.client.toUpperCase()} · ${d.project_name}`
+            : `${d.client.toUpperCase()} · ${d.session_title}`;
+          toast.info(tx(`新会话回复已落盘：${label}`, `New session reply: ${label}`));
+          if (window.localStorage.getItem('wp_sound_notify') === '1') {
+            try {
+              const ctx = new AudioContext();
+              const osc = ctx.createOscillator();
+              const gain = ctx.createGain();
+              osc.type = 'sine';
+              osc.frequency.value = 660;
+              gain.gain.value = 0.03;
+              osc.connect(gain);
+              gain.connect(ctx.destination);
+              osc.start();
+              osc.stop(ctx.currentTime + 0.08);
+            } catch {
+              // audio autoplay may be restricted
+            }
+          }
+        } catch {
+          // ignore malformed SSE payload
+        }
+      });
     });
 
     return () => {
@@ -422,7 +488,41 @@ export default function App() {
         sseRefreshTimerRef.current = null;
       }
     };
-  }, [mobileMode, scheduleSseRefresh]);
+  }, [mobileMode, scheduleSseRefresh, tx]);
+
+  useEffect(() => {
+    if (IS_RELAY_TARGET || mobileMode || !isNativeTauriRuntime()) return;
+    let dispose: (() => void) | null = null;
+    void import('@tauri-apps/api/event')
+      .then(({ listen }) =>
+        listen<string>('wp-tray-action', (event) => {
+          const action = event.payload;
+          if (action === 'mini_hud') {
+            void preloadMiniHudOverlay().then(() => {
+              setMiniHudMounted(true);
+              setMiniHudOpen(true);
+            });
+          } else if (action === 'quick_idea') {
+            void preloadQuickIdeaModal().then(() => {
+              setQuickIdeaMounted(true);
+              setQuickIdeaOpen(true);
+            });
+          } else if (action === 'ai_advisor') {
+            void preloadAdvisorDrawer().then(() => {
+              setAdvisorDrawerMounted(true);
+              setAdvisorDrawerOpen(true);
+            });
+          }
+        }),
+      )
+      .then((unlisten) => {
+        dispose = unlisten;
+      })
+      .catch(() => undefined);
+    return () => {
+      dispose?.();
+    };
+  }, [mobileMode]);
 
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode) return;
@@ -437,6 +537,40 @@ export default function App() {
           return;
         }
         openPalette();
+        return;
+      }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        !e.isComposing &&
+        e.key.toLowerCase() === 'j'
+      ) {
+        e.preventDefault();
+        if (advisorDrawerOpen) {
+          setAdvisorDrawerOpen(false);
+          return;
+        }
+        if (isEditableTarget(e.target) || paletteOpen || quickIdeaOpen || discoveryOpen || hasOpenModalLayer()) {
+          return;
+        }
+        void preloadAdvisorDrawer().then(() => {
+          setAdvisorDrawerMounted(true);
+          setAdvisorDrawerOpen(true);
+        });
+        return;
+      }
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        e.shiftKey &&
+        !e.altKey &&
+        e.code === 'Space'
+      ) {
+        e.preventDefault();
+        void preloadMiniHudOverlay().then(() => {
+          setMiniHudMounted(true);
+          setMiniHudOpen((prev) => !prev);
+        });
         return;
       }
       if (
@@ -469,7 +603,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mobileMode, discoveryOpen, openPalette, openQuickIdea, paletteOpen, quickIdeaOpen]);
+  }, [advisorDrawerOpen, mobileMode, discoveryOpen, openPalette, openQuickIdea, paletteOpen, quickIdeaOpen]);
 
   const navigateToEcpa = useCallback(
     (intent: Omit<EcpaNavigationIntent, 'id'>) => {
@@ -805,6 +939,19 @@ export default function App() {
                     onSelectProject={setSelectedProject}
                     onRefresh={() => void refreshAll()}
                     onOpenDiscovery={openDiscovery}
+                    onDiagnoseProject={(p) => openAdvisorDrawer(p)}
+                    onNotice={showNotice}
+                  />
+                </Suspense>
+              )}
+
+              {tab === 'advisor' && (
+                <Suspense
+                  fallback={<InlineViewLoader label={tx('正在加载 AI 参谋…', 'Loading AI Advisor...')} />}
+                >
+                  <AdvisorView
+                    projects={projects}
+                    selectedProject={selectedProject}
                     onNotice={showNotice}
                   />
                 </Suspense>
@@ -872,7 +1019,38 @@ export default function App() {
               }
               onSelectProject={(p) => setSelectedProject(p)}
               onOpenDiscovery={openDiscovery}
+              onOpenAdvisorDrawer={() => openAdvisorDrawer(selectedProject)}
+              onOpenMiniHud={openMiniHud}
               onIdeasChanged={() => void refreshAll()}
+              onNotice={showNotice}
+            />
+          </Suspense>
+        )}
+
+        {advisorDrawerMounted && (
+          <Suspense fallback={null}>
+            <AdvisorDrawer
+              open={advisorDrawerOpen}
+              onClose={() => setAdvisorDrawerOpen(false)}
+              targetProject={advisorDrawerProject}
+              onOpenFullAdvisor={() => activateTab('advisor')}
+              onNotice={showNotice}
+            />
+          </Suspense>
+        )}
+
+        {miniHudMounted && (
+          <Suspense fallback={null}>
+            <MiniHudOverlay
+              open={miniHudOpen}
+              onClose={() => setMiniHudOpen(false)}
+              projects={projects}
+              onSelectProject={(p) => {
+                setSelectedProject(p);
+                activateTab('board');
+              }}
+              onIdeasChanged={() => void refreshAll()}
+              onOpenAdvisor={() => openAdvisorDrawer(selectedProject)}
               onNotice={showNotice}
             />
           </Suspense>

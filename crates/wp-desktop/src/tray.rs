@@ -86,6 +86,12 @@ pub(crate) fn show_macos_tray_menu<R: tauri::Runtime>(tray: &TrayIcon<R>) {
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn emit_tray_action(app_handle: &tauri::AppHandle, action: &str) {
+    show_main_window(app_handle);
+    let _ = app_handle.emit("wp-tray-action", serde_json::json!({ "action": action }));
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn setup_macos_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Result<()> {
     let locale = app
         .state::<GuiConfigState>()
@@ -99,6 +105,27 @@ pub(crate) fn setup_macos_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Resul
         true,
         None::<&str>,
     )?;
+    let mini_hud = MenuItem::with_id(
+        app,
+        "tray-mini-hud",
+        native_text(&locale, NativeText::MiniHud),
+        true,
+        None::<&str>,
+    )?;
+    let quick_idea = MenuItem::with_id(
+        app,
+        "tray-quick-idea",
+        native_text(&locale, NativeText::QuickIdea),
+        true,
+        None::<&str>,
+    )?;
+    let ai_advisor = MenuItem::with_id(
+        app,
+        "tray-ai-advisor",
+        native_text(&locale, NativeText::AiAdvisor),
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(
         app,
         "quit",
@@ -106,7 +133,16 @@ pub(crate) fn setup_macos_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Resul
         true,
         None::<&str>,
     )?;
-    let menu = Menu::with_items(app, &[&open_main_window, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open_main_window,
+            &mini_hud,
+            &quick_idea,
+            &ai_advisor,
+            &quit,
+        ],
+    )?;
     let click_state = Arc::new(Mutex::new(MacosTrayClickState::default()));
     let double_click_interval = Duration::from_secs_f64(NSEvent::doubleClickInterval());
 
@@ -120,6 +156,9 @@ pub(crate) fn setup_macos_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Resul
         .show_menu_on_left_click(false)
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             "open-main-window" => show_main_window(app_handle),
+            "tray-mini-hud" => emit_tray_action(app_handle, "toggle-mini-hud"),
+            "tray-quick-idea" => emit_tray_action(app_handle, "quick-idea"),
+            "tray-ai-advisor" => emit_tray_action(app_handle, "open-advisor"),
             "quit" => app_handle.exit(0),
             _ => {}
         })
@@ -197,6 +236,12 @@ pub(crate) fn setup_macos_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Resul
 const WINDOWS_TRAY_ID: &str = "windows-tray";
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 const WINDOWS_TRAY_OPEN_MENU_ID: &str = "windows-tray-open-main-window";
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const WINDOWS_TRAY_MINI_HUD_MENU_ID: &str = "windows-tray-mini-hud";
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const WINDOWS_TRAY_QUICK_IDEA_MENU_ID: &str = "windows-tray-quick-idea";
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+const WINDOWS_TRAY_AI_ADVISOR_MENU_ID: &str = "windows-tray-ai-advisor";
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 const WINDOWS_TRAY_STATUS_MENU_ID: &str = "windows-tray-core-status";
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -293,6 +338,9 @@ pub(crate) fn windows_tray_presentation(
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) struct WindowsTrayState {
     open_main_window: MenuItem<tauri::Wry>,
+    mini_hud_item: MenuItem<tauri::Wry>,
+    quick_idea_item: MenuItem<tauri::Wry>,
+    ai_advisor_item: MenuItem<tauri::Wry>,
     status_item: MenuItem<tauri::Wry>,
     toggle_core_item: MenuItem<tauri::Wry>,
     restart_core_item: MenuItem<tauri::Wry>,
@@ -321,6 +369,18 @@ impl WindowsTrayState {
                 native_text(normalized, NativeText::OpenMainWindow),
             ),
             (
+                &self.mini_hud_item,
+                native_text(normalized, NativeText::MiniHud),
+            ),
+            (
+                &self.quick_idea_item,
+                native_text(normalized, NativeText::QuickIdea),
+            ),
+            (
+                &self.ai_advisor_item,
+                native_text(normalized, NativeText::AiAdvisor),
+            ),
+            (
                 &self.restart_core_item,
                 native_text(normalized, NativeText::RestartCore),
             ),
@@ -345,12 +405,13 @@ impl WindowsTrayState {
         let locale = self.locale();
         if let Err(error) = self
             .status_item
-            .set_text(native_text(&locale, NativeText::CoreStatusWorking)) {
+            .set_text(native_text(&locale, NativeText::CoreStatusWorking))
+        {
             eprintln!("Failed to update desktop tray core status: {error}");
         }
-        if let Err(error) =
-            self.toggle_core_item
-                .set_text(native_text(&locale, NativeText::Working))
+        if let Err(error) = self
+            .toggle_core_item
+            .set_text(native_text(&locale, NativeText::Working))
         {
             eprintln!("Failed to update desktop tray action text: {error}");
         }
@@ -545,6 +606,12 @@ pub(crate) fn run_windows_tray_core_action(
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(crate) fn emit_windows_tray_action(app_handle: &tauri::AppHandle, action: &str) {
+    show_windows_main_window(app_handle);
+    let _ = app_handle.emit("wp-tray-action", serde_json::json!({ "action": action }));
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) fn setup_windows_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Result<()> {
     let locale = app
         .state::<GuiConfigState>()
@@ -555,6 +622,27 @@ pub(crate) fn setup_windows_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Res
         app,
         WINDOWS_TRAY_OPEN_MENU_ID,
         native_text(&locale, NativeText::OpenMainWindow),
+        true,
+        None::<&str>,
+    )?;
+    let mini_hud_item = MenuItem::with_id(
+        app,
+        WINDOWS_TRAY_MINI_HUD_MENU_ID,
+        native_text(&locale, NativeText::MiniHud),
+        true,
+        None::<&str>,
+    )?;
+    let quick_idea_item = MenuItem::with_id(
+        app,
+        WINDOWS_TRAY_QUICK_IDEA_MENU_ID,
+        native_text(&locale, NativeText::QuickIdea),
+        true,
+        None::<&str>,
+    )?;
+    let ai_advisor_item = MenuItem::with_id(
+        app,
+        WINDOWS_TRAY_AI_ADVISOR_MENU_ID,
+        native_text(&locale, NativeText::AiAdvisor),
         true,
         None::<&str>,
     )?;
@@ -592,6 +680,9 @@ pub(crate) fn setup_windows_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Res
         app,
         &[
             &open_main_window,
+            &mini_hud_item,
+            &quick_idea_item,
+            &ai_advisor_item,
             &separator_one,
             &status_item,
             &toggle_core_item,
@@ -616,6 +707,11 @@ pub(crate) fn setup_windows_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Res
         .show_menu_on_left_click(false)
         .on_menu_event(move |app_handle, event| match event.id().as_ref() {
             WINDOWS_TRAY_OPEN_MENU_ID => show_windows_main_window(app_handle),
+            WINDOWS_TRAY_MINI_HUD_MENU_ID => {
+                emit_windows_tray_action(app_handle, "toggle-mini-hud")
+            }
+            WINDOWS_TRAY_QUICK_IDEA_MENU_ID => emit_windows_tray_action(app_handle, "quick-idea"),
+            WINDOWS_TRAY_AI_ADVISOR_MENU_ID => emit_windows_tray_action(app_handle, "open-advisor"),
             WINDOWS_TRAY_TOGGLE_CORE_MENU_ID => {
                 run_windows_tray_core_action(app_handle, WindowsTrayCoreAction::Toggle)
             }
@@ -640,6 +736,9 @@ pub(crate) fn setup_windows_tray(app: &mut tauri::App<tauri::Wry>) -> tauri::Res
 
     let _ = app.manage(WindowsTrayState {
         open_main_window,
+        mini_hud_item,
+        quick_idea_item,
+        ai_advisor_item,
         status_item,
         toggle_core_item,
         restart_core_item,

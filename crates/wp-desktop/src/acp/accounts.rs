@@ -21,10 +21,10 @@ fn default_max_concurrency() -> u32 {
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Account {
-    pub(super) id: String,
-    pub(super) label: String,
+    pub(crate) id: String,
+    pub(crate) label: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) email: Option<String>,
+    pub(crate) email: Option<String>,
     // Historical local record only, never a claim that a login is still valid.
     #[serde(default)]
     pub(super) saved: bool,
@@ -134,21 +134,25 @@ pub(super) fn validate_proxy_url(proxy: Option<&str>) -> Result<Option<String>, 
             .any(|ch| ch.is_control() || ch.is_whitespace())
     {
         return Err(
-            "Enter a valid proxy URL (http://, https://, socks5://, socks5h://) or 'direct'"
-                .into(),
+            "Enter a valid proxy URL (http://, https://, socks5://, socks5h://) or 'direct'".into(),
         );
     }
     if trimmed.eq_ignore_ascii_case("direct") {
         return Ok(Some("direct".into()));
     }
     let lower = trimmed.to_ascii_lowercase();
-    let valid_scheme = ["http://", "https://", "socks5://", "socks5h://", "socks4://"]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix) && trimmed.len() > prefix.len());
+    let valid_scheme = [
+        "http://",
+        "https://",
+        "socks5://",
+        "socks5h://",
+        "socks4://",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix) && trimmed.len() > prefix.len());
     if !valid_scheme {
         return Err(
-            "Enter a valid proxy URL (http://, https://, socks5://, socks5h://) or 'direct'"
-                .into(),
+            "Enter a valid proxy URL (http://, https://, socks5://, socks5h://) or 'direct'".into(),
         );
     }
     Ok(Some(trimmed.to_string()))
@@ -735,11 +739,15 @@ impl PendingAccount {
         self.finished = true;
         let previous = registry.active.clone();
         let preserved = replace.and_then(|target| {
-            registry
-                .accounts
-                .iter()
-                .find(|a| a.id == target)
-                .map(|a| (a.enabled, a.priority, a.weight, a.max_concurrency, a.proxy_url.clone()))
+            registry.accounts.iter().find(|a| a.id == target).map(|a| {
+                (
+                    a.enabled,
+                    a.priority,
+                    a.weight,
+                    a.max_concurrency,
+                    a.proxy_url.clone(),
+                )
+            })
         });
         registry.accounts.retain(|a| {
             (!activate && a.id == previous)

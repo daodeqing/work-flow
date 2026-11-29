@@ -764,10 +764,14 @@ export interface RelayIdeaDto {
   created_at: string;
 }
 
+export type * from './intelligence';
+import type { RelayWorkflowBriefSnapshot } from './intelligence';
+
 export interface MobileOverviewResponse {
   projects: RelayProjectSnapshot[];
   global_metrics: GlobalAnalyticsDto;
   recent_ideas: RelayIdeaDto[];
+  workflow_brief?: RelayWorkflowBriefSnapshot | null;
 }
 
 export interface WebhookIdeaRequest {

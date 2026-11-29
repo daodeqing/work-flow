@@ -47,7 +47,7 @@ fn git_cmd(repo_path: &Path) -> Command {
     cmd
 }
 
-fn run_git_bytes(
+pub(crate) fn run_git_bytes(
     repo_path: &Path,
     args: &[&str],
     extra_env: Option<(&str, &Path)>,

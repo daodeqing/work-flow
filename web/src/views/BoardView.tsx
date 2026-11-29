@@ -2,11 +2,13 @@ import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Archive,
   ArrowUpDown,
+  Bot,
   Check,
   CheckCircle2,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Copy,
   ExternalLink,
   Flag,
   FolderOpen,
@@ -30,6 +32,7 @@ import {
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { hubApi, openExternalUrl } from '../api/client';
+import { intelligenceApi } from '../api/intelligence';
 import {
   AchievementBadge,
   achievementKindMeta,
@@ -63,6 +66,7 @@ import type {
   ClientSource,
   GitHubPrDetailDto,
   GitHubRepoItemDto,
+  GitWorktreeItemDto,
   IdeaDto,
   ProjectAnalyticsDto,
   ProjectDto,
@@ -96,6 +100,7 @@ interface BoardViewProps {
   onSelectProject: (project: ProjectDto | null) => void;
   onRefresh: () => void;
   onOpenDiscovery: () => void;
+  onDiagnoseProject?: (project: ProjectDto) => void;
   onNotice: (msg: string) => void;
 }
 
@@ -107,6 +112,7 @@ export function BoardView({
   onSelectProject,
   onRefresh,
   onOpenDiscovery,
+  onDiagnoseProject,
   onNotice,
 }: BoardViewProps) {
   const { tx, statusLabel } = useI18n();
@@ -146,6 +152,7 @@ export function BoardView({
     useState<ProjectAnalyticsDto | null>(null);
   const [detailProgress, setDetailProgress] =
     useState<ProjectProgressDetailDto | null>(null);
+  const [worktrees, setWorktrees] = useState<GitWorktreeItemDto[]>([]);
   const [progressLoading, setProgressLoading] = useState(false);
   const [milestoneTitleDraft, setMilestoneTitleDraft] = useState('');
   const [savingMilestone, setSavingMilestone] = useState(false);
@@ -182,6 +189,7 @@ export function BoardView({
     if (!selectedProject) {
       setDetailAnalytics(null);
       setDetailProgress(null);
+      setWorktrees([]);
       setFullPageDetail(false);
       return;
     }
@@ -197,11 +205,13 @@ export function BoardView({
     Promise.all([
       hubApi.getProjectAnalytics(selectedProject.id),
       hubApi.getProjectProgress(selectedProject.id).catch(() => null),
+      intelligenceApi.getProjectWorktrees(selectedProject.id).catch(() => []),
     ])
-      .then(([analytics, progress]) => {
+      .then(([analytics, progress, wts]) => {
         if (!active) return;
         setDetailAnalytics(analytics);
         setDetailProgress(progress);
+        setWorktrees(wts);
       })
       .catch((err) => {
         if (!active) return;
@@ -678,6 +688,17 @@ export function BoardView({
                 {tx('打开目录', 'Folder')}
               </Button>
             )}
+            {onDiagnoseProject && (
+              <Button
+                data-testid="detail-ai-diagnose-btn"
+                variant="subtle"
+                size="xs"
+                leadingIcon={<Bot className="h-3.5 w-3.5 text-[#2563EB]" />}
+                onClick={() => onDiagnoseProject(project)}
+              >
+                {tx('AI 诊断', 'Diagnose')}
+              </Button>
+            )}
             {project.status !== 'archived' && (
               <Button
                 variant="ghost"
@@ -724,6 +745,59 @@ export function BoardView({
                 title={project.local_path}
               >
                 {project.local_path}
+              </div>
+            )}
+
+            {worktrees.length > 0 && (
+              <div
+                data-testid="detail-worktree-bar"
+                className="pt-1 flex flex-wrap items-center gap-1.5"
+              >
+                {worktrees.map((wt) => (
+                  <div
+                    key={wt.path}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-[#E3E8F0] bg-[#FAFBFD] px-2.5 py-1 text-[11px] text-[#334155]"
+                  >
+                    <GitBranch className="h-3 w-3 shrink-0 text-[#2563EB]" />
+                    <span className="font-mono font-medium max-w-[120px] truncate">
+                      {wt.branch || wt.head_short || 'detached'}
+                    </span>
+                    {wt.dirty && (
+                      <span className="rounded bg-[#FFFBEB] px-1 text-[10px] font-semibold text-[#B45309] tabular-nums">
+                        {wt.changed_files}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void intelligenceApi
+                          .openProjectWorktree(project.id, wt.path)
+                          .then(() => onNotice(tx('已打开 Worktree', 'Opened worktree')))
+                          .catch((err) =>
+                            onNotice(err instanceof Error ? err.message : tx('打开失败', 'Open failed')),
+                          )
+                      }
+                      className="text-[#2563EB] hover:underline font-medium"
+                    >
+                      {tx('打开', 'Open')}
+                    </button>
+                    {!wt.is_main && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void navigator.clipboard
+                            ?.writeText(`git worktree remove "${wt.path}"`)
+                            .then(() => onNotice(tx('已复制清理命令', 'Copied prune cmd')))
+                        }
+                        title={tx('复制清理命令', 'Copy remove command')}
+                        className="inline-flex items-center gap-0.5 text-[#64748B] hover:text-[#0F172A]"
+                      >
+                        <Copy className="h-2.5 w-2.5" />
+                        <span>{tx('清理', 'Clean')}</span>
+                      </button>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
 

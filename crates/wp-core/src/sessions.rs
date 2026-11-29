@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Local, TimeZone, Timelike, Utc};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
@@ -30,7 +30,9 @@ const MAX_DETAIL_FILE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PREVIEW_CHARS: usize = 300;
 const MAX_TITLE_CHARS: usize = 120;
-const CURRENT_SESSION_PARSER_VERSION: i64 = 3;
+const CURRENT_SESSION_PARSER_VERSION: i64 = 4;
+const MAX_SNIPPETS_PER_SESSION: usize = 8;
+const MAX_SNIPPET_CHARS: usize = 1200;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionSourceRoots {
@@ -106,6 +108,12 @@ struct PendingSessionRecord {
     preview: String,
     body_text: String,
     session_updated_at: Option<String>,
+    primary_model: Option<String>,
+    models_map: BTreeMap<String, u64>,
+    skills_used: Vec<String>,
+    git_branch: Option<String>,
+    active_hour: Option<i64>,
+    token_estimate: i64,
 }
 
 pub(crate) enum BoundedLine {
@@ -239,8 +247,9 @@ pub fn index_sessions(
                 "INSERT INTO sessions (
                     id, client, external_session_id, title, workspace_path,
                     source_path, source_mtime, source_size, source_sha256,
-                    message_count, preview, body_text, session_updated_at, indexed_at, parser_version
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                    message_count, preview, body_text, session_updated_at, indexed_at, parser_version,
+                    primary_model, models_json, skills_used_json, git_branch, active_hour, token_estimate
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
                 ON CONFLICT(source_path) DO UPDATE SET
                     client = excluded.client,
                     external_session_id = excluded.external_session_id,
@@ -254,27 +263,68 @@ pub fn index_sessions(
                     body_text = excluded.body_text,
                     session_updated_at = excluded.session_updated_at,
                     indexed_at = excluded.indexed_at,
-                    parser_version = excluded.parser_version",
+                    parser_version = excluded.parser_version,
+                    primary_model = excluded.primary_model,
+                    models_json = excluded.models_json,
+                    skills_used_json = excluded.skills_used_json,
+                    git_branch = excluded.git_branch,
+                    active_hour = excluded.active_hour,
+                    token_estimate = excluded.token_estimate
+                RETURNING id",
+            )?;
+            let mut del_snip =
+                conn.prepare("DELETE FROM session_snippets WHERE session_id = ?1")?;
+            let mut ins_snip = conn.prepare(
+                "INSERT INTO session_snippets (
+                    id, session_id, client, workspace_path, language, kind, content, session_updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for rec in &pending {
                 let id = Uuid::new_v4().to_string();
-                stmt.execute(params![
-                    id,
-                    rec.client.as_str(),
-                    rec.external_session_id,
-                    rec.title,
-                    rec.workspace_path,
-                    rec.source_path,
-                    rec.source_mtime,
-                    rec.source_size,
-                    rec.source_sha256,
-                    rec.message_count,
-                    rec.preview,
-                    rec.body_text,
-                    rec.session_updated_at,
-                    now,
-                    CURRENT_SESSION_PARSER_VERSION,
-                ])?;
+                let models_json =
+                    serde_json::to_string(&rec.models_map).unwrap_or_else(|_| "{}".to_string());
+                let skills_json =
+                    serde_json::to_string(&rec.skills_used).unwrap_or_else(|_| "[]".to_string());
+                let persisted_id: String = stmt.query_row(
+                    params![
+                        id,
+                        rec.client.as_str(),
+                        rec.external_session_id,
+                        rec.title,
+                        rec.workspace_path,
+                        rec.source_path,
+                        rec.source_mtime,
+                        rec.source_size,
+                        rec.source_sha256,
+                        rec.message_count,
+                        rec.preview,
+                        rec.body_text,
+                        rec.session_updated_at,
+                        now,
+                        CURRENT_SESSION_PARSER_VERSION,
+                        rec.primary_model,
+                        models_json,
+                        skills_json,
+                        rec.git_branch,
+                        rec.active_hour,
+                        rec.token_estimate,
+                    ],
+                    |r| r.get(0),
+                )?;
+                let _ = del_snip.execute([&persisted_id]);
+                for (lang, kind, content) in extract_session_snippets(&rec.body_text) {
+                    let sid = Uuid::new_v4().to_string();
+                    let _ = ins_snip.execute(params![
+                        sid,
+                        persisted_id,
+                        rec.client.as_str(),
+                        rec.workspace_path,
+                        lang,
+                        kind,
+                        content,
+                        rec.session_updated_at,
+                    ]);
+                }
                 indexed_messages += rec.message_count.max(0) as usize;
             }
             Ok(())
@@ -995,6 +1045,10 @@ struct RolloutParseState {
     external_session_id: Option<String>,
     workspace_path: Option<String>,
     session_updated_at: Option<String>,
+    git_branch: Option<String>,
+    models: BTreeMap<String, u64>,
+    skills: BTreeSet<String>,
+    token_total: u64,
     primary_messages: i64,
     primary_body: String,
     first_user_text: Option<String>,
@@ -1003,6 +1057,154 @@ struct RolloutParseState {
     fallback_body: String,
     fallback_first_user: Option<String>,
     fallback_first_any: Option<String>,
+}
+
+fn normalize_model_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 120 || trimmed.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn pick_primary_model(models: &BTreeMap<String, u64>) -> Option<String> {
+    models
+        .iter()
+        .max_by(|(ka, va), (kb, vb)| va.cmp(vb).then_with(|| kb.cmp(ka)))
+        .map(|(k, _)| k.clone())
+}
+
+fn derive_active_hour(ts_opt: Option<&str>, mtime: i64) -> Option<i64> {
+    let dt = ts_opt
+        .and_then(crate::project_discovery::parse_flexible_timestamp)
+        .or_else(|| {
+            (mtime > 0)
+                .then(|| Utc.timestamp_opt(mtime, 0).single())
+                .flatten()
+        })?;
+    Some(i64::from(dt.with_timezone(&Local).hour()))
+}
+
+fn estimate_tokens_from_body(body: &str, measured: u64) -> i64 {
+    if measured > 0 {
+        return measured.min(i64::MAX as u64) as i64;
+    }
+    let chars = body.chars().count() as u64;
+    chars.div_ceil(3).min(i64::MAX as u64) as i64
+}
+
+fn collect_skill_slugs_from_text(text: &str, out: &mut BTreeSet<String>) {
+    let lower = text.replace('\\', "/");
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find("skills/") {
+        let after = &rest[pos + "skills/".len()..];
+        let seg_end = after
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .unwrap_or(after.len());
+        let candidate = &after[..seg_end];
+        if candidate.len() >= 2
+            && candidate.len() <= 64
+            && !matches!(
+                candidate,
+                "skill" | "skills" | "system" | "default" | "index" | "readme"
+            )
+            && candidate.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            out.insert(candidate.to_ascii_lowercase());
+        }
+        rest = &after[seg_end..];
+    }
+
+    // Also detect Codex `$skill-slug` invocations (strict kebab-case with >= 1 hyphen).
+    for (idx, _) in lower.match_indices('$') {
+        let prev_ok = lower[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if !prev_ok {
+            continue;
+        }
+        let after = &lower[idx + 1..];
+        let seg_end = after
+            .find(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit() && c != '-')
+            .unwrap_or(after.len());
+        let next_ok = after[seg_end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let tok = &after[..seg_end];
+        if next_ok
+            && tok.len() >= 3
+            && tok.len() <= 64
+            && tok.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+            && tok.contains('-')
+            && !tok.ends_with('-')
+            && !tok.contains("--")
+        {
+            out.insert(tok.to_string());
+        }
+    }
+}
+
+fn extract_session_snippets(body: &str) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut in_fence = false;
+    let mut cur_lang = String::new();
+    let mut cur_lines: Vec<&str> = Vec::new();
+
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(fence_rest) = trimmed.strip_prefix("```") {
+            if !in_fence {
+                in_fence = true;
+                cur_lang = fence_rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("text")
+                    .trim()
+                    .to_ascii_lowercase();
+                if cur_lang.is_empty() || cur_lang.len() > 24 {
+                    cur_lang = "text".to_string();
+                }
+                cur_lines.clear();
+            } else {
+                in_fence = false;
+                let joined = cur_lines.join("\n").trim().to_string();
+                if joined.chars().count() >= 12 {
+                    let snippet = truncate_chars(&joined, MAX_SNIPPET_CHARS);
+                    if seen.insert(snippet.clone()) {
+                        let kind = if matches!(
+                            cur_lang.as_str(),
+                            "sh" | "bash"
+                                | "zsh"
+                                | "shell"
+                                | "powershell"
+                                | "pwsh"
+                                | "ps1"
+                                | "cmd"
+                                | "console"
+                        ) {
+                            "command".to_string()
+                        } else {
+                            "code".to_string()
+                        };
+                        out.push((cur_lang.clone(), kind, snippet));
+                        if out.len() >= MAX_SNIPPETS_PER_SESSION {
+                            break;
+                        }
+                    }
+                }
+                cur_lines.clear();
+            }
+            continue;
+        }
+        if in_fence && cur_lines.len() < 40 {
+            cur_lines.push(line);
+        }
+    }
+
+    out
 }
 
 fn append_bounded_body(dst: &mut String, text: &str) {
@@ -1117,6 +1319,23 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string);
                         }
+                        if state.git_branch.is_none() {
+                            state.git_branch = payload
+                                .pointer("/git/branch")
+                                .or_else(|| payload.get("branch"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                        }
+                        if let Some(m) = payload
+                            .get("model")
+                            .or_else(|| payload.get("model_name"))
+                            .and_then(Value::as_str)
+                            .and_then(normalize_model_label)
+                        {
+                            *state.models.entry(m).or_insert(0) += 1;
+                        }
                     }
                     "turn_context" => {
                         if state.workspace_path.is_none() {
@@ -1127,10 +1346,40 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string);
                         }
+                        if state.git_branch.is_none() {
+                            state.git_branch = payload
+                                .pointer("/git/branch")
+                                .or_else(|| payload.get("branch"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                        }
+                        if let Some(m) = payload
+                            .get("model")
+                            .or_else(|| payload.get("model_name"))
+                            .or_else(|| payload.pointer("/collaboration_mode/settings/model"))
+                            .and_then(Value::as_str)
+                            .and_then(normalize_model_label)
+                        {
+                            *state.models.entry(m).or_insert(0) += 1;
+                        }
                     }
                     "response_item" => {
+                        if let Some(m) = payload
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .and_then(normalize_model_label)
+                        {
+                            *state.models.entry(m).or_insert(0) += 1;
+                        }
                         let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
                         if role == "developer" || role == "system" {
+                            if let Some(content) = payload.get("content") {
+                                for part in extract_rollout_content_parts(content) {
+                                    collect_skill_slugs_from_text(&part, &mut state.skills);
+                                }
+                            }
                             continue;
                         }
                         let text = payload
@@ -1140,6 +1389,7 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
                         if text.is_empty() {
                             continue;
                         }
+                        collect_skill_slugs_from_text(&text, &mut state.skills);
                         state.primary_messages += 1;
                         if role == "user" && state.first_user_text.is_none() {
                             state.first_user_text = Some(text.clone());
@@ -1151,6 +1401,15 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
                     }
                     "event_msg" => {
                         let evt = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                        if evt == "token_count" {
+                            if let Some(tot) = payload
+                                .pointer("/info/total_token_usage/total_tokens")
+                                .or_else(|| payload.pointer("/info/last_token_usage/total_tokens"))
+                                .and_then(Value::as_u64)
+                            {
+                                state.token_total = state.token_total.max(tot);
+                            }
+                        }
                         if evt == "user_message" || evt == "agent_message" {
                             if let Some(msg) = payload
                                 .get("message")
@@ -1335,6 +1594,9 @@ fn collect_codex_sessions(
                         .map(|dt| dt.to_rfc3339())
                 });
 
+            let primary_model = pick_primary_model(&state.models);
+            let active_hour = derive_active_hour(updated_at.as_deref(), mtime);
+            let token_estimate = estimate_tokens_from_body(&body_text, state.token_total);
             pending.push(PendingSessionRecord {
                 client: ClientSource::Codex,
                 external_session_id: ext_id,
@@ -1348,6 +1610,12 @@ fn collect_codex_sessions(
                 preview,
                 body_text,
                 session_updated_at: updated_at,
+                primary_model,
+                models_map: state.models,
+                skills_used: state.skills.into_iter().collect(),
+                git_branch: state.git_branch,
+                active_hour,
+                token_estimate,
             });
         }
     }
@@ -1440,6 +1708,9 @@ fn collect_cindy_sessions(
                 .unwrap_or(&body_text);
             let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
 
+            let primary_model = pick_primary_model(&state.models);
+            let active_hour = derive_active_hour(state.session_updated_at.as_deref(), mtime);
+            let token_estimate = estimate_tokens_from_body(&body_text, state.token_total);
             pending.push(PendingSessionRecord {
                 client: ClientSource::Cindy,
                 external_session_id: ext_id,
@@ -1453,6 +1724,12 @@ fn collect_cindy_sessions(
                 preview,
                 body_text,
                 session_updated_at: state.session_updated_at,
+                primary_model,
+                models_map: state.models,
+                skills_used: state.skills.into_iter().collect(),
+                git_branch: state.git_branch,
+                active_hour,
+                token_estimate,
             });
         }
     }
@@ -1835,6 +2112,10 @@ fn collect_antigravity_db(
             continue;
         }
 
+        let mut skills_set = BTreeSet::new();
+        collect_skill_slugs_from_text(&body_text, &mut skills_set);
+        let active_hour = derive_active_hour(updated_at.as_deref(), db_mtime);
+        let token_estimate = estimate_tokens_from_body(&body_text, 0);
         pending.push(PendingSessionRecord {
             client: ClientSource::Antigravity,
             external_session_id: conv_id,
@@ -1848,6 +2129,12 @@ fn collect_antigravity_db(
             preview,
             body_text,
             session_updated_at: updated_at,
+            primary_model: None,
+            models_map: BTreeMap::new(),
+            skills_used: skills_set.into_iter().collect(),
+            git_branch: None,
+            active_hour,
+            token_estimate,
         });
     }
 
@@ -1954,6 +2241,10 @@ fn collect_antigravity_brain(
                 .map(|t| DateTime::<Utc>::from(t).to_rfc3339())
         });
 
+        let mut skills_set = BTreeSet::new();
+        collect_skill_slugs_from_text(&body_text, &mut skills_set);
+        let active_hour = derive_active_hour(updated_at.as_deref(), mtime);
+        let token_estimate = estimate_tokens_from_body(&body_text, 0);
         pending.push(PendingSessionRecord {
             client: ClientSource::Antigravity,
             external_session_id: conv_id,
@@ -1967,6 +2258,12 @@ fn collect_antigravity_brain(
             preview,
             body_text,
             session_updated_at: updated_at,
+            primary_model: None,
+            models_map: BTreeMap::new(),
+            skills_used: skills_set.into_iter().collect(),
+            git_branch: None,
+            active_hour,
+            token_estimate,
         });
     }
 
@@ -2055,6 +2352,10 @@ fn collect_claude_sessions(
 
             let mut external_session_id: Option<String> = None;
             let mut workspace_path: Option<String> = None;
+            let mut git_branch: Option<String> = None;
+            let mut models_map: BTreeMap<String, u64> = BTreeMap::new();
+            let mut skills_set: BTreeSet<String> = BTreeSet::new();
+            let mut claude_tokens: u64 = 0;
             let mut custom_title: Option<String> = None;
             let mut last_prompt: Option<String> = None;
             let mut updated_at: Option<String> = None;
@@ -2097,6 +2398,60 @@ fn collect_claude_sessions(
                                 .map(str::trim)
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string);
+                        }
+                        if git_branch.is_none() {
+                            git_branch = val
+                                .get("gitBranch")
+                                .or_else(|| val.get("git_branch"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                        }
+                        if let Some(msg) = val.get("message") {
+                            if let Some(m) = msg
+                                .get("model")
+                                .and_then(Value::as_str)
+                                .and_then(normalize_model_label)
+                            {
+                                *models_map.entry(m).or_insert(0) += 1;
+                            }
+                            if let Some(u) = msg.get("usage") {
+                                let inp =
+                                    u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                let out =
+                                    u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                                let cr = u
+                                    .get("cache_read_input_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                let cc = u
+                                    .get("cache_creation_input_tokens")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0);
+                                claude_tokens = claude_tokens
+                                    .saturating_add(inp)
+                                    .saturating_add(out)
+                                    .saturating_add(cr)
+                                    .saturating_add(cc);
+                            }
+                            if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+                                for block in arr {
+                                    if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                                        && block.get("name").and_then(Value::as_str)
+                                            == Some("Skill")
+                                    {
+                                        if let Some(sk) = block
+                                            .pointer("/input/skill")
+                                            .and_then(Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                        {
+                                            skills_set.insert(sk.to_ascii_lowercase());
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         let is_meta = val.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
@@ -2209,6 +2564,10 @@ fn collect_claude_sessions(
                         .map(|dt| dt.to_rfc3339())
                 });
 
+            collect_skill_slugs_from_text(&body_text, &mut skills_set);
+            let primary_model = pick_primary_model(&models_map);
+            let active_hour = derive_active_hour(normalized_updated_at.as_deref(), mtime);
+            let token_estimate = estimate_tokens_from_body(&body_text, claude_tokens);
             pending.push(PendingSessionRecord {
                 client: ClientSource::Claude,
                 external_session_id: ext_id,
@@ -2222,6 +2581,12 @@ fn collect_claude_sessions(
                 preview,
                 body_text,
                 session_updated_at: normalized_updated_at,
+                primary_model,
+                models_map,
+                skills_used: skills_set.into_iter().collect(),
+                git_branch,
+                active_hour,
+                token_estimate,
             });
         }
     }

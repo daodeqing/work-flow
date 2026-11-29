@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{json, Value};
 use wp_core::dto::mcp::{
-    CaptureIdeaInput, GetProjectContextInput, HandoffUpdateInput, SearchMemoryInput,
+    CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput, HandoffUpdateInput,
+    SearchMemoryInput,
 };
 use wp_core::WpCore;
 
@@ -58,6 +59,12 @@ impl McpBridge {
 
     pub fn execute_search_memory(&mut self, input: SearchMemoryInput) -> ToolCallOutcome {
         self.dispatch_tool("search_memory", input, |core, req| core.search_memory(req))
+    }
+
+    pub fn execute_get_workflow_brief(&mut self, input: GetWorkflowBriefInput) -> ToolCallOutcome {
+        self.dispatch_tool("get_workflow_brief", input, |core, req| {
+            core.get_workflow_brief(req)
+        })
     }
 
     fn dispatch_tool<Req, Resp, F>(
