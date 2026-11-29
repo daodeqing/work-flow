@@ -827,24 +827,37 @@ export function WorkflowFlowMap({
             </div>
 
             {focusProjects.length === 0 ? (
-              <button
-                type="button"
+              <div
                 onClick={onOpenDiscovery}
-                className="tactile-press relative flex w-full items-center justify-center gap-2.5 rounded-xl border border-dashed border-[#CBD5E1] bg-white/95 px-4 py-6 text-[12.5px] font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#1D4ED8]"
+                className="relative flex w-full cursor-pointer flex-wrap items-center justify-between gap-2.5 rounded-xl border border-dashed border-[#CBD5E1] bg-white/95 px-4 py-5 text-[12.5px] font-medium text-[#334155] hover:border-[#2563EB]"
               >
                 <span
                   data-flow-port="proj-in:empty"
                   aria-hidden="true"
                   className="hidden md:block pointer-events-none absolute -left-[5px] top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#2563EB]"
                 />
-                <Radar className="h-4 w-4 text-[#2563EB] shrink-0" />
-                <span>{tx('扫描 Antigravity / ChatGPT / Claude / T3 项目以生成工作流脉络', 'Scan workspace projects to build flow map')}</span>
+                <div className="flex items-center gap-2 min-w-0">
+                  <Radar className="h-4 w-4 text-[#2563EB] shrink-0" />
+                  <span className="truncate">
+                    {tx('扫描本地 AI 工作区以生成工作流脉络', 'Scan local AI workspaces to build flow map')}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenDiscovery();
+                  }}
+                  className="tactile-press shrink-0 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[11.5px] font-semibold text-[#1D4ED8] hover:border-[#93C5FD]"
+                >
+                  {tx('扫描项目', 'Discover')}
+                </button>
                 <span
                   data-flow-port="proj-out:empty"
                   aria-hidden="true"
                   className="hidden md:block pointer-events-none absolute -right-[5px] top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#2563EB]"
                 />
-              </button>
+              </div>
             ) : (
               <div className="space-y-1.5">
                 {focusProjects.map((p) => {
@@ -866,15 +879,12 @@ export function WorkflowFlowMap({
                     !highlightSets.filtering || highlightSets.activeProjects.has(p.id);
 
                   return (
-                    <button
+                    <article
                       key={p.id}
-                      type="button"
                       data-testid={`workflow-focus-project-${p.slug}`}
                       onMouseEnter={() => setHoveredNode({ kind: 'project', id: p.id })}
-                      onFocus={() => setHoveredNode({ kind: 'project', id: p.id })}
-                      onBlur={() => setHoveredNode(null)}
                       onClick={() => onOpenProject(p)}
-                      className={`tactile-press relative flex w-full flex-col gap-1 rounded-xl border px-3 py-2 text-left transition-all min-w-0 ${
+                      className={`tactile-card-press relative flex w-full cursor-pointer flex-col gap-1 rounded-xl border px-3 py-2 text-left transition-all min-w-0 ${
                         isHighlighted
                           ? 'border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.04)] hover:border-[#2563EB]/60'
                           : 'border-[#E2E8F0] bg-white/75 opacity-45 hover:opacity-95'
@@ -924,6 +934,19 @@ export function WorkflowFlowMap({
                               {statusLabel(p.status)}
                             </span>
                           )}
+                          <button
+                            type="button"
+                            onFocus={() => setHoveredNode({ kind: 'project', id: p.id })}
+                            onBlur={() => setHoveredNode(null)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenProject(p);
+                            }}
+                            aria-label={`${tx('打开', 'Open')} ${p.name}`}
+                            className="ml-0.5 rounded-md px-1.5 py-0.5 text-[10.5px] font-semibold text-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
+                          >
+                            {tx('打开', 'Open')}
+                          </button>
                         </div>
                       </div>
 
@@ -944,7 +967,7 @@ export function WorkflowFlowMap({
                         className="hidden md:block pointer-events-none absolute -right-[5px] top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white shadow-sm"
                         style={{ backgroundColor: pTheme.hex }}
                       />
-                    </button>
+                    </article>
                   );
                 })}
               </div>
@@ -959,14 +982,11 @@ export function WorkflowFlowMap({
 
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3 md:grid-cols-1">
               {/* Open PRs */}
-              <button
-                type="button"
+              <div
                 data-testid="workflow-output-open-pr"
                 onMouseEnter={() => setHoveredNode({ kind: 'output', id: 'open_pr' })}
-                onFocus={() => setHoveredNode({ kind: 'output', id: 'open_pr' })}
-                onBlur={() => setHoveredNode(null)}
                 onClick={onFocusOpenPrs}
-                className={`tactile-press relative flex w-full flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-all min-w-0 ${
+                className={`tactile-card-press relative flex w-full cursor-pointer flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-all min-w-0 ${
                   !highlightSets.filtering || highlightSets.activeOutputs.has('open_pr')
                     ? openPrCount > 0
                       ? 'border-[#A7F3D0] bg-[#ECFDF5]/65 hover:border-[#34D399]'
@@ -981,10 +1001,19 @@ export function WorkflowFlowMap({
                   style={{ backgroundColor: OUTPUT_TONES.open_pr }}
                 />
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0F172A]">
+                  <button
+                    type="button"
+                    onFocus={() => setHoveredNode({ kind: 'output', id: 'open_pr' })}
+                    onBlur={() => setHoveredNode(null)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onFocusOpenPrs();
+                    }}
+                    className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0F172A] hover:text-[#047857]"
+                  >
                     <GitPullRequest className="h-3.5 w-3.5 text-[#059669] shrink-0" />
                     <span>{tx('待合并 PR', 'Open PRs')}</span>
-                  </span>
+                  </button>
                   <span
                     className={`text-[13px] font-bold tabular-nums ${
                       openPrCount > 0 ? 'text-[#047857]' : 'text-[#64748B]'
@@ -998,17 +1027,14 @@ export function WorkflowFlowMap({
                     ? `${latestOpenPr.project_name} · ${latestOpenPr.item.title}`
                     : tx('暂无待合并 PR', 'No open pull requests')}
                 </span>
-              </button>
+              </div>
 
               {/* 14d Shipped */}
-              <button
-                type="button"
+              <div
                 data-testid="workflow-output-shipped"
                 onMouseEnter={() => setHoveredNode({ kind: 'output', id: 'shipped' })}
-                onFocus={() => setHoveredNode({ kind: 'output', id: 'shipped' })}
-                onBlur={() => setHoveredNode(null)}
                 onClick={onFocusShipped}
-                className={`tactile-press relative flex w-full flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-all min-w-0 ${
+                className={`tactile-card-press relative flex w-full cursor-pointer flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-all min-w-0 ${
                   !highlightSets.filtering || highlightSets.activeOutputs.has('shipped')
                     ? 'border-[#E2E8F0] bg-white/95 hover:border-[#2563EB]/60'
                     : 'border-[#E2E8F0] bg-white/75 opacity-45 hover:opacity-90'
@@ -1021,10 +1047,19 @@ export function WorkflowFlowMap({
                   style={{ backgroundColor: OUTPUT_TONES.shipped }}
                 />
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0F172A]">
+                  <button
+                    type="button"
+                    onFocus={() => setHoveredNode({ kind: 'output', id: 'shipped' })}
+                    onBlur={() => setHoveredNode(null)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onFocusShipped();
+                    }}
+                    className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0F172A] hover:text-[#1D4ED8]"
+                  >
                     <Sparkles className="h-3.5 w-3.5 text-[#2563EB] shrink-0" />
                     <span>{tx('14 天交付', '14d Shipped')}</span>
-                  </span>
+                  </button>
                   <span className="text-[13px] font-bold text-[#1D4ED8] tabular-nums">
                     {shippedTotal > 0 ? shippedTotal : featureCommits14d}
                   </span>
@@ -1039,15 +1074,12 @@ export function WorkflowFlowMap({
                       ? tx(`${featureCommits14d} 次功能提交`, `${featureCommits14d} feature commits`)
                       : tx('点击查看近期交付动态', 'Click to view shipped pulse')}
                 </span>
-              </button>
+              </div>
 
               {/* Stalled Warning / Ideas & On Track */}
-              <button
-                type="button"
+              <div
                 data-testid="workflow-output-attention"
                 onMouseEnter={() => setHoveredNode({ kind: 'output', id: 'attention' })}
-                onFocus={() => setHoveredNode({ kind: 'output', id: 'attention' })}
-                onBlur={() => setHoveredNode(null)}
                 onClick={() => {
                   if (stalledProjects > 0 && primaryStalled) {
                     onOpenProject(primaryStalled);
@@ -1057,7 +1089,7 @@ export function WorkflowFlowMap({
                     onGoBoard();
                   }
                 }}
-                className={`tactile-press relative flex w-full flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-all min-w-0 ${
+                className={`tactile-card-press relative flex w-full cursor-pointer flex-col gap-0.5 rounded-lg border px-3 py-2 text-left transition-all min-w-0 ${
                   !highlightSets.filtering || highlightSets.activeOutputs.has('attention')
                     ? stalledProjects > 0
                       ? 'border-[#FECDD3] bg-[#FFF1F2]/75 hover:border-[#FDA4AF]'
@@ -1074,7 +1106,22 @@ export function WorkflowFlowMap({
                   }}
                 />
                 <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0F172A]">
+                  <button
+                    type="button"
+                    onFocus={() => setHoveredNode({ kind: 'output', id: 'attention' })}
+                    onBlur={() => setHoveredNode(null)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (stalledProjects > 0 && primaryStalled) {
+                        onOpenProject(primaryStalled);
+                      } else if (onGoIdeas) {
+                        onGoIdeas();
+                      } else {
+                        onGoBoard();
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0F172A] hover:underline"
+                  >
                     {stalledProjects > 0 ? (
                       <AlertTriangle className="h-3.5 w-3.5 text-[#E11D48] shrink-0" />
                     ) : inboxIdeas > 0 ? (
@@ -1087,7 +1134,7 @@ export function WorkflowFlowMap({
                         ? tx('停滞预警', 'Stalled Alert')
                         : tx('待孵化灵感', 'Ideas Inbox')}
                     </span>
-                  </span>
+                  </button>
                   <span
                     className={`text-[13px] font-bold tabular-nums ${
                       stalledProjects > 0 ? 'text-[#BE123C]' : 'text-[#6D28D9]'
@@ -1107,7 +1154,7 @@ export function WorkflowFlowMap({
                         `No stalled · ${statusCounts.completed} completed`,
                       )}
                 </span>
-              </button>
+              </div>
             </div>
           </div>
         </div>
