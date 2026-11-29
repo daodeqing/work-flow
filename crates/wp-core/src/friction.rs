@@ -17,11 +17,12 @@ use crate::dto::intelligence::{
 use crate::dto::mcp::{MemorySearchScope, SearchMemoryInput};
 use crate::dto::projects::ListProjectsQuery;
 use crate::error::{WpError, WpResult};
-use crate::habits::{compute_workflow_habits, match_workspace_to_project};
+use crate::habits::{compute_workflow_habits_readonly, match_workspace_to_project};
 use crate::ideas::list_ideas;
 use crate::projects::{list_projects, resolve_project};
-use crate::relay_sync::{collect_sensitive_paths, sanitize_for_relay};
+use crate::relay_sync::{collect_sensitive_paths, sanitize_for_relay_counted};
 use crate::search::search_memory;
+use crate::sessions::truncate_chars;
 use crate::skill_intel::simulate_skill_trigger;
 
 pub fn distill_friction_patterns(
@@ -98,7 +99,8 @@ pub fn distill_friction_patterns(
         let client = ClientSource::from_db_str(&client_str).unwrap_or(ClientSource::Manual);
         for line in body.lines().take(200) {
             let trimmed = line.trim();
-            if trimmed.len() < 4 || trimmed.len() > 280 {
+            let char_count = trimmed.chars().count();
+            if !(2..=280).contains(&char_count) {
                 continue;
             }
             let lower = trimmed.to_ascii_lowercase();
@@ -108,7 +110,7 @@ pub fn distill_friction_patterns(
                     acc.occurrences += 1;
                     acc.clients.insert(client);
                     if acc.samples.len() < 3 {
-                        let excerpt: String = trimmed.chars().take(140).collect();
+                        let excerpt = truncate_chars(trimmed, 140);
                         if !acc.samples.contains(&excerpt) {
                             acc.samples.push(excerpt);
                         }
@@ -362,72 +364,10 @@ pub fn search_session_snippets(
 }
 
 pub fn sanitize_text_with_paths(text: &str, sensitive_paths: &[String]) -> SanitizeTextResponse {
-    let mut out = sanitize_for_relay(text, sensitive_paths);
-    let mut redactions = if out != text { 1 } else { 0 };
-
-    let prefixes: [(&str, usize, &str); 5] = [
-        ("ghp_", 16, "[REDACTED_GH_TOKEN]"),
-        ("gho_", 16, "[REDACTED_GH_TOKEN]"),
-        ("github_pat_", 16, "[REDACTED_GH_TOKEN]"),
-        ("sk-", 18, "[REDACTED_API_KEY]"),
-        ("AKIA", 14, "[REDACTED_AWS_KEY]"),
-    ];
-
-    for (prefix, min_tail, replacement) in prefixes {
-        let mut cursor = 0usize;
-        let mut next = String::with_capacity(out.len());
-        let mut changed = false;
-        while let Some(pos) = out[cursor..].find(prefix) {
-            let start = cursor + pos;
-            let tail_start = start + prefix.len();
-            let tail_len = out[tail_start..]
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                .count();
-            if tail_len >= min_tail {
-                next.push_str(&out[cursor..start]);
-                next.push_str(replacement);
-                let byte_len: usize = out[tail_start..]
-                    .chars()
-                    .take(tail_len)
-                    .map(char::len_utf8)
-                    .sum();
-                cursor = tail_start + byte_len;
-                redactions += 1;
-                changed = true;
-            } else {
-                next.push_str(&out[cursor..tail_start]);
-                cursor = tail_start;
-            }
-        }
-        if changed {
-            next.push_str(&out[cursor..]);
-            out = next;
-        }
-    }
-
-    let pem_marker = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
-    if out.contains(&pem_marker)
-        || out.contains("-----BEGIN RSA")
-        || out.contains("-----BEGIN OPENSSH")
-    {
-        out = out
-            .lines()
-            .map(|l| {
-                if l.contains("-----BEGIN") || l.contains("PRIVATE KEY") {
-                    "[REDACTED_PRIVATE_KEY]"
-                } else {
-                    l
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        redactions += 1;
-    }
-
+    let (sanitized, redactions_count) = sanitize_for_relay_counted(text, sensitive_paths);
     SanitizeTextResponse {
-        sanitized: out,
-        redactions_count: redactions,
+        sanitized,
+        redactions_count,
     }
 }
 
@@ -455,17 +395,68 @@ pub fn triage_error(
             "error_text cannot be empty".to_string(),
         ));
     }
-    let query_terms: Vec<String> = raw_err
+
+    // Sanitize first so local usernames, absolute paths, and secrets never leak into query_terms.
+    let sanitized = sanitize_text(conn, data_root, raw_err).sanitized;
+
+    const GENERIC_ERR_WORDS: &[&str] = &[
+        "error",
+        "failed",
+        "failure",
+        "exception",
+        "panic",
+        "panicked",
+        "traceback",
+        "stack",
+        "trace",
+        "local-path",
+        "redacted_gh_token",
+        "redacted_api_key",
+        "redacted_aws_key",
+        "redacted_token",
+        "redacted_private_key",
+    ];
+
+    let mut specific_terms = Vec::new();
+    let mut fallback_terms = Vec::new();
+    let mut seen_lower = std::collections::HashSet::new();
+
+    for raw_tok in sanitized
         .split(|c: char| !c.is_alphanumeric() && c != '_' && c != ':' && c != '-')
-        .map(str::trim)
-        .filter(|w| w.len() >= 4)
-        .take(5)
-        .map(ToOwned::to_owned)
-        .collect();
+        .map(|w| w.trim_matches(|c: char| c == ':' || c == '-' || c == '_'))
+    {
+        let char_count = raw_tok.chars().count();
+        let valid_len =
+            (raw_tok.is_ascii() && char_count >= 4) || (!raw_tok.is_ascii() && char_count >= 2);
+        if !valid_len {
+            continue;
+        }
+        let lower = raw_tok.to_ascii_lowercase();
+        if lower.starts_with("redacted_") || lower == "local-path" {
+            continue;
+        }
+        if !seen_lower.insert(lower.clone()) {
+            continue;
+        }
+        if GENERIC_ERR_WORDS.contains(&lower.as_str()) {
+            fallback_terms.push(raw_tok.to_string());
+        } else {
+            specific_terms.push(raw_tok.to_string());
+        }
+    }
+
+    let mut query_terms = specific_terms;
+    for fb in fallback_terms {
+        if query_terms.len() >= 5 {
+            break;
+        }
+        query_terms.push(fb);
+    }
+    query_terms.truncate(5);
 
     let mut local_matches = Vec::new();
     let search_q = if query_terms.is_empty() {
-        raw_err.chars().take(40).collect::<String>()
+        truncate_chars(&sanitized, 40)
     } else {
         query_terms
             .iter()
@@ -476,7 +467,7 @@ pub fn triage_error(
     };
 
     if !search_q.is_empty() {
-        let mem = search_memory(
+        let mut mem_hits = search_memory(
             conn,
             data_root,
             stale_days,
@@ -486,8 +477,29 @@ pub fn triage_error(
                 project_id: req.project_id.clone(),
                 limit: Some(8),
             },
-        )?;
-        for h in mem.hits {
+        )?
+        .hits;
+        if mem_hits.is_empty() && query_terms.len() > 1 {
+            for term in query_terms.iter().take(3) {
+                let extra = search_memory(
+                    conn,
+                    data_root,
+                    stale_days,
+                    SearchMemoryInput {
+                        query: term.clone(),
+                        scope: Some(MemorySearchScope::All),
+                        project_id: req.project_id.clone(),
+                        limit: Some(5),
+                    },
+                )?
+                .hits;
+                if !extra.is_empty() {
+                    mem_hits = extra;
+                    break;
+                }
+            }
+        }
+        for h in mem_hits {
             local_matches.push(ErrorTriageMatchDto {
                 source_type: h.source_type,
                 title: h.project_slug.unwrap_or_else(|| "Memory hit".to_string()),
@@ -499,14 +511,26 @@ pub fn triage_error(
             });
         }
 
-        let snip_hits = search_session_snippets(
-            conn,
-            SnippetSearchQuery {
-                q: query_terms.first().cloned().unwrap_or(search_q),
-                limit: Some(5),
-                ..Default::default()
-            },
-        )?;
+        let mut snip_hits = Vec::new();
+        let snip_queries: Vec<String> = if query_terms.is_empty() {
+            vec![search_q]
+        } else {
+            query_terms.iter().take(3).cloned().collect()
+        };
+        for sq in snip_queries {
+            let found = search_session_snippets(
+                conn,
+                SnippetSearchQuery {
+                    q: sq,
+                    limit: Some(5),
+                    ..Default::default()
+                },
+            )?;
+            if !found.is_empty() {
+                snip_hits = found;
+                break;
+            }
+        }
         for sh in snip_hits {
             local_matches.push(ErrorTriageMatchDto {
                 source_type: "snippet".to_string(),
@@ -514,16 +538,15 @@ pub fn triage_error(
                 project_name: sh.project_name,
                 client: Some(sh.client),
                 timestamp: sh.timestamp,
-                excerpt: sh.content.chars().take(220).collect(),
+                excerpt: truncate_chars(&sh.content, 220),
                 session_id: Some(sh.session_id),
             });
         }
     }
 
-    let sanitized = sanitize_text(conn, data_root, raw_err).sanitized;
     let suggested_ai_prompt = format!(
         "Diagnose this sanitized error concisely (root cause + exact minimal fix):\n```\n{}\n```",
-        sanitized.chars().take(1500).collect::<String>()
+        truncate_chars(&sanitized, 1500)
     );
 
     Ok(ErrorTriageResponseDto {
@@ -609,12 +632,17 @@ pub fn scan_project_secrets(
             let rule = if line.contains(&pem_marker) || line.contains(&openssh_marker) {
                 Some("PRIVATE_KEY_BLOCK")
             } else if pat_prefixes.iter().any(|p| {
-                line.find(p).is_some_and(|pos| {
-                    line[pos + p.len()..]
+                line.match_indices(p).any(|(pos, _)| {
+                    let prev_ok = line[..pos]
                         .chars()
-                        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                        .count()
-                        >= 20
+                        .next_back()
+                        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+                    prev_ok
+                        && line[pos + p.len()..]
+                            .chars()
+                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                            .count()
+                            >= 20
                 })
             }) {
                 Some("API_TOKEN_PREFIX")
@@ -682,7 +710,7 @@ pub fn recommend_task_route(
         "implementation"
     };
 
-    let habits = compute_workflow_habits(conn, data_root, roots, stale_days, 30)?;
+    let habits = compute_workflow_habits_readonly(conn, data_root, roots, stale_days, 30)?;
     let mut recommended_client = habits.dominant_client.unwrap_or(ClientSource::Codex);
     let mut recommended_model = habits
         .dominant_model

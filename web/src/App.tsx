@@ -468,6 +468,9 @@ export default function App() {
               gain.gain.value = 0.03;
               osc.connect(gain);
               gain.connect(ctx.destination);
+              osc.onended = () => {
+                void ctx.close().catch(() => undefined);
+              };
               osc.start();
               osc.stop(ctx.currentTime + 0.08);
             } catch {
@@ -952,6 +955,18 @@ export default function App() {
                   <AdvisorView
                     projects={projects}
                     selectedProject={selectedProject}
+                    onOpenProject={(projectId) => {
+                      const target = projects.find((p) => p.id === projectId);
+                      if (target) {
+                        setSelectedProject(target);
+                        activateTab('board');
+                      }
+                    }}
+                    onDiagnoseProject={(projectId) => {
+                      const target = projects.find((p) => p.id === projectId) ?? null;
+                      openAdvisorDrawer(target);
+                    }}
+                    onRefreshApp={() => void refreshAll()}
                     onNotice={showNotice}
                   />
                 </Suspense>

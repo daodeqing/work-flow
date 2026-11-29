@@ -345,7 +345,10 @@ fn truncate_snippet(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
-    let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+    if max_chars <= 3 {
+        return s.chars().take(max_chars).collect();
+    }
+    let mut out: String = s.chars().take(max_chars - 3).collect();
     out.push_str("...");
     out
 }

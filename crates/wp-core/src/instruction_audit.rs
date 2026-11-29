@@ -38,11 +38,33 @@ fn extract_rule_bullets(content: &str) -> Vec<String> {
 
 fn contains_secret_like_token(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
-    lower.contains("begin rsa private")
+    if lower.contains("begin rsa private")
         || lower.contains("begin openssh private")
+        || lower.contains("begin private key")
         || text.contains("ghp_")
         || text.contains("gho_")
+        || text.contains("github_pat_")
         || text.contains("AIza")
+    {
+        return true;
+    }
+    for (prefix, min_tail) in [("sk-", 18usize), ("AKIA", 14usize)] {
+        if text.match_indices(prefix).any(|(pos, _)| {
+            let prev_ok = text[..pos]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            prev_ok
+                && text[pos + prefix.len()..]
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .count()
+                    >= min_tail
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 fn inspect_client_mcp_servers(

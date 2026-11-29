@@ -126,6 +126,27 @@ pub fn compute_workflow_habits(
     stale_days: u32,
     window_days: u32,
 ) -> WpResult<WorkflowHabitsDto> {
+    compute_workflow_habits_inner(conn, data_root, roots, stale_days, window_days, true)
+}
+
+pub(crate) fn compute_workflow_habits_readonly(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    stale_days: u32,
+    window_days: u32,
+) -> WpResult<WorkflowHabitsDto> {
+    compute_workflow_habits_inner(conn, data_root, roots, stale_days, window_days, false)
+}
+
+fn compute_workflow_habits_inner(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    stale_days: u32,
+    window_days: u32,
+    seed_experiences: bool,
+) -> WpResult<WorkflowHabitsDto> {
     let clamped_days = window_days.clamp(1, 365);
     let now = Utc::now();
     let cutoff = now - Duration::days(clamped_days as i64);
@@ -602,7 +623,10 @@ pub fn compute_workflow_habits(
                 key: "instruction_parity".to_string(),
                 label: "Instruction Parity".to_string(),
                 score: instr_score,
-                detail: format!("{} clients present", 4usize.saturating_sub(empty_ins)),
+                detail: format!(
+                    "{} clients present",
+                    ins_overview.clients.len().saturating_sub(empty_ins)
+                ),
             },
             WorkflowHealthPillarDto {
                 key: "rhythm_balance".to_string(),
@@ -613,15 +637,17 @@ pub fn compute_workflow_habits(
         ],
     };
 
-    ensure_deterministic_experience_cards(
-        conn,
-        total_window,
-        dominant_client,
-        dominant_model.as_deref(),
-        late_night_share_pct,
-        stalled_cnt,
-        &project_model_matrix,
-    )?;
+    if seed_experiences {
+        ensure_deterministic_experience_cards(
+            conn,
+            total_window,
+            dominant_client,
+            dominant_model.as_deref(),
+            late_night_share_pct,
+            stalled_cnt,
+            &project_model_matrix,
+        )?;
+    }
     let experiences = list_experience_cards(conn, false)?;
 
     Ok(WorkflowHabitsDto {
@@ -1103,12 +1129,17 @@ pub fn list_session_resume_groups(
         let matched = match_workspace_to_project(s.workspace_path.as_deref(), &projects);
         let (project_key, project_name) = if let Some(p) = matched {
             (p.slug.clone(), p.name.clone())
-        } else if let Some(ref ws) = s.workspace_path {
+        } else if let Some(ws) = s
+            .workspace_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+        {
             let name = Path::new(ws)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .filter(|n| !n.is_empty())
-                .unwrap_or(ws.as_str())
+                .unwrap_or(ws)
                 .to_string();
             (normalize_path_key(ws), name)
         } else {

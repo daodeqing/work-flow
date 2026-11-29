@@ -612,7 +612,8 @@ fn match_project_by_cmd_or_cwd<'a>(
     if raw.is_empty() {
         return None;
     }
-    let norm = raw.replace('/', "\\").to_ascii_lowercase();
+    let norm_bs = raw.replace('/', "\\").to_ascii_lowercase();
+    let norm_fs = raw.replace('\\', "/").to_ascii_lowercase();
     let mut best: Option<(usize, &ProjectDto)> = None;
     for p in projects {
         let Some(ref lp) = p.local_path else { continue };
@@ -620,8 +621,9 @@ fn match_project_by_cmd_or_cwd<'a>(
         if p_key.len() < 3 {
             continue;
         }
-        let p_fwd = p_key.replace('\\', "/");
-        if (norm.contains(&p_key) || norm.contains(&p_fwd) || raw.contains(lp))
+        let p_bs = p_key.replace('/', "\\").to_ascii_lowercase();
+        let p_fs = p_key.replace('\\', "/").to_ascii_lowercase();
+        if (norm_bs.contains(&p_bs) || norm_fs.contains(&p_fs) || raw.contains(lp))
             && best.is_none_or(|(len, _)| p_key.len() > len)
         {
             best = Some((p_key.len(), p));
@@ -651,6 +653,13 @@ fn is_priority_dev_port(port: u16) -> bool {
     )
 }
 
+fn is_noisy_windows_system_process(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "system" | "idle" | "svchost.exe" | "lsass.exe" | "services.exe" | "wininit.exe"
+    )
+}
+
 #[cfg(target_os = "windows")]
 fn probe_listening_ports_sync(projects: &[ProjectDto]) -> Vec<DevPortItemDto> {
     let mut cmd = Command::new("netstat");
@@ -662,7 +671,6 @@ fn probe_listening_ports_sync(projects: &[ProjectDto]) -> Vec<DevPortItemDto> {
     let text = String::from_utf8_lossy(&out.stdout);
     let mut port_pids: Vec<(u16, u32)> = Vec::new();
     let mut seen = HashSet::new();
-    let mut pids = HashSet::new();
 
     for line in text.lines() {
         let cols: Vec<&str> = line.split_whitespace().collect();
@@ -681,7 +689,6 @@ fn probe_listening_ports_sync(projects: &[ProjectDto]) -> Vec<DevPortItemDto> {
         if pid == 0 || !seen.insert((port, pid)) {
             continue;
         }
-        pids.insert(pid);
         port_pids.push((port, pid));
     }
 
@@ -689,9 +696,28 @@ fn probe_listening_ports_sync(projects: &[ProjectDto]) -> Vec<DevPortItemDto> {
         return Vec::new();
     }
 
-    let pid_list: Vec<String> = pids.iter().take(48).map(|p| p.to_string()).collect();
+    // Prioritize known dev ports and lower port numbers BEFORE truncating the PID batch,
+    // so arbitrary high ephemeral/OS PIDs never crowd out Vite/Next/Cargo/Hub listeners.
+    port_pids.sort_by(|a, b| {
+        is_priority_dev_port(b.0)
+            .cmp(&is_priority_dev_port(a.0))
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+
+    let mut pid_list: Vec<u32> = Vec::new();
+    let mut pid_seen = HashSet::new();
+    for (_, pid) in &port_pids {
+        if pid_seen.insert(*pid) {
+            pid_list.push(*pid);
+            if pid_list.len() >= 64 {
+                break;
+            }
+        }
+    }
+
     let ps_script = format!(
-        "Get-CimInstance Win32_Process -Filter \"{}\" | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress",
+        "Get-CimInstance Win32_Process -Filter \"{}\" | Select-Object ProcessId,Name,CommandLine,ExecutablePath | ConvertTo-Json -Compress",
         pid_list
             .iter()
             .map(|p| format!("ProcessId={p}"))
@@ -729,6 +755,12 @@ fn probe_listening_ports_sync(projects: &[ProjectDto]) -> Vec<DevPortItemDto> {
                     .and_then(|v| v.as_str())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        item.get("ExecutablePath")
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
                     .map(|s| s.chars().take(240).collect());
                 proc_info.insert(pid, (name, cmdline));
             }
@@ -737,13 +769,19 @@ fn probe_listening_ports_sync(projects: &[ProjectDto]) -> Vec<DevPortItemDto> {
 
     let mut items: Vec<DevPortItemDto> = port_pids
         .into_iter()
-        .map(|(port, pid)| {
+        .filter_map(|(port, pid)| {
             let (process_name, command_line) = proc_info
                 .get(&pid)
                 .cloned()
                 .unwrap_or_else(|| ("unknown".to_string(), None));
             let matched = match_project_by_cmd_or_cwd(command_line.as_deref(), projects);
-            DevPortItemDto {
+            if matched.is_none()
+                && !is_priority_dev_port(port)
+                && is_noisy_windows_system_process(&process_name)
+            {
+                return None;
+            }
+            Some(DevPortItemDto {
                 port,
                 pid,
                 process_name,
@@ -751,7 +789,7 @@ fn probe_listening_ports_sync(projects: &[ProjectDto]) -> Vec<DevPortItemDto> {
                 command_line,
                 project_id: matched.map(|p| p.id.clone()),
                 project_name: matched.map(|p| p.name.clone()),
-            }
+            })
         })
         .collect();
 
@@ -828,4 +866,78 @@ pub async fn get_dev_ports(
         .await
         .map_err(|err| ApiError::internal(format!("blocking task failed: {err}")))?;
     Ok(Json(items))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        is_noisy_windows_system_process, is_priority_dev_port, match_project_by_cmd_or_cwd,
+        parse_port_from_addr,
+    };
+    use wp_core::dto::common::ProjectStatus;
+    use wp_core::dto::projects::ProjectDto;
+
+    fn sample_project(id: &str, name: &str, local_path: Option<&str>) -> ProjectDto {
+        ProjectDto {
+            id: id.to_string(),
+            slug: id.to_string(),
+            name: name.to_string(),
+            description: None,
+            status: ProjectStatus::InProgress,
+            next_action: None,
+            local_path: local_path.map(|s| s.to_string()),
+            quick_commands: Vec::new(),
+            stalled: false,
+            stale_days: 0,
+            last_activity_at: "2026-01-01T00:00:00Z".to_string(),
+            latest_handoff_summary: None,
+            latest_client_source: None,
+            github_repo: None,
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+            handoff_count: 0,
+            session_count: 0,
+            client_sources: Vec::new(),
+            recent_activity_7d: Vec::new(),
+            recent_activity_dates_7d: Vec::new(),
+            recent_activity_14d: Vec::new(),
+            recent_activity_dates_14d: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn parse_port_from_addr_handles_ipv4_ipv6_and_privileged_ports() {
+        assert_eq!(parse_port_from_addr("127.0.0.1:5173"), Some(5173));
+        assert_eq!(parse_port_from_addr("0.0.0.0:18420"), Some(18420));
+        assert_eq!(parse_port_from_addr("[::1]:3000"), Some(3000));
+        assert_eq!(parse_port_from_addr("[::]:8080"), Some(8080));
+        assert_eq!(parse_port_from_addr("*:4173"), Some(4173));
+        assert_eq!(parse_port_from_addr("127.0.0.1:80"), None);
+        assert_eq!(parse_port_from_addr("192.168.1.10:3000"), None);
+    }
+
+    #[test]
+    fn priority_dev_port_and_noisy_daemon_classification() {
+        assert!(is_priority_dev_port(5173));
+        assert!(is_priority_dev_port(3000));
+        assert!(is_priority_dev_port(18420));
+        assert!(!is_priority_dev_port(49721));
+
+        assert!(is_noisy_windows_system_process("svchost.exe"));
+        assert!(is_noisy_windows_system_process("System"));
+        assert!(!is_noisy_windows_system_process("node.exe"));
+    }
+
+    #[test]
+    fn match_project_prefers_longest_matching_local_path() {
+        let projects = vec![
+            sample_project("parent", "Parent Repo", Some(r"D:\zuhui")),
+            sample_project("child", "Work Platform", Some(r"D:\zuhui\work platform")),
+        ];
+        let matched = match_project_by_cmd_or_cwd(
+            Some(r#"node "d:\zuhui\work platform\web\node_modules\.bin\vite""#),
+            &projects,
+        );
+        assert_eq!(matched.map(|p| p.id.as_str()), Some("child"));
+    }
 }

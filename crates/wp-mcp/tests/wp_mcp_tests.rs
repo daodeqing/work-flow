@@ -479,3 +479,82 @@ fn wp_mcp_get_workflow_brief_tool_offline_sqlite() {
         .unwrap();
     assert!(!exps.is_empty());
 }
+
+#[test]
+fn wp_mcp_get_workflow_brief_bounds_default_args_and_readonly_wal() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let core = WpCore::open_with_roots(&data_dir, ClientRootsConfig::isolated_empty()).unwrap();
+    core.create_project(CreateProjectRequest {
+        name: "中文边界项目".to_string(),
+        slug: Some("zh-bounds".to_string()),
+        description: Some("Bounds verification".to_string()),
+        status: None,
+        next_action: Some("检查超长中文下一步动作".repeat(40)),
+        local_path: Some(tmp.path().to_string_lossy().into_owned()),
+        quick_commands: vec![],
+    })
+    .unwrap();
+    assert!(core.list_experience_cards(true).unwrap().is_empty());
+    drop(core);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_hub_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+
+    let requests = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }),
+        // Omitted arguments object MUST default cleanly
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "get_workflow_brief"
+            }
+        }),
+        // Targeted Chinese project with huge next_action MUST respect strict char bounds
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "get_workflow_brief",
+                "arguments": {
+                    "project_slug_or_path": "zh-bounds",
+                    "include_experiences": false,
+                    "include_skill_hints": false
+                }
+            }
+        }),
+    ];
+
+    let (resps, _stderr, _) =
+        spawn_wp_mcp_and_communicate(&data_dir, &closed_hub_url, &requests, &[]);
+    assert_eq!(resps.len(), 3);
+    assert_eq!(resps[1]["result"]["isError"], false);
+    assert!(resps[1]["result"]["structuredContent"]["wip_summary"]
+        .as_str()
+        .is_some());
+
+    assert_eq!(resps[2]["result"]["isError"], false);
+    let sc = &resps[2]["result"]["structuredContent"];
+    assert_eq!(sc["project_slug"], "zh-bounds");
+    assert_eq!(sc["pinned_experiences"].as_array().unwrap().len(), 0);
+    assert_eq!(sc["skill_hints"].as_array().unwrap().len(), 0);
+    let steps = sc["next_steps"].as_array().unwrap();
+    assert!(!steps.is_empty() && steps.len() <= 4);
+    for s in steps {
+        assert!(s.as_str().unwrap().chars().count() <= 200);
+    }
+
+    // Verify strictly read-only WAL behavior (still zero experience cards inserted)
+    let core_after =
+        WpCore::open_with_roots(&data_dir, ClientRootsConfig::isolated_empty()).unwrap();
+    assert!(core_after.list_experience_cards(true).unwrap().is_empty());
+}

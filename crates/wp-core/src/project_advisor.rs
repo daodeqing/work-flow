@@ -11,25 +11,29 @@ use crate::dto::common::{ClientSource, ProjectStatus};
 use crate::dto::intelligence::{
     AdvisorContextBundleDto, AdvisorConversationDto, AdvisorMessageDto, AdvisorReportDto,
     AppendAdvisorMessageRequest, BuildAdvisorContextRequest, CreateAdvisorConversationRequest,
-    CreateAdvisorReportRequest, EvidenceCapsuleDto, GitWorktreeItemDto, PatchAdvisorReportRequest,
-    PortfolioBriefDto, PreShipCheckItemDto, ProjectAdvisorBriefDto, ProjectHygieneItemDto,
-    ProjectModelUsageItemDto, ProjectStoryEventDto, StalledDecisionCardDto, WipHealthDto,
+    CreateAdvisorReportRequest, ErrorTriageRequest, EvidenceCapsuleDto, GitWorktreeItemDto,
+    PatchAdvisorReportRequest, PortfolioBriefDto, PreShipCheckItemDto, ProjectAdvisorBriefDto,
+    ProjectHygieneItemDto, ProjectModelUsageItemDto, ProjectStoryEventDto, StalledDecisionCardDto,
+    TaskRouteRequest, WipHealthDto,
 };
 use crate::dto::mcp::{GetWorkflowBriefInput, GetWorkflowBriefOutput};
 use crate::dto::progress::MilestoneStatus;
 use crate::dto::projects::{ListProjectsQuery, ProjectDto};
 use crate::error::{WpError, WpResult};
+use crate::friction::{distill_friction_patterns, recommend_task_route, triage_error};
 use crate::git::{inspect_status, run_git_bytes};
 use crate::github::get_cached_github_repo_snapshot;
 use crate::habits::{
-    compute_workflow_habits, list_experience_cards, load_session_intel_rows,
-    match_workspace_to_project,
+    compute_workflow_habits_readonly, list_experience_cards, list_work_modes,
+    load_session_intel_rows, match_workspace_to_project,
 };
 use crate::handoffs::list_recent_handoffs;
 use crate::ideas::list_ideas;
 use crate::instruction_audit::audit_instructions;
 use crate::progress::list_project_milestones_by_id;
 use crate::projects::{list_projects, normalize_path_key, resolve_project};
+use crate::retro::generate_weekly_retro;
+use crate::sessions::truncate_chars;
 use crate::skill_intel::compute_skill_audit_overview;
 
 pub fn inspect_git_worktrees(repo_path: Option<&str>) -> Vec<GitWorktreeItemDto> {
@@ -473,6 +477,16 @@ pub fn build_portfolio_brief(
                     .collect(),
             });
         }
+        let last_handoff_at = brief
+            .storyline
+            .iter()
+            .find(|s| s.kind == "handoff" && !s.timestamp.is_empty())
+            .map(|s| s.timestamp.clone());
+        let last_session_at = brief
+            .storyline
+            .iter()
+            .find(|s| s.kind == "session" && !s.timestamp.is_empty())
+            .map(|s| s.timestamp.clone());
         let hygiene = ProjectHygieneItemDto {
             project_id: brief.project_id.clone(),
             project_slug: brief.project_slug.clone(),
@@ -484,8 +498,8 @@ pub fn build_portfolio_brief(
             stash_count: brief.stash_count,
             worktree_count: brief.worktrees.len(),
             silent_progress_sessions: u32::from(brief.silent_progress_alert),
-            last_handoff_at: None,
-            last_session_at: brief.storyline.first().map(|s| s.timestamp.clone()),
+            last_handoff_at,
+            last_session_at,
         };
         if brief.git_dirty || brief.unpushed_commits > 0 || brief.worktrees.len() > 1 {
             hygiene_alerts.push(hygiene.clone());
@@ -573,6 +587,12 @@ pub fn build_advisor_context_bundle(
     } else {
         req.scenario.trim().to_string()
     };
+    let normalized_target_id = req
+        .target_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     let budget_mode = match req.budget_mode.as_deref() {
         Some("standard") => "standard".to_string(),
         _ => "compact".to_string(),
@@ -586,14 +606,64 @@ pub fn build_advisor_context_bundle(
     let mut capsules = Vec::new();
     let mut sections = Vec::new();
 
-    match scenario.as_str() {
-        "project_brief" if req.target_id.is_some() => {
-            let tid = req.target_id.as_deref().unwrap_or("");
+    match (scenario.as_str(), normalized_target_id.as_deref()) {
+        ("project_brief", Some(tid)) => {
             let brief = build_project_advisor_brief(conn, data_root, roots, stale_days, tid)?;
+            let passed_checks = brief.pre_ship_checks.iter().filter(|c| c.passed).count();
+            let total_checks = brief.pre_ship_checks.len();
+
             sections.push(format!(
-                "### Project Brief: {}\n{}",
-                brief.project_name, brief.task_context_pack
+                "### Project Brief: {} (`{}`)\nStatus: {} · Stage: {} ({}%) · Stale: {}d · Linked ideas: {}\n{}",
+                brief.project_name,
+                brief.project_slug,
+                brief.status.as_str(),
+                brief.stage_label,
+                brief.completion_pct,
+                brief.stale_days,
+                brief.linked_ideas_count,
+                brief.task_context_pack
             ));
+
+            if !brief.pre_ship_checks.is_empty() {
+                let mut lines = vec![format!(
+                    "### Pre-Ship Readiness ({passed_checks}/{total_checks})"
+                )];
+                for chk in &brief.pre_ship_checks {
+                    let mark = if chk.passed { "[x]" } else { "[ ]" };
+                    lines.push(format!("- {mark} {}: {}", chk.label, chk.detail));
+                }
+                sections.push(lines.join("\n"));
+            }
+
+            if !brief.pending_milestones.is_empty() {
+                let mut lines = vec!["### Pending Milestones".to_string()];
+                for ms in brief.pending_milestones.iter().take(6) {
+                    lines.push(format!("- {ms}"));
+                }
+                sections.push(lines.join("\n"));
+            }
+
+            if let Some(ref hs) = brief.latest_handoff_summary {
+                if !hs.trim().is_empty() {
+                    sections.push(format!(
+                        "### Latest Handoff\n{}",
+                        truncate_chars(hs.trim(), 320)
+                    ));
+                }
+            }
+
+            if !brief.storyline.is_empty() {
+                let mut lines = vec!["### Recent Activity".to_string()];
+                for ev in brief.storyline.iter().take(4) {
+                    lines.push(format!(
+                        "- [{}] {}",
+                        ev.kind,
+                        truncate_chars(&ev.title, 120)
+                    ));
+                }
+                sections.push(lines.join("\n"));
+            }
+
             capsules.push(EvidenceCapsuleDto {
                 kind: "git".to_string(),
                 label: format!(
@@ -602,9 +672,21 @@ pub fn build_advisor_context_bundle(
                     brief.git_changed_files
                 ),
                 detail: format!(
-                    "Unpushed: {}, Worktrees: {}",
+                    "Unpushed: {}, Stash: {}, Worktrees: {}",
                     brief.unpushed_commits,
+                    brief.stash_count,
                     brief.worktrees.len()
+                ),
+            });
+            capsules.push(EvidenceCapsuleDto {
+                kind: "readiness".to_string(),
+                label: format!(
+                    "Pre-Ship {passed_checks}/{total_checks} · {}%",
+                    brief.completion_pct
+                ),
+                detail: format!(
+                    "Stage: {} · Open PRs: {} · Failed CI: {}",
+                    brief.stage_label, brief.open_prs_count, brief.failed_ci_count
                 ),
             });
             if let Some(ref dm) = brief.dominant_model {
@@ -618,26 +700,53 @@ pub fn build_advisor_context_bundle(
                 });
             }
         }
-        "skill_audit" => {
+        ("skill_audit", _) => {
             let audit = compute_skill_audit_overview(conn, data_root, roots)?;
             sections.push(format!(
-                "### Skill Audit\nTotal: {} | Core: {} | Unused: {} | Drift: {} | Desc tokens: {}",
+                "### Skill Audit\nTotal: {} | Core: {} | Unused: {} | Drift: {} | Desc tokens: ~{}",
                 audit.total_skills,
                 audit.core_skills,
                 audit.unused_skills,
                 audit.drift_count,
                 audit.total_description_tokens
             ));
-            for sk in audit.skills.iter().take(12) {
-                sections.push(format!(
-                    "- `{}` [{}] score={} 30d={} trend={} warnings={}",
-                    sk.slug,
-                    sk.grade,
-                    sk.composite_score,
-                    sk.usage.mentions_30d,
-                    sk.usage.trend,
-                    sk.lint.warnings.join("; ")
-                ));
+            if audit.skills.is_empty() {
+                sections.push(
+                    "### Inventory\nNo local skills discovered yet. Install or author reusable SKILL.md files to track trigger overlap and cross-client parity."
+                        .to_string(),
+                );
+            } else {
+                let mut rows = vec!["### Audited Skills".to_string()];
+                for sk in audit.skills.iter().take(12) {
+                    let warn_str = if sk.lint.warnings.is_empty() {
+                        "clean".to_string()
+                    } else {
+                        sk.lint.warnings.join("; ")
+                    };
+                    rows.push(format!(
+                        "- `{}` [{}] score={} 30d={} trend={} ({})",
+                        sk.slug,
+                        sk.grade,
+                        sk.composite_score,
+                        sk.usage.mentions_30d,
+                        sk.usage.trend,
+                        warn_str
+                    ));
+                }
+                sections.push(rows.join("\n"));
+            }
+            if !audit.overlap_pairs.is_empty() {
+                let mut ov = vec!["### Trigger Overlap Candidates".to_string()];
+                for pair in audit.overlap_pairs.iter().take(6) {
+                    ov.push(format!(
+                        "- `{}` <-> `{}` ({:.0}%): {}",
+                        pair.skill_a,
+                        pair.skill_b,
+                        pair.similarity * 100.0,
+                        pair.shared_keywords.join(", ")
+                    ));
+                }
+                sections.push(ov.join("\n"));
             }
             capsules.push(EvidenceCapsuleDto {
                 kind: "skills".to_string(),
@@ -645,57 +754,164 @@ pub fn build_advisor_context_bundle(
                     "Skills: {} audited ({} drift)",
                     audit.total_skills, audit.drift_count
                 ),
-                detail: format!("Overlap pairs: {}", audit.overlap_pairs.len()),
+                detail: format!(
+                    "Core: {}, Unused: {}, Overlap pairs: {}",
+                    audit.core_skills,
+                    audit.unused_skills,
+                    audit.overlap_pairs.len()
+                ),
+            });
+            capsules.push(EvidenceCapsuleDto {
+                kind: "tokens".to_string(),
+                label: format!("Boot Tax: ~{} desc tokens", audit.total_description_tokens),
+                detail: if audit.overlap_pairs.is_empty() {
+                    "No high-similarity trigger overlap detected".to_string()
+                } else {
+                    format!(
+                        "{} potential trigger overlap pair(s)",
+                        audit.overlap_pairs.len()
+                    )
+                },
             });
         }
-        "instructions_audit" => {
+        ("instructions_audit", _) => {
             let ins = audit_instructions(conn, data_root, roots)?;
+            let present_cnt = ins.clients.iter().filter(|c| c.exists).count();
             sections.push(format!(
-                "### Instructions Audit (Read-Only)\nOverall score: {}/100",
-                ins.overall_score
+                "### Instructions Audit (Read-Only)\nOverall score: {}/100 | Present clients: {}/{}",
+                ins.overall_score,
+                present_cnt,
+                ins.clients.len()
             ));
+            let mut client_lines = vec!["### Client Instruction Files".to_string()];
             for c in &ins.clients {
-                sections.push(format!(
-                    "- {} ({}): {} bytes, ~{} tokens, score={}",
+                let status = if c.exists { "present" } else { "missing" };
+                client_lines.push(format!(
+                    "- {} (`{}`): {} · {} bytes (~{} tokens), {} rules, score={}/100",
                     c.label,
                     c.client.as_str(),
+                    status,
                     c.byte_count,
                     c.estimated_tokens,
+                    c.rule_item_count,
                     c.score
                 ));
             }
+            sections.push(client_lines.join("\n"));
             if !ins.findings.is_empty() {
-                sections.push("Findings:".to_string());
+                let mut flines = vec!["### Findings".to_string()];
                 for f in ins.findings.iter().take(10) {
-                    sections.push(format!("- [{}] {}: {}", f.severity, f.title, f.detail));
+                    flines.push(format!("- [{}] {}: {}", f.severity, f.title, f.detail));
                 }
+                sections.push(flines.join("\n"));
+            }
+            if !ins.mcp_parity.is_empty() {
+                let mut mlines = vec!["### MCP Server Parity".to_string()];
+                for m in ins.mcp_parity.iter().take(8) {
+                    let present: Vec<&str> = m.present_in.iter().map(|c| c.as_str()).collect();
+                    let missing: Vec<&str> = m.missing_in.iter().map(|c| c.as_str()).collect();
+                    mlines.push(format!(
+                        "- `{}`: present=[{}] missing=[{}]",
+                        m.server_name,
+                        present.join(", "),
+                        missing.join(", ")
+                    ));
+                }
+                sections.push(mlines.join("\n"));
             }
             capsules.push(EvidenceCapsuleDto {
                 kind: "instructions".to_string(),
                 label: format!("Instruction Score: {}/100", ins.overall_score),
                 detail: format!(
-                    "{} finding(s), {} drift rule(s)",
-                    ins.findings.len(),
-                    ins.drift_rows.len()
+                    "{}/{} clients present · {} finding(s)",
+                    present_cnt,
+                    ins.clients.len(),
+                    ins.findings.len()
                 ),
             });
+            capsules.push(EvidenceCapsuleDto {
+                kind: "parity".to_string(),
+                label: format!(
+                    "Drift: {} rule(s) · {} MCP server(s)",
+                    ins.drift_rows.len(),
+                    ins.mcp_parity.len()
+                ),
+                detail: if ins.drift_rows.is_empty() {
+                    "Active client rule bullets are aligned".to_string()
+                } else {
+                    format!(
+                        "Top drift: {}",
+                        truncate_chars(&ins.drift_rows[0].rule_excerpt, 80)
+                    )
+                },
+            });
         }
-        "habits" => {
-            let habits = compute_workflow_habits(conn, data_root, roots, stale_days, 30)?;
+        ("habits", _) => {
+            let habits = compute_workflow_habits_readonly(conn, data_root, roots, stale_days, 30)?;
+            let peak_str = if habits.peak_hours.is_empty() {
+                "n/a".to_string()
+            } else {
+                habits
+                    .peak_hours
+                    .iter()
+                    .map(|h| format!("{h:02}:00"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             sections.push(format!(
-                "### Workflow Habits (30d)\nHealth: {}/100 | Sessions: {} | Dominant: {} + {}",
+                "### Workflow Habits (30d)\nHealth: {}/100 | Sessions: {} | Dominant: {} + {}\nPeak hours: {} | Late night: {:.1}% | Avg projects/day: {:.1}",
                 habits.health_score.overall,
                 habits.total_sessions_analyzed,
                 habits.dominant_client.map(|c| c.as_str()).unwrap_or("none"),
-                habits.dominant_model.as_deref().unwrap_or("none")
+                habits.dominant_model.as_deref().unwrap_or("none"),
+                peak_str,
+                habits.late_night_share_pct,
+                habits.context_switch_avg_projects_per_day
             ));
-            for row in habits.project_model_matrix.iter().take(8) {
-                sections.push(format!(
-                    "- {} -> {} ({} sessions)",
-                    row.project_name,
-                    row.dominant_model.as_deref().unwrap_or("n/a"),
-                    row.total_sessions
-                ));
+            let mut pillar_lines = vec!["### Health Pillars".to_string()];
+            for p in &habits.health_score.pillars {
+                pillar_lines.push(format!("- **{}**: {}/100 ({})", p.label, p.score, p.detail));
+            }
+            sections.push(pillar_lines.join("\n"));
+
+            if !habits.project_model_matrix.is_empty() {
+                let mut mlines = vec!["### Project x Model Matrix".to_string()];
+                for row in habits.project_model_matrix.iter().take(8) {
+                    mlines.push(format!(
+                        "- {} -> {} ({} sessions, ~{} tokens)",
+                        row.project_name,
+                        row.dominant_model.as_deref().unwrap_or("n/a"),
+                        row.total_sessions,
+                        row.token_estimate
+                    ));
+                }
+                sections.push(mlines.join("\n"));
+            }
+            if !habits.boot_taxes.is_empty() {
+                let mut blines = vec!["### Client Boot Tax".to_string()];
+                for bt in &habits.boot_taxes {
+                    blines.push(format!(
+                        "- `{}`: {} total tokens (instructions {}, skills {} across {} skill(s))",
+                        bt.client.as_str(),
+                        bt.total_boot_tokens,
+                        bt.instruction_tokens,
+                        bt.skill_description_tokens,
+                        bt.skill_count
+                    ));
+                }
+                sections.push(blines.join("\n"));
+            }
+            if !habits.experiences.is_empty() {
+                let mut elines = vec!["### Active Experience Cards".to_string()];
+                for ex in habits.experiences.iter().take(4) {
+                    elines.push(format!(
+                        "- [{}] {}: {}",
+                        ex.category,
+                        ex.title,
+                        truncate_chars(&ex.summary, 140)
+                    ));
+                }
+                sections.push(elines.join("\n"));
             }
             capsules.push(EvidenceCapsuleDto {
                 kind: "habits".to_string(),
@@ -703,23 +919,311 @@ pub fn build_advisor_context_bundle(
                     "Health {}/100 · {} sessions",
                     habits.health_score.overall, habits.total_sessions_analyzed
                 ),
-                detail: format!("Late night: {:.1}%", habits.late_night_share_pct),
+                detail: format!(
+                    "Late night: {:.1}% · Peak: {}",
+                    habits.late_night_share_pct, peak_str
+                ),
             });
+            capsules.push(EvidenceCapsuleDto {
+                kind: "boot_tax".to_string(),
+                label: format!(
+                    "{} clients · {} experiences",
+                    habits.boot_taxes.len(),
+                    habits.experiences.len()
+                ),
+                detail: format!(
+                    "Burn spikes: {} · Models tracked: {}",
+                    habits.burn_spikes.len(),
+                    habits.model_roi.len()
+                ),
+            });
+        }
+        ("weekly_retro", _) => {
+            let retro = generate_weekly_retro(conn, data_root, roots, stale_days, 7)?;
+            sections.push(retro.markdown_export.clone());
+            capsules.push(EvidenceCapsuleDto {
+                kind: "retro".to_string(),
+                label: format!(
+                    "Retro {}d · {} sessions · {} handoffs",
+                    retro.window_days, retro.total_sessions, retro.total_handoffs
+                ),
+                detail: format!(
+                    "Milestones: {}, PRs: {}, Releases: {}",
+                    retro.completed_milestones, retro.merged_prs, retro.releases_count
+                ),
+            });
+            capsules.push(EvidenceCapsuleDto {
+                kind: "focus".to_string(),
+                label: format!(
+                    "Active: {} · Stalled: {}",
+                    retro.active_projects.len(),
+                    retro.stalled_projects.len()
+                ),
+                detail: retro
+                    .next_week_focus
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "Define top 1-3 goals for the next sprint.".to_string()),
+            });
+        }
+        ("friction_distill", _) => {
+            let report = distill_friction_patterns(conn, 50)?;
+            let experiences = list_experience_cards(conn, false)?;
+            sections.push(format!(
+                "### Friction Distillation\nScanned sessions: {} | Patterns detected: {}",
+                report.scanned_sessions,
+                report.patterns.len()
+            ));
+            if report.patterns.is_empty() {
+                sections.push(
+                    "### Patterns\nNo recurring correction/retry friction patterns detected in recent sessions. Keep recording concise handoffs and pin successful workflow rules."
+                        .to_string(),
+                );
+            } else {
+                let mut plines = vec!["### Recurring Friction Patterns".to_string()];
+                for pat in report.patterns.iter().take(6) {
+                    plines.push(format!(
+                        "- **{}** ({} hits): {}\n  Draft rule: {}",
+                        pat.category, pat.occurrences, pat.pattern_summary, pat.draft_rule
+                    ));
+                }
+                sections.push(plines.join("\n"));
+            }
+            capsules.push(EvidenceCapsuleDto {
+                kind: "friction".to_string(),
+                label: format!(
+                    "Scanned {} sessions · {} pattern(s)",
+                    report.scanned_sessions,
+                    report.patterns.len()
+                ),
+                detail: report
+                    .patterns
+                    .first()
+                    .map(|p| format!("Top: {} ({} hits)", p.category, p.occurrences))
+                    .unwrap_or_else(|| "Zero friction clusters detected".to_string()),
+            });
+            capsules.push(EvidenceCapsuleDto {
+                kind: "experiences".to_string(),
+                label: format!("{} experience card(s)", experiences.len()),
+                detail: format!("{} pinned", experiences.iter().filter(|e| e.pinned).count()),
+            });
+        }
+        ("task_routing", _) => {
+            let extra_desc = req
+                .extra_query
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(desc) = extra_desc {
+                let rec = recommend_task_route(
+                    conn,
+                    data_root,
+                    roots,
+                    stale_days,
+                    TaskRouteRequest {
+                        task_description: desc.to_string(),
+                        project_id: normalized_target_id.clone(),
+                        available_models: Vec::new(),
+                    },
+                )?;
+                sections.push(format!(
+                    "### Task Routing Recommendation\nCategory: `{}` | Client: `{}` | Model: `{}`\nSkills: {}\nRationale:\n{}\n\nOpening Prompt:\n{}",
+                    rec.task_category,
+                    rec.recommended_client.as_str(),
+                    rec.recommended_model,
+                    if rec.recommended_skills.is_empty() {
+                        "none".to_string()
+                    } else {
+                        rec.recommended_skills.join(", ")
+                    },
+                    rec.rationale
+                        .iter()
+                        .map(|r| format!("- {r}"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    rec.opening_prompt
+                ));
+                capsules.push(EvidenceCapsuleDto {
+                    kind: "routing".to_string(),
+                    label: format!(
+                        "{} -> {} + {}",
+                        rec.task_category,
+                        rec.recommended_client.as_str(),
+                        rec.recommended_model
+                    ),
+                    detail: rec.rationale.join(" | "),
+                });
+            } else {
+                let habits =
+                    compute_workflow_habits_readonly(conn, data_root, roots, stale_days, 30)?;
+                let modes = list_work_modes(conn)?;
+                sections.push(format!(
+                    "### Task Routing Baseline\nDominant stack: {} + {} | Saved work modes: {}",
+                    habits
+                        .dominant_client
+                        .map(|c| c.as_str())
+                        .unwrap_or("codex"),
+                    habits.dominant_model.as_deref().unwrap_or("auto"),
+                    modes.len()
+                ));
+                capsules.push(EvidenceCapsuleDto {
+                    kind: "routing".to_string(),
+                    label: format!(
+                        "Default: {} + {}",
+                        habits
+                            .dominant_client
+                            .map(|c| c.as_str())
+                            .unwrap_or("codex"),
+                        habits.dominant_model.as_deref().unwrap_or("auto")
+                    ),
+                    detail: format!("{} work mode(s) configured", modes.len()),
+                });
+            }
+        }
+        ("error_triage", _) => {
+            let err_input = req
+                .extra_query
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(raw_err) = err_input {
+                let tri = triage_error(
+                    conn,
+                    data_root,
+                    stale_days,
+                    ErrorTriageRequest {
+                        error_text: raw_err.to_string(),
+                        project_id: normalized_target_id.clone(),
+                    },
+                )?;
+                sections.push(format!(
+                    "### Error Triage (Sanitized)\nKeywords: {}\nLocal matches: {}\n```\n{}\n```",
+                    if tri.query_terms.is_empty() {
+                        "none".to_string()
+                    } else {
+                        tri.query_terms.join(", ")
+                    },
+                    tri.local_matches.len(),
+                    truncate_chars(&tri.sanitized_error_text, 1200)
+                ));
+                if !tri.local_matches.is_empty() {
+                    let mut ml = vec!["### Matched Local History".to_string()];
+                    for m in tri.local_matches.iter().take(5) {
+                        ml.push(format!(
+                            "- [{}] {}: {}",
+                            m.source_type,
+                            m.title,
+                            truncate_chars(&m.excerpt, 140)
+                        ));
+                    }
+                    sections.push(ml.join("\n"));
+                }
+                capsules.push(EvidenceCapsuleDto {
+                    kind: "triage".to_string(),
+                    label: format!("{} local match(es)", tri.local_matches.len()),
+                    detail: format!("Terms: {}", tri.query_terms.join(", ")),
+                });
+            } else {
+                sections.push(
+                    "### Error Triage\nPaste a sanitized stack trace or compiler error in your prompt to search local memory, decisions, and session snippets."
+                        .to_string(),
+                );
+                capsules.push(EvidenceCapsuleDto {
+                    kind: "triage".to_string(),
+                    label: "Error Triage Ready".to_string(),
+                    detail: "Auto-redacts local paths and API tokens before search".to_string(),
+                });
+            }
         }
         _ => {
             let portfolio = build_portfolio_brief(conn, data_root, roots, stale_days)?;
-            let habits = compute_workflow_habits(conn, data_root, roots, stale_days, 30)?;
+            let habits = compute_workflow_habits_readonly(conn, data_root, roots, stale_days, 30)?;
+            let experiences = list_experience_cards(conn, false)?;
+            let ins = audit_instructions(conn, data_root, roots)?;
+            let inbox_ideas = list_ideas(
+                conn,
+                crate::dto::ideas::ListIdeasQuery {
+                    status: Some(crate::dto::common::IdeaStatus::Inbox),
+                    limit: Some(50),
+                    ..Default::default()
+                },
+            )?;
+
             sections.push(format!(
-                "### Global Portfolio\nHealth: {}/100 | WIP: {}/{} ({}) | Stalled: {}",
+                "### Global Portfolio\nHealth: {}/100 | Projects: {} total ({} in-progress / WIP cap {}, {} completed, {} stalled)\nOverload: {} | Recent sessions (30d): {} | Inbox ideas: {}",
                 habits.health_score.overall,
+                portfolio.wip_health.total_projects,
                 portfolio.wip_health.in_progress_count,
                 portfolio.wip_health.recommended_wip_limit,
+                portfolio.wip_health.completed_count,
+                portfolio.wip_health.stalled_count,
                 portfolio.wip_health.overload_level,
-                portfolio.wip_health.stalled_count
+                habits.total_sessions_analyzed,
+                inbox_ideas.len()
             ));
+
+            let mut focus_lines = vec!["### Daily Focus".to_string()];
             for item in &portfolio.daily_focus_items {
-                sections.push(format!("- Focus: {item}"));
+                focus_lines.push(format!("- {item}"));
             }
+            sections.push(focus_lines.join("\n"));
+
+            let mut pillar_lines = vec!["### Health Pillars".to_string()];
+            for p in &habits.health_score.pillars {
+                pillar_lines.push(format!("- **{}**: {}/100 ({})", p.label, p.score, p.detail));
+            }
+            sections.push(pillar_lines.join("\n"));
+
+            if !portfolio.project_summaries.is_empty() {
+                let mut proj_lines = vec!["### Active Projects".to_string()];
+                for p in portfolio.project_summaries.iter().take(6) {
+                    let git_note = if p.git_dirty {
+                        format!("dirty({})", p.git_changed_files)
+                    } else if p.unpushed_commits > 0 {
+                        format!("unpushed({})", p.unpushed_commits)
+                    } else {
+                        "clean".to_string()
+                    };
+                    proj_lines.push(format!(
+                        "- **{}** (`{}`): {} · {}% ({}) · git: {} · next: {}",
+                        p.project_name,
+                        p.project_slug,
+                        p.status.as_str(),
+                        p.completion_pct,
+                        p.stage_label,
+                        git_note,
+                        p.deterministic_next_steps
+                            .first()
+                            .map(|s| truncate_chars(s, 100))
+                            .unwrap_or_else(|| "Review next milestone".to_string())
+                    ));
+                }
+                sections.push(proj_lines.join("\n"));
+            }
+
+            if !portfolio.hygiene_alerts.is_empty() {
+                let mut hlines = vec!["### Git Hygiene Alerts".to_string()];
+                for h in portfolio.hygiene_alerts.iter().take(5) {
+                    hlines.push(format!(
+                        "- {}: {} changed, {} unpushed, {} worktree(s)",
+                        h.project_name, h.changed_files, h.unpushed_commits, h.worktree_count
+                    ));
+                }
+                sections.push(hlines.join("\n"));
+            }
+
+            if !experiences.is_empty() {
+                let mut elines = vec!["### Pinned & Recent Experiences".to_string()];
+                for ex in experiences.iter().take(4) {
+                    elines.push(format!(
+                        "- {}: {}",
+                        ex.title,
+                        truncate_chars(&ex.summary, 140)
+                    ));
+                }
+                sections.push(elines.join("\n"));
+            }
+
             capsules.push(EvidenceCapsuleDto {
                 kind: "portfolio".to_string(),
                 label: format!(
@@ -730,6 +1234,29 @@ pub fn build_advisor_context_bundle(
                 ),
                 detail: portfolio.daily_focus_items.join(" | "),
             });
+            capsules.push(EvidenceCapsuleDto {
+                kind: "hygiene".to_string(),
+                label: format!(
+                    "Hygiene: {} alert(s) · {} stalled",
+                    portfolio.hygiene_alerts.len(),
+                    portfolio.wip_health.stalled_count
+                ),
+                detail: format!(
+                    "Instructions {}/100 · {} inbox idea(s)",
+                    ins.overall_score,
+                    inbox_ideas.len()
+                ),
+            });
+            if !experiences.is_empty() {
+                capsules.push(EvidenceCapsuleDto {
+                    kind: "experiences".to_string(),
+                    label: format!("{} experience card(s)", experiences.len()),
+                    detail: experiences
+                        .first()
+                        .map(|e| e.title.clone())
+                        .unwrap_or_default(),
+                });
+            }
         }
     }
 
@@ -751,7 +1278,7 @@ pub fn build_advisor_context_bundle(
 
     let mut hasher = Sha256::new();
     hasher.update(scenario.as_bytes());
-    hasher.update(req.target_id.as_deref().unwrap_or("").as_bytes());
+    hasher.update(normalized_target_id.as_deref().unwrap_or("").as_bytes());
     hasher.update(context_markdown.as_bytes());
     let prompt_fingerprint = hex::encode(hasher.finalize());
 
@@ -765,7 +1292,7 @@ pub fn build_advisor_context_bundle(
 
     Ok(AdvisorContextBundleDto {
         scenario,
-        target_id: req.target_id,
+        target_id: normalized_target_id,
         budget_mode,
         prompt_fingerprint,
         estimated_input_tokens,
@@ -1077,7 +1604,7 @@ pub fn get_workflow_brief(
     stale_days: u32,
     input: GetWorkflowBriefInput,
 ) -> WpResult<GetWorkflowBriefOutput> {
-    let habits = compute_workflow_habits(conn, data_root, roots, stale_days, 30)?;
+    let habits = compute_workflow_habits_readonly(conn, data_root, roots, stale_days, 30)?;
     let portfolio = build_portfolio_brief(conn, data_root, roots, stale_days)?;
 
     let mut project_slug = None;
@@ -1091,7 +1618,7 @@ pub fn get_workflow_brief(
             if let Ok(brief) =
                 build_project_advisor_brief(conn, data_root, roots, stale_days, clean)
             {
-                project_slug = Some(brief.project_slug);
+                project_slug = Some(truncate_chars(&brief.project_slug, 120));
                 next_steps = brief.deterministic_next_steps;
                 if brief.dominant_model.is_some() {
                     dom_model = brief.dominant_model;
@@ -1102,7 +1629,11 @@ pub fn get_workflow_brief(
             }
         }
     }
-    next_steps.truncate(4);
+    let next_steps: Vec<String> = next_steps
+        .into_iter()
+        .take(4)
+        .map(|s| truncate_chars(s.trim(), 200))
+        .collect();
 
     let include_experiences = input.include_experiences.unwrap_or(true);
     let pinned_experiences = if include_experiences {
@@ -1115,7 +1646,7 @@ pub fn get_workflow_brief(
         cards
             .into_iter()
             .take(3)
-            .map(|c| format!("{}: {}", c.title, c.summary))
+            .map(|c| truncate_chars(&format!("{}: {}", c.title.trim(), c.summary.trim()), 220))
             .collect()
     } else {
         Vec::new()
@@ -1134,7 +1665,12 @@ pub fn get_workflow_brief(
         ranked
             .into_iter()
             .take(4)
-            .map(|s| format!("{} [{}] (30d: {})", s.slug, s.grade, s.usage.mentions_30d))
+            .map(|s| {
+                truncate_chars(
+                    &format!("{} [{}] (30d: {})", s.slug, s.grade, s.usage.mentions_30d),
+                    120,
+                )
+            })
             .collect()
     } else {
         Vec::new()
@@ -1147,23 +1683,27 @@ pub fn get_workflow_brief(
             let line = r
                 .content_markdown
                 .lines()
-                .find(|l| !l.trim().is_empty())
-                .unwrap_or(&r.title);
-            line.chars().take(240).collect()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or(r.title.trim());
+            truncate_chars(line, 240)
         });
 
-    let wip_summary = format!(
-        "{}/{} active ({}) · {} stalled",
-        portfolio.wip_health.in_progress_count,
-        portfolio.wip_health.recommended_wip_limit,
-        portfolio.wip_health.overload_level,
-        portfolio.wip_health.stalled_count
+    let wip_summary = truncate_chars(
+        &format!(
+            "{}/{} active ({}) · {} stalled",
+            portfolio.wip_health.in_progress_count,
+            portfolio.wip_health.recommended_wip_limit,
+            portfolio.wip_health.overload_level,
+            portfolio.wip_health.stalled_count
+        ),
+        160,
     );
 
     Ok(GetWorkflowBriefOutput {
         health_score: habits.health_score.overall,
-        dominant_client: dom_client,
-        dominant_model: dom_model,
+        dominant_client: dom_client.map(|c| truncate_chars(&c, 64)),
+        dominant_model: dom_model.map(|m| truncate_chars(&m, 120)),
         wip_summary,
         project_slug,
         next_steps,

@@ -32,7 +32,11 @@ fn tokenize_keywords(text: &str) -> BTreeSet<String> {
             w.trim_matches(|c| c == '-' || c == '_')
                 .to_ascii_lowercase()
         })
-        .filter(|w| w.len() >= 3 && !stop.contains(w.as_str()))
+        .filter(|w| {
+            let chars = w.chars().count();
+            let len_ok = (w.is_ascii() && chars >= 3) || (!w.is_ascii() && chars >= 2);
+            len_ok && !stop.contains(w.as_str())
+        })
         .collect()
 }
 
@@ -567,10 +571,23 @@ pub fn simulate_skill_trigger(
                 score += 0.18;
             }
         }
+        // Handle spaceless CJK prompts matching skill description terms (ASCII >= 4 or CJK >= 2)
+        for dt in &desc_terms {
+            let dt_chars = dt.chars().count();
+            let sub_ok = (dt.is_ascii() && dt_chars >= 4) || (!dt.is_ascii() && dt_chars >= 2);
+            if sub_ok
+                && prompt_lower.contains(dt.as_str())
+                && !matched_terms.iter().any(|m| m.eq_ignore_ascii_case(dt))
+            {
+                matched_terms.push(dt.clone());
+                score += 0.16;
+            }
+        }
         // Lightweight substring match for CJK or short keywords
+        let desc_lower = sk.description.to_ascii_lowercase();
         for word in prompt_lower.split_whitespace() {
             if word.chars().count() >= 2
-                && sk.description.to_ascii_lowercase().contains(word)
+                && desc_lower.contains(word)
                 && !matched_terms.iter().any(|m| m.eq_ignore_ascii_case(word))
             {
                 matched_terms.push(word.to_string());

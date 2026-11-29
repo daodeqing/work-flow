@@ -2659,9 +2659,12 @@ fn extract_claude_message_parts(content: &Value) -> (Vec<String>, Vec<String>) {
 
 fn extract_uuid_suffix(stem: &str) -> Option<String> {
     if stem.len() >= 36 {
-        let candidate = &stem[stem.len() - 36..];
-        if Uuid::parse_str(candidate).is_ok() {
-            return Some(candidate.to_string());
+        let start = stem.len() - 36;
+        if stem.is_char_boundary(start) {
+            let candidate = &stem[start..];
+            if Uuid::parse_str(candidate).is_ok() {
+                return Some(candidate.to_string());
+            }
         }
     }
     None
@@ -2684,7 +2687,10 @@ pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
-    let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+    if max_chars <= 3 {
+        return s.chars().take(max_chars).collect();
+    }
+    let mut out: String = s.chars().take(max_chars - 3).collect();
     out.push_str("...");
     out
 }
@@ -3565,7 +3571,28 @@ pub fn export_sessions_zip(conn: &Connection, ids: &[String]) -> WpResult<Sessio
 
 #[cfg(test)]
 mod tests {
-    use super::parse_antigravity_db_source_path;
+    use super::{extract_uuid_suffix, parse_antigravity_db_source_path, truncate_chars};
+
+    #[test]
+    fn extract_uuid_suffix_and_truncate_chars_are_utf8_safe() {
+        // 1 + 14*3 = 43 bytes -> 43 - 36 = 7 falls inside a 3-byte Chinese char; must NOT panic!
+        assert_eq!(
+            extract_uuid_suffix("a中文名称测试测试测试测试测试测试"),
+            None
+        );
+        assert_eq!(
+            extract_uuid_suffix("中文前缀-11111111-1111-7111-8111-111111111111"),
+            Some("11111111-1111-7111-8111-111111111111".to_string())
+        );
+
+        let zh = "这是一个非常长的中文标题用于验证安全截断";
+        assert_eq!(truncate_chars(zh, 0), "");
+        assert_eq!(truncate_chars(zh, 2), "这是");
+        assert_eq!(truncate_chars(zh, 3), "这是一");
+        let t8 = truncate_chars(zh, 8);
+        assert_eq!(t8.chars().count(), 8);
+        assert!(t8.ends_with("..."));
+    }
 
     #[test]
     fn parse_antigravity_db_source_path_handles_hash_in_conv_id() {

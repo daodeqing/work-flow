@@ -503,3 +503,361 @@ fn migration_0011_and_end_to_end_intelligence_pipeline() {
     let brief_snap = sync_req.workflow_brief.expect("workflow_brief populated");
     assert!(!brief_snap.wip_summary.contains(&repo_str));
 }
+
+#[test]
+fn utf8_chinese_friction_triage_snippets_and_skill_trigger_safety() {
+    let env = setup_isolated_env();
+
+    // Skill with Chinese + ASCII keywords
+    let skill_dir = env.codex_home.join("skills").join("zh-rust-audit");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: zh-rust-audit\ndescription: 审查 Rust 代码编译报错与 clippy 警告，排查借用冲突\n---\n\n# 中文技能\n",
+    )
+    .unwrap();
+
+    // Codex session containing 2-char Chinese friction ("错了"), >280-byte Chinese line (110 chars = 330 bytes),
+    // and a Chinese code snippet fence.
+    let now_ts = (Utc::now() - Duration::hours(1)).to_rfc3339();
+    let long_zh_friction = format!(
+        "不要改前端无关文件，{}",
+        "请只聚焦后端模块并且保持接口兼容".repeat(7)
+    );
+    assert!(long_zh_friction.len() > 280);
+    assert!(long_zh_friction.chars().count() < 280);
+
+    let codex_rollout = env
+        .codex_home
+        .join("sessions")
+        .join("rollout-2026-11-29T11-00-00-22222222-2222-7222-8222-222222222222.jsonl");
+    let rollout_lines = [
+        json!({
+            "timestamp": now_ts,
+            "type": "session_meta",
+            "payload": {
+                "id": "ext-zh-intel-1",
+                "cwd": env.repo_dir.to_string_lossy()
+            }
+        }),
+        json!({
+            "timestamp": now_ts,
+            "type": "response_item",
+            "payload": {
+                "role": "user",
+                "content": [{ "type": "input_text", "text": format!("错了\n{long_zh_friction}") }]
+            }
+        }),
+        json!({
+            "timestamp": now_ts,
+            "type": "response_item",
+            "payload": {
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "修复示例：\n```rust\n// 中文注释：修复数据库连接池锁竞争问题\nfn 修复连接池() -> &'static str { \"数据库连接池已恢复\" }\n```" }]
+            }
+        }),
+    ];
+    std::fs::write(
+        &codex_rollout,
+        rollout_lines
+            .iter()
+            .map(|v| serde_json::to_string(v).unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+    .unwrap();
+
+    let core = WpCore::open_with_roots(&env.data_dir, env.roots.clone()).unwrap();
+    core.index_sessions(IndexSessionsRequest::default())
+        .unwrap();
+
+    // 1. Friction distiller MUST capture both the 2-char Chinese line and the >280-byte Chinese line
+    let friction = core.distill_friction_patterns(Some(20)).unwrap();
+    assert!(friction.scanned_sessions >= 1);
+    assert!(
+        friction
+            .patterns
+            .iter()
+            .any(|p| p.category == "scope_drift" && p.occurrences >= 1),
+        "expected >280-byte Chinese scope_drift line to be detected: {friction:?}"
+    );
+    assert!(
+        friction
+            .patterns
+            .iter()
+            .any(|p| p.category == "instruction_ignored" && p.occurrences >= 1),
+        "expected 2-char Chinese friction '错了' to be detected: {friction:?}"
+    );
+
+    // 2. Chinese code snippet search
+    let snippets = core
+        .search_session_snippets(SnippetSearchQuery {
+            q: "数据库连接池".to_string(),
+            language: Some("rust".to_string()),
+            kind: None,
+            client: None,
+            limit: Some(5),
+        })
+        .unwrap();
+    assert!(!snippets.is_empty());
+    assert!(snippets[0].content.contains("数据库连接池"));
+
+    // 3. Error triage with Chinese message + Windows/Unix paths + secret token
+    let fake_tok = ["sk", "-99998888777766665555", "aaaa"].concat();
+    let triage = core
+        .triage_error(ErrorTriageRequest {
+            error_text: format!(
+                "编译报错：数据库连接池 锁竞争 at C:\\Users\\zhangsan\\secret\\db.rs 和 /home/zhangsan/app.rs token={fake_tok}"
+            ),
+            project_id: None,
+        })
+        .unwrap();
+    assert!(!triage.sanitized_error_text.contains("zhangsan"));
+    assert!(!triage.sanitized_error_text.contains(&fake_tok));
+    assert!(!triage.query_terms.iter().any(|t| t.contains("zhangsan")));
+    assert!(!triage.local_matches.is_empty());
+
+    // 4. Spaceless Chinese skill trigger simulation
+    let sim = core
+        .simulate_skill_trigger(SimulateSkillTriggerRequest {
+            prompt: "帮我排查借用冲突和clippy警告".to_string(),
+            client: Some(ClientSource::Codex),
+        })
+        .unwrap();
+    assert!(
+        sim.matches.iter().any(|m| m.slug == "zh-rust-audit"),
+        "expected zh-rust-audit to match spaceless Chinese prompt: {sim:?}"
+    );
+}
+
+#[test]
+fn advisor_context_bundle_rich_deterministic_output_and_fingerprint_stability() {
+    let env = setup_isolated_env();
+    let core = WpCore::open_with_roots(&env.data_dir, env.roots.clone()).unwrap();
+
+    // Empty workspace (0 sessions, 0 projects) MUST still return rich deterministic context & capsules
+    for scenario in [
+        "global",
+        "habits",
+        "skill_audit",
+        "instructions_audit",
+        "weekly_retro",
+        "friction_distill",
+        "task_routing",
+        "error_triage",
+        "project_brief", // empty target_id falls back gracefully instead of erroring
+    ] {
+        let b1 = core
+            .build_advisor_context_bundle(BuildAdvisorContextRequest {
+                scenario: scenario.to_string(),
+                target_id: Some("   ".to_string()),
+                budget_mode: Some("compact".to_string()),
+                extra_query: None,
+            })
+            .unwrap();
+        let b2 = core
+            .build_advisor_context_bundle(BuildAdvisorContextRequest {
+                scenario: scenario.to_string(),
+                target_id: None,
+                budget_mode: Some("compact".to_string()),
+                extra_query: None,
+            })
+            .unwrap();
+        assert!(
+            !b1.context_markdown.trim().is_empty(),
+            "empty context_markdown for {scenario}"
+        );
+        assert!(
+            !b1.evidence_capsules.is_empty(),
+            "empty evidence_capsules for {scenario}"
+        );
+        assert_eq!(
+            b1.prompt_fingerprint, b2.prompt_fingerprint,
+            "prompt_fingerprint must be stable across identical calls for {scenario}"
+        );
+    }
+
+    // Saving a report with the exact fingerprint hits cached_report on next bundle build
+    let global_b = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            target_id: None,
+            budget_mode: Some("compact".to_string()),
+            extra_query: Some("请总结当前状态".to_string()),
+        })
+        .unwrap();
+    assert!(global_b.cached_report.is_none());
+    assert!(global_b.evidence_capsules.len() >= 2);
+    assert!(global_b.context_markdown.contains("Health Pillars"));
+
+    core.create_advisor_report(CreateAdvisorReportRequest {
+        report_kind: "global".to_string(),
+        target_id: None,
+        title: "Cached Global Brief".to_string(),
+        backend_label: "Local".to_string(),
+        model_id: "deterministic".to_string(),
+        prompt_fingerprint: global_b.prompt_fingerprint.clone(),
+        estimated_input_tokens: global_b.estimated_input_tokens,
+        content_markdown: "## Cached Summary\n- Ready".to_string(),
+        structured_json: None,
+        pinned: false,
+    })
+    .unwrap();
+
+    let global_b_hit = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            target_id: None,
+            budget_mode: Some("compact".to_string()),
+            extra_query: Some("请总结当前状态".to_string()),
+        })
+        .unwrap();
+    assert_eq!(global_b_hit.prompt_fingerprint, global_b.prompt_fingerprint);
+    assert!(global_b_hit.cached_report.is_some());
+
+    // Long multibyte Chinese extra_query exceeding compact 8KB cap truncates on valid char boundary
+    let huge_zh = "中文边界安全测试".repeat(1500);
+    let bounded = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            target_id: None,
+            budget_mode: Some("compact".to_string()),
+            extra_query: Some(huge_zh),
+        })
+        .unwrap();
+    assert!(bounded.context_markdown.len() <= 8_000);
+}
+
+#[test]
+fn relay_workflow_brief_sanitization_and_workflow_brief_bounds_readonly() {
+    let env = setup_isolated_env();
+    let now_ts = (Utc::now() - Duration::hours(1)).to_rfc3339();
+    let codex_rollout = env
+        .codex_home
+        .join("sessions")
+        .join("rollout-2026-11-29T12-00-00-33333333-3333-7333-8333-333333333333.jsonl");
+    std::fs::write(
+        &codex_rollout,
+        format!(
+            "{}\n{}\n",
+            json!({
+                "timestamp": now_ts,
+                "type": "session_meta",
+                "payload": { "id": "ext-ro-1", "cwd": env.repo_dir.to_string_lossy() }
+            }),
+            json!({
+                "timestamp": now_ts,
+                "type": "turn_context",
+                "payload": { "model": "gpt-5.4" }
+            })
+        ),
+    )
+    .unwrap();
+
+    let core = WpCore::open_with_roots(&env.data_dir, env.roots.clone()).unwrap();
+    core.index_sessions(IndexSessionsRequest::default())
+        .unwrap();
+
+    // 1. Strict READ-ONLY check: get_workflow_brief MUST NOT seed habit_experience_cards!
+    assert!(core.list_experience_cards(true).unwrap().is_empty());
+    let _ro_brief = core
+        .get_workflow_brief(GetWorkflowBriefInput::default())
+        .unwrap();
+    assert!(
+        core.list_experience_cards(true).unwrap().is_empty(),
+        "get_workflow_brief must be strictly read-only and never insert deterministic cards"
+    );
+
+    // 2. Seed oversized Chinese fields & raw Windows/Unix paths + tokens to verify bounds & relay scrubbing
+    let gh_tok = ["ghp", "_relaytest0000111122223333"].concat();
+    let sk_tok = ["sk", "-relaytest9999888877776666"].concat();
+    let huge_next = format!(
+        "检查 C:\\Users\\secretuser\\repo\\app.rs 和 /home/secretdev/work/main.rs 以及 {gh_tok} {}",
+        "执行全量回归验证并输出中文总结".repeat(30)
+    );
+    core.create_project(CreateProjectRequest {
+        name: "Sanitize Proj".to_string(),
+        slug: Some("sanitize-proj".to_string()),
+        description: Some("Test".to_string()),
+        status: None,
+        next_action: Some(huge_next),
+        local_path: Some(env.repo_dir.to_string_lossy().into_owned()),
+        quick_commands: vec![],
+    })
+    .unwrap();
+
+    let huge_exp = format!(
+        "规则涉及 D:\\机密目录\\prod.env 和 /Users/admin/.aws/creds 与 {sk_tok} {}",
+        "请勿提交凭据到远程仓库".repeat(30)
+    );
+    core.upsert_experience_card(UpsertExperienceCardRequest {
+        category: "security".to_string(),
+        title: "凭据防泄露规范".to_string(),
+        summary: huge_exp,
+        evidence: vec![],
+        suggested_rule_text: None,
+        source: Some("manual".to_string()),
+        pinned: Some(true),
+    })
+    .unwrap();
+
+    core.create_advisor_report(CreateAdvisorReportRequest {
+        report_kind: "global".to_string(),
+        target_id: None,
+        title: "Long Advisor Report".to_string(),
+        backend_label: "Local".to_string(),
+        model_id: "gpt-5.4".to_string(),
+        prompt_fingerprint: "fp-bounds".to_string(),
+        estimated_input_tokens: 100,
+        content_markdown: "超长中文顾问报告内容".repeat(60),
+        structured_json: None,
+        pinned: false,
+    })
+    .unwrap();
+
+    // Verify strict bounds on get_workflow_brief
+    let bounded = core
+        .get_workflow_brief(GetWorkflowBriefInput {
+            project_slug_or_path: Some("sanitize-proj".to_string()),
+            include_experiences: Some(true),
+            include_skill_hints: Some(true),
+        })
+        .unwrap();
+    assert!(bounded.next_steps.len() <= 4);
+    assert!(bounded.next_steps.iter().all(|s| s.chars().count() <= 200));
+    assert!(bounded.pinned_experiences.len() <= 3);
+    assert!(bounded
+        .pinned_experiences
+        .iter()
+        .all(|s| s.chars().count() <= 220));
+    assert!(bounded.skill_hints.len() <= 4);
+    assert!(bounded.skill_hints.iter().all(|s| s.chars().count() <= 120));
+    assert!(bounded
+        .latest_advisor_summary
+        .as_deref()
+        .is_some_and(|s| s.chars().count() <= 240));
+
+    // Verify RelayWorkflowBriefSnapshot is 100% scrubbed of Windows/Unix paths & tokens
+    let sync_req = core.prepare_relay_sync_request().unwrap();
+    let snap = sync_req.workflow_brief.expect("workflow_brief present");
+    let snap_json = serde_json::to_string(&snap).unwrap();
+    assert!(
+        !snap_json.contains("secretuser"),
+        "leaked Windows path: {snap_json}"
+    );
+    assert!(
+        !snap_json.contains("secretdev"),
+        "leaked Unix /home path: {snap_json}"
+    );
+    assert!(
+        !snap_json.contains("机密目录"),
+        "leaked D:\\ Chinese path: {snap_json}"
+    );
+    assert!(
+        !snap_json.contains("/Users/admin"),
+        "leaked Unix /Users path: {snap_json}"
+    );
+    assert!(!snap_json.contains(&gh_tok), "leaked GH token: {snap_json}");
+    assert!(!snap_json.contains(&sk_tok), "leaked API key: {snap_json}");
+}

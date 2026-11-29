@@ -99,26 +99,59 @@ pub fn collect_sensitive_paths(data_root: &Path, projects: &[ProjectDto]) -> Vec
 }
 
 pub fn sanitize_for_relay(text: &str, sensitive_paths: &[String]) -> String {
+    sanitize_for_relay_counted(text, sensitive_paths).0
+}
+
+pub(crate) fn sanitize_for_relay_counted(
+    text: &str,
+    sensitive_paths: &[String],
+) -> (String, usize) {
     let mut current = text.to_string();
+    let mut redactions = 0usize;
+
     for needle in sensitive_paths {
         if needle.is_empty() {
             continue;
         }
-        current = replace_path_prefix(&current, needle, "[local-path]");
+        let (replaced, count) = replace_path_prefix_counted(&current, needle, "[local-path]");
+        if count > 0 {
+            current = replaced;
+            redactions += count;
+        }
     }
-    current
+
+    let (after_win, win_count) = scrub_windows_drive_paths(&current);
+    if win_count > 0 {
+        current = after_win;
+        redactions += win_count;
+    }
+
+    let (after_unix, unix_count) = scrub_unix_home_paths(&current);
+    if unix_count > 0 {
+        current = after_unix;
+        redactions += unix_count;
+    }
+
+    let (after_tokens, tok_count) = scrub_secret_tokens(&current);
+    if tok_count > 0 {
+        current = after_tokens;
+        redactions += tok_count;
+    }
+
+    (current, redactions)
 }
 
-fn replace_path_prefix(haystack: &str, needle: &str, replacement: &str) -> String {
+fn replace_path_prefix_counted(haystack: &str, needle: &str, replacement: &str) -> (String, usize) {
     #[cfg(windows)]
     {
         let lower_hay = haystack.to_ascii_lowercase();
         let lower_needle = needle.to_ascii_lowercase();
         if !lower_hay.contains(&lower_needle) {
-            return haystack.to_string();
+            return (haystack.to_string(), 0);
         }
         let mut out = String::with_capacity(haystack.len());
         let mut cursor = 0;
+        let mut count = 0usize;
         while cursor < haystack.len() {
             if let Some(rel) = lower_hay[cursor..].find(&lower_needle) {
                 let abs = cursor + rel;
@@ -129,18 +162,326 @@ fn replace_path_prefix(haystack: &str, needle: &str, replacement: &str) -> Strin
                     out.push_str(&haystack[cursor..abs]);
                     out.push_str(replacement);
                     cursor = abs + lower_needle.len();
+                    count += 1;
                     continue;
                 }
             }
             out.push_str(&haystack[cursor..]);
             break;
         }
-        out
+        (out, count)
     }
     #[cfg(not(windows))]
     {
-        haystack.replace(needle, replacement)
+        let count = haystack.matches(needle).count();
+        if count == 0 {
+            (haystack.to_string(), 0)
+        } else {
+            (haystack.replace(needle, replacement), count)
+        }
     }
+}
+
+fn is_path_delimiter(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(
+            c,
+            '"' | '\''
+                | '`'
+                | '<'
+                | '>'
+                | '|'
+                | ')'
+                | ']'
+                | '}'
+                | ','
+                | ';'
+                | '，'
+                | '。'
+                | '；'
+                | '）'
+                | '】'
+                | '》'
+                | '、'
+        )
+}
+
+fn trim_trailing_path_punct(s: &str) -> usize {
+    let mut end = s.len();
+    while end > 0 {
+        let Some(ch) = s[..end].chars().next_back() else {
+            break;
+        };
+        if matches!(ch, '.' | ':' | '!' | '?') {
+            end -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    end
+}
+
+fn scrub_windows_drive_paths(text: &str) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0usize;
+    let mut cursor = 0usize;
+    let bytes = text.as_bytes();
+
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        let prev_char = text[..cursor].chars().next_back();
+        let boundary_ok =
+            prev_char.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != ':');
+
+        let prefix_len = if boundary_ok && rest.starts_with(r"\\?\") && rest.len() >= 7 {
+            let b = rest.as_bytes();
+            if b[4].is_ascii_alphabetic() && b[5] == b':' && (b[6] == b'\\' || b[6] == b'/') {
+                Some(7usize)
+            } else {
+                None
+            }
+        } else if boundary_ok && rest.len() >= 3 {
+            let b = rest.as_bytes();
+            if b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/') {
+                Some(3usize)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(plen) = prefix_len {
+            let tail = &rest[plen..];
+            let raw_tail_end = tail
+                .char_indices()
+                .find(|(_, c)| is_path_delimiter(*c))
+                .map(|(idx, _)| idx)
+                .unwrap_or(tail.len());
+            let clean_tail_end = trim_trailing_path_punct(&tail[..raw_tail_end]);
+            if clean_tail_end > 0 {
+                out.push_str("[local-path]");
+                cursor += plen + clean_tail_end;
+                count += 1;
+                continue;
+            }
+        }
+
+        // Advance by one full UTF-8 character safely.
+        let ch = rest.chars().next().expect("cursor < text.len()");
+        let next = cursor + ch.len_utf8();
+        debug_assert!(next <= bytes.len());
+        out.push(ch);
+        cursor = next;
+    }
+
+    (out, count)
+}
+
+fn scrub_unix_home_paths(text: &str) -> (String, usize) {
+    const PREFIXES: [&str; 3] = ["/Users/", "/home/", "/root/"];
+    let mut out = String::with_capacity(text.len());
+    let mut count = 0usize;
+    let mut cursor = 0usize;
+
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        let prev_char = text[..cursor].chars().next_back();
+        let boundary_ok = prev_char.is_none_or(|c| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '=' | '"' | '\'' | '`' | '(' | '[' | '{' | ':' | ',' | ';' | '：' | '（' | '【'
+                )
+        });
+
+        let matched_prefix = if boundary_ok {
+            PREFIXES.iter().copied().find(|p| rest.starts_with(p))
+        } else {
+            None
+        };
+
+        if let Some(prefix) = matched_prefix {
+            let tail = &rest[prefix.len()..];
+            let raw_tail_end = tail
+                .char_indices()
+                .find(|(_, c)| is_path_delimiter(*c))
+                .map(|(idx, _)| idx)
+                .unwrap_or(tail.len());
+            let clean_tail_end = trim_trailing_path_punct(&tail[..raw_tail_end]);
+            if clean_tail_end > 0 {
+                out.push_str("[local-path]");
+                cursor += prefix.len() + clean_tail_end;
+                count += 1;
+                continue;
+            }
+        }
+
+        let ch = rest.chars().next().expect("cursor < text.len()");
+        out.push(ch);
+        cursor += ch.len_utf8();
+    }
+
+    (out, count)
+}
+
+fn is_token_word_boundary(text: &str, start: usize) -> bool {
+    text[..start]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+}
+
+fn scrub_secret_tokens(text: &str) -> (String, usize) {
+    let mut out = text.to_string();
+    let mut redactions = 0usize;
+
+    let prefixes: [(&str, usize, &str); 15] = [
+        ("github_pat_", 16, "[REDACTED_GH_TOKEN]"),
+        ("ghp_", 16, "[REDACTED_GH_TOKEN]"),
+        ("gho_", 16, "[REDACTED_GH_TOKEN]"),
+        ("ghu_", 16, "[REDACTED_GH_TOKEN]"),
+        ("ghs_", 16, "[REDACTED_GH_TOKEN]"),
+        ("ghr_", 16, "[REDACTED_GH_TOKEN]"),
+        ("sk-", 16, "[REDACTED_API_KEY]"),
+        ("AIza", 16, "[REDACTED_API_KEY]"),
+        ("AKIA", 14, "[REDACTED_AWS_KEY]"),
+        ("ASIA", 14, "[REDACTED_AWS_KEY]"),
+        ("xoxb-", 10, "[REDACTED_TOKEN]"),
+        ("xoxp-", 10, "[REDACTED_TOKEN]"),
+        ("xoxa-", 10, "[REDACTED_TOKEN]"),
+        ("xoxr-", 10, "[REDACTED_TOKEN]"),
+        ("xoxs-", 10, "[REDACTED_TOKEN]"),
+    ];
+
+    for (prefix, min_tail, replacement) in prefixes {
+        let mut cursor = 0usize;
+        let mut next = String::with_capacity(out.len());
+        let mut changed = false;
+        while let Some(pos) = out[cursor..].find(prefix) {
+            let start = cursor + pos;
+            let tail_start = start + prefix.len();
+            let boundary_ok = is_token_word_boundary(&out, start);
+            let tail_bytes: usize = out[tail_start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                .map(char::len_utf8)
+                .sum();
+            if boundary_ok && tail_bytes >= min_tail {
+                next.push_str(&out[cursor..start]);
+                next.push_str(replacement);
+                cursor = tail_start + tail_bytes;
+                redactions += 1;
+                changed = true;
+            } else {
+                next.push_str(&out[cursor..tail_start]);
+                cursor = tail_start;
+            }
+        }
+        if changed {
+            next.push_str(&out[cursor..]);
+            out = next;
+        }
+    }
+
+    // Scrub JWTs (eyJ...header.payload.signature)
+    {
+        let mut cursor = 0usize;
+        let mut next = String::with_capacity(out.len());
+        let mut changed = false;
+        while let Some(pos) = out[cursor..].find("eyJ") {
+            let start = cursor + pos;
+            let boundary_ok = is_token_word_boundary(&out, start);
+            let tok_bytes: usize = out[start..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+                .map(char::len_utf8)
+                .sum();
+            let candidate = out[start..start + tok_bytes].trim_end_matches('.');
+            let parts: Vec<&str> = candidate.split('.').collect();
+            if boundary_ok
+                && candidate.len() >= 24
+                && parts.len() == 3
+                && parts[0].len() >= 6
+                && parts[1].len() >= 4
+                && parts[2].len() >= 4
+            {
+                next.push_str(&out[cursor..start]);
+                next.push_str("[REDACTED_TOKEN]");
+                cursor = start + candidate.len();
+                redactions += 1;
+                changed = true;
+            } else {
+                next.push_str(&out[cursor..start + 3]);
+                cursor = start + 3;
+            }
+        }
+        if changed {
+            next.push_str(&out[cursor..]);
+            out = next;
+        }
+    }
+
+    // Scrub Authorization Bearer <long-token>
+    {
+        let lower = out.to_ascii_lowercase();
+        if lower.contains("bearer ") {
+            let mut cursor = 0usize;
+            let mut next = String::with_capacity(out.len());
+            let mut changed = false;
+            while let Some(pos) = lower[cursor..].find("bearer ") {
+                let start = cursor + pos;
+                let tok_start = start + "bearer ".len();
+                let boundary_ok = is_token_word_boundary(&out, start);
+                let tok_bytes: usize = out[tok_start..]
+                    .chars()
+                    .take_while(|c| {
+                        c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '+' | '/' | '=')
+                    })
+                    .map(char::len_utf8)
+                    .sum();
+                if boundary_ok && tok_bytes >= 20 {
+                    next.push_str(&out[cursor..tok_start]);
+                    next.push_str("[REDACTED_TOKEN]");
+                    cursor = tok_start + tok_bytes;
+                    redactions += 1;
+                    changed = true;
+                } else {
+                    next.push_str(&out[cursor..tok_start]);
+                    cursor = tok_start;
+                }
+            }
+            if changed {
+                next.push_str(&out[cursor..]);
+                out = next;
+            }
+        }
+    }
+
+    let pem_marker = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+    let rsa_marker = ["-----BEGIN ", "RSA"].concat();
+    let openssh_marker = ["-----BEGIN ", "OPENSSH"].concat();
+    let ec_marker = ["-----BEGIN ", "EC "].concat();
+    if out.contains(&pem_marker)
+        || out.contains(&rsa_marker)
+        || out.contains(&openssh_marker)
+        || out.contains(&ec_marker)
+    {
+        out = out
+            .lines()
+            .map(|l| {
+                if l.contains("-----BEGIN") || l.contains("PRIVATE KEY") {
+                    "[REDACTED_PRIVATE_KEY]"
+                } else {
+                    l
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        redactions += 1;
+    }
+
+    (out, redactions)
 }
 
 pub fn prepare_relay_sync_request(
@@ -209,6 +550,11 @@ pub fn prepare_relay_sync_request_with_roots(
         let mut idea = item?;
         idea.title = sanitize_for_relay(&idea.title, &sensitive_paths);
         idea.body = sanitize_for_relay(&idea.body, &sensitive_paths);
+        idea.tags = idea
+            .tags
+            .into_iter()
+            .map(|t| sanitize_for_relay(&t, &sensitive_paths))
+            .collect();
         local_ideas.push(idea);
     }
 
@@ -371,4 +717,60 @@ fn insert_remote_note_in_tx(
         ],
     )?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sanitize_for_relay, sanitize_for_relay_counted};
+
+    #[test]
+    fn sanitize_for_relay_scrubs_windows_unix_chinese_paths_and_tokens() {
+        let gh_tok = ["ghp", "_abc1234567890", "XYZ0987654321"].concat();
+        let sk_tok = ["sk", "-proj-1234567890", "abcdefghijklmn"].concat();
+        let aws_tok = ["AK", "IAIOSFODNN7", "EXAMPLE99"].concat();
+        let jwt_tok = [
+            "ey",
+            "JhbGciOiJIUzI1NiJ9.",
+            "eyJzdWIiOiIxMjM0NTYifQ.",
+            "sig_9876543210",
+        ]
+        .concat();
+        let pem_line = ["-----BEGIN ", "RSA PRIVATE KEY-----"].concat();
+
+        let input = format!(
+            "Check C:\\Users\\alice\\repo\\main.rs and D:\\机密项目\\代码\\lib.rs and C:/work/app.ts, \
+             also /Users/bob/.ssh/config and /home/开发者/proj/notes.md! \
+             Tokens: {gh_tok} {sk_tok} {aws_tok} {jwt_tok}\n{pem_line}\n\
+             Safe URL: https://example.com/home/docs and benign id task-1234567890abcdefghijklmn"
+        );
+
+        let (sanitized, count) = sanitize_for_relay_counted(&input, &[]);
+        assert!(
+            count >= 9,
+            "expected >= 9 redactions, got {count}: {sanitized}"
+        );
+        assert!(!sanitized.contains("C:\\Users\\alice"));
+        assert!(!sanitized.contains("D:\\机密项目"));
+        assert!(!sanitized.contains("C:/work/app.ts"));
+        assert!(!sanitized.contains("/Users/bob"));
+        assert!(!sanitized.contains("/home/开发者"));
+        assert!(!sanitized.contains(&gh_tok));
+        assert!(!sanitized.contains(&sk_tok));
+        assert!(!sanitized.contains(&aws_tok));
+        assert!(!sanitized.contains(&jwt_tok));
+        assert!(!sanitized.contains(&pem_line));
+
+        // Benign URLs and word-embedded 'sk-' (e.g., task-...) MUST NOT be mangled!
+        assert!(sanitized.contains("https://example.com/home/docs"));
+        assert!(sanitized.contains("task-1234567890abcdefghijklmn"));
+        assert!(sanitized.contains("[local-path]"));
+        assert!(sanitized.contains("[REDACTED_GH_TOKEN]"));
+        assert!(sanitized.contains("[REDACTED_API_KEY]"));
+        assert!(sanitized.contains("[REDACTED_AWS_KEY]"));
+        assert!(sanitized.contains("[REDACTED_TOKEN]"));
+        assert!(sanitized.contains("[REDACTED_PRIVATE_KEY]"));
+
+        // Wrapper returns identical string
+        assert_eq!(sanitize_for_relay(&input, &[]), sanitized);
+    }
 }

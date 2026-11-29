@@ -10,7 +10,9 @@ use crate::dto::intelligence::WeeklyRetroDto;
 use crate::dto::projects::ListProjectsQuery;
 use crate::error::WpResult;
 use crate::github::get_cached_github_repo_snapshot;
-use crate::habits::{compute_workflow_habits, load_session_intel_rows, match_workspace_to_project};
+use crate::habits::{
+    compute_workflow_habits_readonly, load_session_intel_rows, match_workspace_to_project,
+};
 use crate::projects::list_projects;
 
 fn parse_utc(raw: Option<&str>) -> Option<DateTime<Utc>> {
@@ -32,7 +34,7 @@ pub fn generate_weekly_retro(
     let range_end = now.format("%Y-%m-%d").to_string();
 
     let projects = list_projects(conn, stale_days, ListProjectsQuery::default())?;
-    let habits = compute_workflow_habits(conn, data_root, roots, stale_days, clamped)?;
+    let habits = compute_workflow_habits_readonly(conn, data_root, roots, stale_days, clamped)?;
     let sessions = load_session_intel_rows(conn)?;
 
     let mut total_sessions = 0u32;
