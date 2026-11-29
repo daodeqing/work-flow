@@ -1,6 +1,16 @@
 import { useEffect, useState } from 'react';
 import { getEcpaHostElement } from '../embedHost';
-import type { ConstellationPalette } from '../../components/visuals/GatewayConstellationCanvas';
+
+export interface ConstellationPalette {
+  surface: string;
+  accent: string;
+  secondary: string;
+  ok: string;
+  warn: string;
+  err: string;
+  textMuted: string;
+  isDark?: boolean;
+}
 
 let colorProbeCtx: CanvasRenderingContext2D | null | undefined;
 

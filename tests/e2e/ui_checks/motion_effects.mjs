@@ -32,6 +32,10 @@ async function verifyOverviewChartsAndLottie(page, report, { recordPrimary = fal
     const donutSvg = document.querySelector('svg[viewBox="0 0 184 184"]');
     const donutRect = donutSvg ? donutSvg.getBoundingClientRect() : null;
 
+    const workflowMap = document.querySelector('[data-testid="overview-workflow-map"]');
+    const workflowMapRect = workflowMap ? workflowMap.getBoundingClientRect() : null;
+    const workflowMapTextLen = workflowMap ? (workflowMap.textContent || "").trim().length : 0;
+
     const canvases = Array.from(document.querySelectorAll("canvas"))
       .map((c) => {
         const r = c.getBoundingClientRect();
@@ -45,11 +49,17 @@ async function verifyOverviewChartsAndLottie(page, report, { recordPrimary = fal
         splineRect && splineRect.width > 120 && splineRect.height >= 180 && splineCubicPaths >= 1,
       ),
       donutOk: Boolean(donutRect && donutRect.width >= 150 && donutRect.height >= 150),
+      workflowMapOk: Boolean(
+        workflowMapRect &&
+          workflowMapRect.width > 200 &&
+          workflowMapRect.height > 100 &&
+          workflowMapTextLen >= 20,
+      ),
       canvasCount: canvases.length,
     };
   });
 
-  if (!res.discoverOk || !res.splineOk || !res.donutOk) {
+  if (!res.discoverOk || !res.splineOk || !res.donutOk || !res.workflowMapOk) {
     throw new Error(`OverviewView visual effects invalid: ${JSON.stringify(res)}`);
   }
   if (recordPrimary) {
@@ -457,12 +467,12 @@ async function verifyAdversarialMidAnimations(page, ecpaRoot, report) {
           delay: cs.animationDelay,
         });
       }
-      if (dt < 320) requestAnimationFrame(tick);
+      if (dt < 460) requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
   await cfgBtn.click();
-  await page.waitForTimeout(340);
+  await page.waitForTimeout(480);
   const g4Res = await page.evaluate(() => {
     const samples = window.__g4Samples || [];
     if (samples.length === 0) return { ok: false, reason: "no _cardEnter_ samples captured" };

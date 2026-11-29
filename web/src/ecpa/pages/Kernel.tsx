@@ -4,7 +4,7 @@ import { restartCoreProcess, startCoreProcess, stopCoreProcess } from '../servic
 import { getCoreConfigSettings, getCoreTlsSettings } from '../services/coreSettings';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import { getGuiSettings } from '../services/appSettings';
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getVersion } from '../services/platform';
 import { Download, LoaderCircle, Play, RefreshCw, RotateCw, Square } from 'lucide-react';
 import { useCoreRuntime } from '../coreRuntime';
@@ -19,13 +19,8 @@ import { RoutingPanel } from '../components/routing/RoutingPanel';
 import { CoreHealthPanel } from './CoreHealthPanel';
 import { ModelCatalogRefreshButton } from '../components/ModelCatalogRefreshButton';
 import { EcpaLottieBeacon } from '../components/EcpaLottieBeacon';
-import { useEcpaCanvasTheme } from '../themes/useEcpaCanvasTheme';
 import { useHomeOverview } from './useHomeOverview';
 import './HomeDashboard.css';
-
-const LazyGatewayConstellationCanvas = lazy(
-  () => import('../../components/visuals/GatewayConstellationCanvas'),
-);
 
 type CoreProcessCommand = 'start_core_process' | 'stop_core_process' | 'restart_core_process';
 
@@ -215,38 +210,9 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
   );
   const healthContext = [listenHost, customPort, tlsEnabled, coreStatus?.processId, configRevision].join(':');
   const overview = useHomeOverview(coreReady, healthContext);
-  const canvasTheme = useEcpaCanvasTheme();
-  const constellationNodes = useMemo(() => {
-    const models = overview.snapshot?.models ?? [];
-    const creds = overview.snapshot?.credentials;
-    const nodes: Array<{ id: string; weight: number; tone: 'accent' | 'secondary' | 'ok' | 'warn' | 'err' }> = [
-      { id: 'runtime', weight: coreReady ? 1 : 0.45, tone: statusError ? 'err' : coreReady ? 'ok' : 'warn' },
-      { id: 'creds', weight: creds && creds.total > 0 ? Math.min(1, creds.available / creds.total + 0.25) : 0.5, tone: creds?.available ? 'ok' : 'warn' },
-    ];
-    models.slice(0, 6).forEach((m, i) => {
-      nodes.push({ id: m.name || `m-${i}`, weight: 0.65, tone: i % 2 === 0 ? 'accent' : 'secondary' });
-    });
-    return nodes;
-  }, [coreReady, overview.snapshot?.credentials, overview.snapshot?.models, statusError]);
 
   return (
     <section className="page kernel-page home-page home-dashboard" aria-label={t('app.nav.home')}>
-      <div className="surface-card home-constellation-card">
-        <div className="home-constellation-head">
-          <strong>Work Flow</strong>
-          <span>{statusLabel}</span>
-        </div>
-        <Suspense fallback={<div style={{ height: 96 }} />}>
-          <LazyGatewayConstellationCanvas
-            nodes={constellationNodes}
-            palette={canvasTheme}
-            activePulseKey={configRevision}
-            heightClassName="h-[96px]"
-            testId="ecpa-kernel-constellation"
-            ariaLabel={t('app.nav.home')}
-          />
-        </Suspense>
-      </div>
       <HomeOverviewCards snapshot={overview.snapshot} loading={overview.loading} coreReady={coreReady} onRefresh={overview.refresh} actions={<>
         <ModelCatalogRefreshButton key={`${coreReady}:${healthContext}`} disabled={!coreReady || coreProcessBusy || overview.loading} onRefreshed={overview.refresh} />
         <CoreHealthPanel compact

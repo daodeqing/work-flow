@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -36,6 +36,7 @@ import {
 import { Button, OdometerNumber } from '../components/ui/Button';
 import { LottieEmptyOrbit, LottieSuccessBurst } from '../components/ui/LottieMicro';
 import { OlaSpotlightSurface } from '../components/ui/OlaSpotlight';
+import { WorkflowFlowMap } from '../components/visuals/WorkflowFlowMap';
 import {
   FAST_EXIT_TRANSITION,
   SPRING_CARD_LAYOUT,
@@ -43,20 +44,6 @@ import {
   useCardStagger,
 } from '../components/ui/motion';
 import { useI18n } from '../i18n';
-
-const LazyGatewayConstellationCanvas = lazy(
-  () => import('../components/visuals/GatewayConstellationCanvas'),
-);
-
-const STUDIO_CONSTELLATION_PALETTE = {
-  surface: '#ffffff',
-  accent: '#2563eb',
-  secondary: '#0891b2',
-  ok: '#059669',
-  warn: '#d97706',
-  err: '#e11d48',
-  textMuted: '#64748b',
-} as const;
 import type {
   AchievementKind,
   GlobalAchievementItemDto,
@@ -101,6 +88,7 @@ interface OverviewViewProps {
   lastSyncAt?: string | null;
   onOpenProject: (project: ProjectDto) => void;
   onGoBoard: () => void;
+  onGoIdeas?: () => void;
   onOpenDiscovery: () => void;
   onRefresh: (opts?: { force?: boolean }) => Promise<void> | void;
   onNotice: (msg: string) => void;
@@ -113,6 +101,7 @@ export function OverviewView({
   lastSyncAt,
   onOpenProject,
   onGoBoard,
+  onGoIdeas,
   onOpenDiscovery,
   onRefresh,
   onNotice,
@@ -126,6 +115,7 @@ export function OverviewView({
   const [refreshPulseKey, setRefreshPulseKey] = useState(0);
 
   const rootRef = useRef<HTMLDivElement>(null);
+  const shippedPulseRef = useRef<HTMLElement>(null);
   // Subtle initial entrance on mount only — never re-fade cards on filter/sort clicks
   useCardStagger(rootRef, '.stagger-card', 'overview');
 
@@ -159,13 +149,15 @@ export function OverviewView({
     analytics?.stalled_projects ?? projects.filter((p) => p.stalled).length;
   const inboxIdeas = analytics?.inbox_ideas ?? 0;
 
-  const constellationNodes = useMemo(() => ([
-    { id: 'active', weight: Math.min(1, 0.4 + statusCounts.in_progress * 0.12), tone: 'accent' as const },
-    { id: 'incubating', weight: Math.min(1, 0.35 + statusCounts.incubating * 0.1), tone: 'secondary' as const },
-    { id: 'completed', weight: Math.min(1, 0.4 + statusCounts.completed * 0.12), tone: 'ok' as const },
-    { id: 'paused', weight: Math.min(1, 0.3 + statusCounts.paused * 0.12), tone: 'warn' as const },
-    { id: 'ideas', weight: Math.min(1, 0.35 + inboxIdeas * 0.08), tone: 'secondary' as const },
-  ]), [inboxIdeas, statusCounts.completed, statusCounts.in_progress, statusCounts.incubating, statusCounts.paused]);
+  const focusPulseSection = (nextFilter: PulseFilter) => {
+    setPulseFilter(nextFilter);
+    window.requestAnimationFrame(() => {
+      shippedPulseRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    });
+  };
 
   const stalledList = useMemo(
     () => sortProjects(projects.filter((p) => p.stalled), 'smart'),
@@ -343,32 +335,29 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* Studio Constellation Field (3D WebGL with automatic 2D Canvas fallback) */}
-      <section className="stagger-card surface-card overflow-hidden rounded-2xl border border-[#E3E8F0] px-5 py-3">
-        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="h-2 w-2 shrink-0 rounded-full bg-[#2563EB]" aria-hidden="true" />
-            <span className="text-[12.5px] font-semibold text-[#0F172A] truncate">
-              {tx('工作流脉络', 'Studio Constellation')}
-            </span>
-            <span className="text-[11.5px] text-[#64748B] tabular-nums">
-              · {statusCounts.in_progress} {tx('进行中', 'active')} · {statusCounts.completed} {tx('完成', 'done')}
-            </span>
-          </div>
-        </div>
-        <div className="mt-2 min-w-0 overflow-hidden rounded-xl bg-[#F8FAFD]/70">
-          <Suspense fallback={<div className="h-[88px] w-full" />}>
-            <LazyGatewayConstellationCanvas
-              nodes={constellationNodes}
-              palette={STUDIO_CONSTELLATION_PALETTE}
-              activePulseKey={refreshPulseKey}
-              heightClassName="h-[88px]"
-              testId="overview-constellation-canvas"
-              ariaLabel={tx('工作流状态星图', 'Studio constellation visual')}
-            />
-          </Suspense>
-        </div>
-      </section>
+      {/* Interactive Data-Driven Workflow Flow Map */}
+      <WorkflowFlowMap
+        projects={projects}
+        disambiguationMap={disambiguationMap}
+        statusCounts={statusCounts}
+        inboxIdeas={inboxIdeas}
+        stalledProjects={stalledProjects}
+        stalledList={stalledList}
+        clientItems={activeClientItems}
+        clientRange={activeClientRange}
+        shippedPulse={shippedPulse}
+        openPrItems={openPrItems}
+        openPrCount={openPrCount}
+        statusFilter={statusFilter}
+        refreshPulseKey={refreshPulseKey}
+        onSelectStatus={setStatusFilter}
+        onOpenProject={onOpenProject}
+        onGoBoard={onGoBoard}
+        onGoIdeas={onGoIdeas}
+        onOpenDiscovery={onOpenDiscovery}
+        onFocusOpenPrs={() => focusPulseSection('pr_open')}
+        onFocusShipped={() => focusPulseSection('all')}
+      />
 
       {/* 5 Architectural KPI Tiles with Ola Physics Hover Spotlight */}
       <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
@@ -636,6 +625,7 @@ export function OverviewView({
           shippedPulse.recent_achievements.length > 0 ||
           openPrItems.length > 0) && (
           <section
+            ref={shippedPulseRef}
             data-testid="overview-shipped-pulse"
             className="surface-card rounded-2xl p-5 space-y-3"
           >

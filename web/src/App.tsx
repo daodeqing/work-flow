@@ -786,6 +786,7 @@ export default function App() {
                     activateTab('board');
                   }}
                   onGoBoard={() => activateTab('board')}
+                  onGoIdeas={() => activateTab('ideas')}
                   onOpenDiscovery={openDiscovery}
                   onRefresh={(opts) => refreshAll(opts)}
                   onNotice={showNotice}
