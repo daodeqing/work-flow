@@ -784,9 +784,13 @@ pub struct BuildAdvisorContextRequest {
     #[serde(default)]
     pub target_id: Option<String>,
     #[serde(default)]
-    pub budget_mode: Option<String>, // "compact" (2K) | "standard" (6K)
+    pub budget_mode: Option<String>, // "compact" (2K) | "standard" (6K) | "deep" (16K)
     #[serde(default)]
     pub extra_query: Option<String>,
+    #[serde(default)]
+    pub project_ids: Vec<String>,
+    #[serde(default)]
+    pub include_sections: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -807,6 +811,10 @@ pub struct AdvisorContextBundleDto {
     pub context_markdown: String,
     pub evidence_capsules: Vec<EvidenceCapsuleDto>,
     pub cached_report: Option<AdvisorReportDto>,
+    #[serde(default)]
+    pub project_scope_paths: Vec<String>,
+    #[serde(default)]
+    pub included_projects_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

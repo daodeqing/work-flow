@@ -149,6 +149,85 @@ struct WorkbenchSkillInternal {
     raw_locations: Vec<DiscoveredLocation>,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct SkillAuditFileMeta {
+    pub dto: ManagedSkillItemDto,
+    pub raw_bytes: usize,
+    pub total_chars: usize,
+    pub frontmatter_valid: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SkillAuditScanResult {
+    pub skills: Vec<SkillAuditFileMeta>,
+    pub client_counts: BTreeMap<String, usize>,
+}
+
+impl SkillAuditScanResult {
+    pub(crate) fn to_list_response(&self) -> SkillWorkbenchListResponse {
+        SkillWorkbenchListResponse {
+            skills: self.skills.iter().map(|s| s.dto.clone()).collect(),
+            client_counts: self.client_counts.clone(),
+        }
+    }
+}
+
+/// Single-pass workbench scan for skill auditing: collects all workbench items ONCE
+/// and reads only each skill's preferred `SKILL.md` directly (no N+1 directory scans
+/// or companion subfile preview reads).
+pub(crate) fn scan_workbench_skills_for_audit(
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+) -> SkillAuditScanResult {
+    let all_items = collect_workbench_items(data_root, roots);
+    let mut client_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for cs in PRIMARY_CLIENTS {
+        client_counts.insert(cs.as_str().to_string(), 0);
+    }
+
+    let mut skills = Vec::with_capacity(all_items.len());
+    for item in all_items {
+        for cs in &item.dto.installed_clients {
+            if let Some(cnt) = client_counts.get_mut(cs.as_str()) {
+                *cnt += 1;
+            }
+        }
+
+        let (raw_bytes, total_chars, frontmatter_valid) =
+            if let Some(chosen_loc) = select_preferred_location(&item.raw_locations, None) {
+                let skill_md_path = chosen_loc.dir_path.join("SKILL.md");
+                match parse_skill_document(&skill_md_path) {
+                    Ok((_, _, _, raw_skill_md, fm_valid)) => {
+                        (raw_skill_md.len(), raw_skill_md.chars().count(), fm_valid)
+                    }
+                    Err(_) => (
+                        item.dto.description.len(),
+                        item.dto.description.chars().count(),
+                        true,
+                    ),
+                }
+            } else {
+                (
+                    item.dto.description.len(),
+                    item.dto.description.chars().count(),
+                    true,
+                )
+            };
+
+        skills.push(SkillAuditFileMeta {
+            dto: item.dto,
+            raw_bytes,
+            total_chars,
+            frontmatter_valid,
+        });
+    }
+
+    SkillAuditScanResult {
+        skills,
+        client_counts,
+    }
+}
+
 pub fn list_workbench_skills(
     data_root: &Path,
     roots: &ResolvedClientRoots,

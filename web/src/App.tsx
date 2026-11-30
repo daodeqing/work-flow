@@ -810,7 +810,7 @@ export default function App() {
         }
       >
         <header className="sticky top-0 z-30 shrink-0 border-b border-[#E2E8F0]/80 bg-white/95 shadow-[0_1px_0_rgb(15_23_42/0.03),0_8px_24px_-18px_rgb(15_23_42/0.14)]">
-          <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-8">
+          <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-8">
             {/* Sculpted Brand Masthead */}
             <div className="flex items-center gap-2.5 shrink-0">
               <div className="relative flex h-8 w-8 items-center justify-center rounded-[10px] bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#1E3A8A] p-1.5 shadow-[0_2px_6px_rgb(15_23_42/0.22),inset_0_1px_0_rgb(255_255_255/0.16)]">
@@ -964,7 +964,7 @@ export default function App() {
           >
             <Suspense
               fallback={
-                <div className="mx-auto max-w-[1440px] px-4 py-6 sm:px-8 sm:py-7">
+                <div className="mx-auto max-w-[1680px] px-4 py-6 sm:px-8 sm:py-7">
                   <InlineViewLoader
                     label={tx('正在加载 EasyCLIProxyAPI…', 'Loading EasyCLIProxyAPI...')}
                   />
@@ -985,7 +985,13 @@ export default function App() {
 
         {/* Standard Work Flow Views */}
         {!isEcpaTab && (
-          <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-8 sm:py-7">
+          <main
+            className={
+              tab === 'advisor'
+                ? 'mx-auto max-w-[1680px] px-4 py-3 sm:px-6'
+                : 'mx-auto max-w-[1680px] px-4 py-6 sm:px-8 sm:py-7'
+            }
+          >
             <div key={tab} className="tab-fade">
               {tab === 'analytics' && (
                 <OverviewView

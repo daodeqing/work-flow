@@ -445,9 +445,12 @@ fn migration_0011_and_end_to_end_intelligence_pipeline() {
             target_id: Some(proj.id.clone()),
             budget_mode: Some("compact".to_string()),
             extra_query: Some("next step".to_string()),
+            ..Default::default()
         })
         .unwrap();
     assert!(!ctx_bundle.evidence_capsules.is_empty());
+    assert_eq!(ctx_bundle.included_projects_count, 1);
+    assert_eq!(ctx_bundle.project_scope_paths.len(), 1);
 
     let conv = core
         .create_advisor_conversation(CreateAdvisorConversationRequest {
@@ -654,6 +657,7 @@ fn advisor_context_bundle_rich_deterministic_output_and_fingerprint_stability() 
                 target_id: Some("   ".to_string()),
                 budget_mode: Some("compact".to_string()),
                 extra_query: None,
+                ..Default::default()
             })
             .unwrap();
         let b2 = core
@@ -662,6 +666,7 @@ fn advisor_context_bundle_rich_deterministic_output_and_fingerprint_stability() 
                 target_id: None,
                 budget_mode: Some("compact".to_string()),
                 extra_query: None,
+                ..Default::default()
             })
             .unwrap();
         assert!(
@@ -685,10 +690,11 @@ fn advisor_context_bundle_rich_deterministic_output_and_fingerprint_stability() 
             target_id: None,
             budget_mode: Some("compact".to_string()),
             extra_query: Some("请总结当前状态".to_string()),
+            ..Default::default()
         })
         .unwrap();
     assert!(global_b.cached_report.is_none());
-    assert!(global_b.evidence_capsules.len() >= 2);
+    assert!(global_b.evidence_capsules.len() >= 4);
     assert!(global_b.context_markdown.contains("Health Pillars"));
 
     core.create_advisor_report(CreateAdvisorReportRequest {
@@ -711,6 +717,7 @@ fn advisor_context_bundle_rich_deterministic_output_and_fingerprint_stability() 
             target_id: None,
             budget_mode: Some("compact".to_string()),
             extra_query: Some("请总结当前状态".to_string()),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(global_b_hit.prompt_fingerprint, global_b.prompt_fingerprint);
@@ -724,6 +731,7 @@ fn advisor_context_bundle_rich_deterministic_output_and_fingerprint_stability() 
             target_id: None,
             budget_mode: Some("compact".to_string()),
             extra_query: Some(huge_zh),
+            ..Default::default()
         })
         .unwrap();
     assert!(bounded.context_markdown.len() <= 8_000);
@@ -860,4 +868,503 @@ fn relay_workflow_brief_sanitization_and_workflow_brief_bounds_readonly() {
     );
     assert!(!snap_json.contains(&gh_tok), "leaked GH token: {snap_json}");
     assert!(!snap_json.contains(&sk_tok), "leaked API key: {snap_json}");
+}
+
+#[test]
+fn advisor_context_engine_depth_scope_dimensions_git_and_fingerprints() {
+    let env = setup_isolated_env();
+    let repo_a = env.repo_dir.clone();
+    let repo_b = env._tmp.path().join("repo-beta");
+    let unimported_dir = env._tmp.path().join("unimported-lab");
+    std::fs::create_dir_all(&repo_b).unwrap();
+    std::fs::create_dir_all(&unimported_dir).unwrap();
+
+    // Initialize repo A with 4 commits + 1 dirty file
+    init_git_repo(&repo_a);
+    let run_git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git must run");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    for idx in 1..=3 {
+        std::fs::write(
+            repo_a.join(format!("alpha_{idx}.rs")),
+            format!("// a{idx}\n"),
+        )
+        .unwrap();
+        run_git(&repo_a, &["add", "."]);
+        run_git(
+            &repo_a,
+            &[
+                "commit",
+                "-m",
+                &format!("feat(alpha): milestone commit {idx}"),
+            ],
+        );
+    }
+    std::fs::write(repo_a.join("dirty_alpha.rs"), "uncommitted alpha change\n").unwrap();
+
+    // Initialize repo B with 2 commits + 1 dirty file
+    init_git_repo(&repo_b);
+    std::fs::write(repo_b.join("beta_core.ts"), "export const b = 1;\n").unwrap();
+    run_git(&repo_b, &["add", "."]);
+    run_git(
+        &repo_b,
+        &["commit", "-m", "feat(beta): ship dashboard layout"],
+    );
+    std::fs::write(repo_b.join("dirty_beta.ts"), "uncommitted beta change\n").unwrap();
+
+    // Seed instructions & a skill
+    std::fs::write(
+        env.codex_home.join("AGENTS.md"),
+        "# Codex Rules\n- Keep git commits atomic\n",
+    )
+    .unwrap();
+    let sk_dir = env.codex_home.join("skills").join("ctx-scope-skill");
+    std::fs::create_dir_all(&sk_dir).unwrap();
+    std::fs::write(
+        sk_dir.join("SKILL.md"),
+        "---\nname: ctx-scope-skill\ndescription: Inspect scoped git repositories read-only\n---\n# Skill\n",
+    )
+    .unwrap();
+
+    // Seed Codex sessions for repo A, repo B, and an unimported local workspace
+    let now_ts = (Utc::now() - Duration::minutes(20)).to_rfc3339();
+    let older_ts = (Utc::now() - Duration::hours(2)).to_rfc3339();
+    let write_rollout =
+        |fname: &str, ext_id: &str, cwd: &Path, ts: &str, model: &str, prompt: &str| {
+            let p = env.codex_home.join("sessions").join(fname);
+            let lines = [
+                json!({
+                    "timestamp": ts,
+                    "type": "session_meta",
+                    "payload": { "id": ext_id, "cwd": cwd.to_string_lossy() }
+                }),
+                json!({
+                    "timestamp": ts,
+                    "type": "turn_context",
+                    "payload": { "model": model }
+                }),
+                json!({
+                    "timestamp": ts,
+                    "type": "response_item",
+                    "payload": {
+                        "role": "user",
+                        "content": [{ "type": "input_text", "text": prompt }]
+                    }
+                }),
+            ];
+            std::fs::write(
+                p,
+                lines
+                    .iter()
+                    .map(|v| serde_json::to_string(v).unwrap())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    + "\n",
+            )
+            .unwrap();
+        };
+    write_rollout(
+        "rollout-2026-11-30T01-00-00-aaaa1111-1111-7111-8111-111111111111.jsonl",
+        "sess-alpha-1",
+        &repo_a,
+        &now_ts,
+        "gpt-5.4",
+        "Upgrade alpha advisor context engine",
+    );
+    write_rollout(
+        "rollout-2026-11-30T00-00-00-bbbb2222-2222-7222-8222-222222222222.jsonl",
+        "sess-beta-1",
+        &repo_b,
+        &older_ts,
+        "claude-sonnet-4-6",
+        "Refactor beta responsive dashboard grid",
+    );
+    write_rollout(
+        "rollout-2026-11-30T00-30-00-cccc3333-3333-7333-8333-333333333333.jsonl",
+        "sess-unimported-1",
+        &unimported_dir,
+        &now_ts,
+        "gpt-5.4",
+        "Prototype unimported lab script",
+    );
+
+    let core = WpCore::open_with_roots(&env.data_dir, env.roots.clone()).unwrap();
+    core.index_sessions(IndexSessionsRequest::default())
+        .unwrap();
+
+    // Track repo A, repo B, and a 3rd project pointing to a non-existent path
+    let proj_a = core
+        .create_project(CreateProjectRequest {
+            name: "Alpha Platform".to_string(),
+            slug: Some("alpha-platform".to_string()),
+            description: Some("Core Rust platform".to_string()),
+            status: Some(wp_core::dto::common::ProjectStatus::InProgress),
+            next_action: Some("Verify deep advisor context".to_string()),
+            local_path: Some(repo_a.to_string_lossy().into_owned()),
+            quick_commands: vec![],
+        })
+        .unwrap();
+    let proj_b = core
+        .create_project(CreateProjectRequest {
+            name: "Beta Console".to_string(),
+            slug: Some("beta-console".to_string()),
+            description: Some("Frontend console".to_string()),
+            status: Some(wp_core::dto::common::ProjectStatus::InProgress),
+            next_action: Some("Ship responsive grid".to_string()),
+            local_path: Some(repo_b.to_string_lossy().into_owned()),
+            quick_commands: vec![],
+        })
+        .unwrap();
+    let missing_path = env._tmp.path().join("does-not-exist-repo");
+    let _proj_missing = core
+        .create_project(CreateProjectRequest {
+            name: "Ghost Repo".to_string(),
+            slug: Some("ghost-repo".to_string()),
+            description: None,
+            status: Some(wp_core::dto::common::ProjectStatus::Paused),
+            next_action: None,
+            local_path: Some(missing_path.to_string_lossy().into_owned()),
+            quick_commands: vec![],
+        })
+        .unwrap();
+
+    core.create_project_milestone(
+        &proj_a.id,
+        wp_core::dto::progress::CreateMilestoneRequest {
+            title: "Ship 16K Deep Context".to_string(),
+            description: None,
+            status: None,
+            sort_order: Some(1),
+        },
+    )
+    .unwrap();
+    core.upsert_experience_card(UpsertExperienceCardRequest {
+        category: "workflow".to_string(),
+        title: "Always scope read-only git checks".to_string(),
+        summary: "Use --no-optional-locks and bounded timeouts for multi-repo sweeps.".to_string(),
+        evidence: vec![],
+        suggested_rule_text: Some("Run git with --no-optional-locks".to_string()),
+        source: Some("manual".to_string()),
+        pinned: Some(true),
+    })
+    .unwrap();
+
+    // 1. Backward-compatible JSON deserialization without new fields
+    let compat_req: BuildAdvisorContextRequest =
+        serde_json::from_str(r#"{"scenario":"global"}"#).unwrap();
+    assert!(compat_req.project_ids.is_empty());
+    assert!(compat_req.include_sections.is_empty());
+
+    // 2. Rich multi-capsule global output in standard mode
+    let global_std = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("standard".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(global_std.budget_mode, "standard");
+    assert_eq!(global_std.included_projects_count, 3);
+    assert_eq!(
+        global_std.project_scope_paths.len(),
+        2,
+        "only existing directories must appear in project_scope_paths: {:?}",
+        global_std.project_scope_paths
+    );
+    assert!(
+        (4..=7).contains(&global_std.evidence_capsules.len()),
+        "expected 4..=7 capsules in global mode, got {}: {:?}",
+        global_std.evidence_capsules.len(),
+        global_std.evidence_capsules
+    );
+    assert!(global_std
+        .context_markdown
+        .contains(&repo_a.to_string_lossy().into_owned()));
+    assert!(global_std
+        .context_markdown
+        .contains(&repo_b.to_string_lossy().into_owned()));
+    assert!(global_std
+        .context_markdown
+        .contains("feat(alpha): milestone commit 3"));
+    assert!(global_std
+        .context_markdown
+        .contains("feat(beta): ship dashboard layout"));
+    assert!(global_std.context_markdown.contains("dirty_alpha.rs"));
+    assert!(global_std.context_markdown.contains("dirty_beta.ts"));
+    assert!(global_std
+        .context_markdown
+        .contains("Ship 16K Deep Context"));
+    assert!(global_std
+        .context_markdown
+        .contains("Upgrade alpha advisor context engine"));
+    assert!(global_std
+        .context_markdown
+        .contains("Refactor beta responsive dashboard grid"));
+    assert!(global_std
+        .context_markdown
+        .contains("Unimported local workspaces"));
+    assert!(global_std
+        .context_markdown
+        .contains("Skills & Drift Summary"));
+    assert!(global_std
+        .context_markdown
+        .contains("4-Client Rules & Instruction Parity"));
+    assert!(global_std
+        .context_markdown
+        .contains("Always scope read-only git checks"));
+
+    // 3. project_ids scope filtering (only Alpha included, Beta excluded)
+    let scoped_a = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("standard".to_string()),
+            project_ids: vec![proj_a.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(scoped_a.included_projects_count, 1);
+    assert_eq!(scoped_a.project_scope_paths.len(), 1);
+    assert!(scoped_a.project_scope_paths[0].contains("repo-alpha"));
+    assert!(scoped_a
+        .context_markdown
+        .contains("feat(alpha): milestone commit 3"));
+    assert!(scoped_a.context_markdown.contains("dirty_alpha.rs"));
+    assert!(!scoped_a
+        .context_markdown
+        .contains("feat(beta): ship dashboard layout"));
+    assert!(!scoped_a.context_markdown.contains("dirty_beta.ts"));
+    assert!(!scoped_a
+        .context_markdown
+        .contains("Refactor beta responsive dashboard grid"));
+
+    // 4. include_sections dimension filtering
+    let only_projects = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("standard".to_string()),
+            include_sections: vec!["projects".to_string()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(only_projects
+        .context_markdown
+        .contains("Scoped Projects & Git Activity"));
+    assert!(only_projects
+        .context_markdown
+        .contains("feat(alpha): milestone commit 3"));
+    assert!(!only_projects.context_markdown.contains("Health Pillars"));
+    assert!(!only_projects
+        .context_markdown
+        .contains("Skills & Drift Summary"));
+    assert!(!only_projects
+        .context_markdown
+        .contains("4-Client Rules & Instruction Parity"));
+    assert!(!only_projects
+        .context_markdown
+        .contains("Pinned & Recent Experiences"));
+    assert!(!only_projects
+        .context_markdown
+        .contains("Recent AI sessions"));
+
+    let only_sessions = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("standard".to_string()),
+            include_sections: vec!["sessions".to_string()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(only_sessions
+        .context_markdown
+        .contains("Recent AI Sessions"));
+    assert!(only_sessions
+        .context_markdown
+        .contains("Upgrade alpha advisor context engine"));
+    assert!(!only_sessions
+        .context_markdown
+        .contains("Scoped Projects & Git Activity"));
+    assert!(!only_sessions.context_markdown.contains("Health Pillars"));
+
+    // 5. Deep 16K (64,000 chars) budget mode & UTF-8 boundary safety
+    let payload_36k = "深度上下文测试内容".repeat(1400); // ~37,800 bytes (> 24K, < 64K)
+    let std_capped = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("standard".to_string()),
+            extra_query: Some(payload_36k.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+    let deep_kept = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("deep".to_string()),
+            extra_query: Some(payload_36k),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(deep_kept.budget_mode, "deep");
+    assert!(std_capped.context_markdown.len() <= 24_000);
+    assert!(
+        deep_kept.context_markdown.len() > 24_000 && deep_kept.context_markdown.len() <= 64_000,
+        "deep mode must retain >24K and <=64K bytes, got {}",
+        deep_kept.context_markdown.len()
+    );
+
+    let payload_75k = "超长深度上下文裁剪边界测试".repeat(2200); // > 64K bytes
+    let deep_bounded = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("deep".to_string()),
+            extra_query: Some(payload_75k),
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(deep_bounded.context_markdown.len() <= 64_000);
+
+    // 6. Fingerprint sensitivity to budget_mode, project_ids, and include_sections (plus order stability)
+    let fp_compact = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("compact".to_string()),
+            ..Default::default()
+        })
+        .unwrap()
+        .prompt_fingerprint;
+    let fp_deep = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("deep".to_string()),
+            ..Default::default()
+        })
+        .unwrap()
+        .prompt_fingerprint;
+    assert_ne!(fp_compact, global_std.prompt_fingerprint);
+    assert_ne!(fp_deep, global_std.prompt_fingerprint);
+    assert_ne!(scoped_a.prompt_fingerprint, global_std.prompt_fingerprint);
+    assert_ne!(
+        only_projects.prompt_fingerprint,
+        only_sessions.prompt_fingerprint
+    );
+
+    let fp_ab = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("standard".to_string()),
+            project_ids: vec![proj_a.id.clone(), proj_b.id.clone()],
+            include_sections: vec!["skills".to_string(), "projects".to_string()],
+            ..Default::default()
+        })
+        .unwrap()
+        .prompt_fingerprint;
+    let fp_ba = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("standard".to_string()),
+            project_ids: vec![proj_b.id.clone(), proj_a.id.clone()],
+            include_sections: vec!["projects".to_string(), "skills".to_string()],
+            ..Default::default()
+        })
+        .unwrap()
+        .prompt_fingerprint;
+    assert_eq!(
+        fp_ab, fp_ba,
+        "canonical ordering must keep fingerprint stable"
+    );
+
+    // 7. weekly_retro and project_brief include git commits, dirty files, sessions, and scope paths
+    let retro_bundle = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "weekly_retro".to_string(),
+            budget_mode: Some("standard".to_string()),
+            project_ids: vec![proj_a.id.clone()],
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(retro_bundle.included_projects_count, 1);
+    assert_eq!(retro_bundle.project_scope_paths.len(), 1);
+    assert!(retro_bundle
+        .context_markdown
+        .contains("feat(alpha): milestone commit 3"));
+    assert!(retro_bundle.context_markdown.contains("dirty_alpha.rs"));
+    assert!(retro_bundle.evidence_capsules.len() >= 4);
+
+    let brief_bundle = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "project_brief".to_string(),
+            target_id: Some(proj_a.id.clone()),
+            budget_mode: Some("deep".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(brief_bundle.included_projects_count, 1);
+    assert_eq!(brief_bundle.project_scope_paths.len(), 1);
+    assert!(brief_bundle
+        .context_markdown
+        .contains(&repo_a.to_string_lossy().into_owned()));
+    assert!(brief_bundle
+        .context_markdown
+        .contains("feat(alpha): milestone commit 3"));
+    assert!(brief_bundle.context_markdown.contains("dirty_alpha.rs"));
+    assert!(brief_bundle
+        .context_markdown
+        .contains("Upgrade alpha advisor context engine"));
+    assert!(brief_bundle.evidence_capsules.len() >= 4);
+}
+
+#[test]
+fn skill_audit_and_global_context_scale_linearly_with_many_skills() {
+    let env = setup_isolated_env();
+    for i in 0..40 {
+        let sk_dir = env
+            .codex_home
+            .join("skills")
+            .join(format!("perf-skill-{i:02}"));
+        std::fs::create_dir_all(&sk_dir).unwrap();
+        std::fs::write(
+            sk_dir.join("SKILL.md"),
+            format!(
+                "---\nname: perf-skill-{i:02}\ndescription: Performance scaling audit skill number {i} for linear scan verification\n---\n\n# Skill {i}\nBody content.\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let core = WpCore::open_with_roots(&env.data_dir, env.roots.clone()).unwrap();
+    let started = std::time::Instant::now();
+    let audit = core.get_skill_audit_overview().unwrap();
+    let audit_ms = started.elapsed().as_millis();
+    assert_eq!(audit.total_skills, 40);
+    assert!(
+        audit
+            .skills
+            .iter()
+            .all(|s| s.lint.frontmatter_valid && s.lint.total_chars > 40),
+        "single-pass audit must still inspect SKILL.md frontmatter and size"
+    );
+
+    let ctx_started = std::time::Instant::now();
+    let bundle = core
+        .build_advisor_context_bundle(BuildAdvisorContextRequest {
+            scenario: "global".to_string(),
+            budget_mode: Some("standard".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    let ctx_ms = ctx_started.elapsed().as_millis();
+    assert!(bundle.context_markdown.contains("Total: 40"));
+    assert!(
+        audit_ms < 5_000 && ctx_ms < 5_000,
+        "40-skill audit ({audit_ms}ms) and global context ({ctx_ms}ms) must not regress to O(N^2)"
+    );
 }

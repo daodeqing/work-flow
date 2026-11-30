@@ -16,7 +16,7 @@ use crate::dto::intelligence::{
     WorkflowHealthScoreDto,
 };
 use crate::dto::projects::{ListProjectsQuery, ProjectDto};
-use crate::dto::workbench::SkillWorkbenchListQuery;
+use crate::dto::workbench::{SkillWorkbenchListQuery, SkillWorkbenchListResponse};
 use crate::error::{WpError, WpResult};
 use crate::instructions::get_instructions_overview;
 use crate::projects::{list_projects_raw, normalize_path_key, path_starts_with_boundary};
@@ -210,7 +210,17 @@ pub fn compute_workflow_habits(
     stale_days: u32,
     window_days: u32,
 ) -> WpResult<WorkflowHabitsDto> {
-    compute_workflow_habits_inner(conn, data_root, roots, stale_days, window_days, true)
+    compute_workflow_habits_inner(
+        conn,
+        data_root,
+        roots,
+        stale_days,
+        window_days,
+        true,
+        None,
+        None,
+        None,
+    )
 }
 
 pub(crate) fn compute_workflow_habits_readonly(
@@ -220,9 +230,44 @@ pub(crate) fn compute_workflow_habits_readonly(
     stale_days: u32,
     window_days: u32,
 ) -> WpResult<WorkflowHabitsDto> {
-    compute_workflow_habits_inner(conn, data_root, roots, stale_days, window_days, false)
+    compute_workflow_habits_inner(
+        conn,
+        data_root,
+        roots,
+        stale_days,
+        window_days,
+        false,
+        None,
+        None,
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_workflow_habits_readonly_with_cache(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    stale_days: u32,
+    window_days: u32,
+    preloaded_projects: &[ProjectDto],
+    preloaded_sessions: &[SessionIntelRow],
+    preloaded_skills: Option<&SkillWorkbenchListResponse>,
+) -> WpResult<WorkflowHabitsDto> {
+    compute_workflow_habits_inner(
+        conn,
+        data_root,
+        roots,
+        stale_days,
+        window_days,
+        false,
+        Some(preloaded_projects),
+        Some(preloaded_sessions),
+        preloaded_skills,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn compute_workflow_habits_inner(
     conn: &Connection,
     data_root: &Path,
@@ -230,22 +275,39 @@ fn compute_workflow_habits_inner(
     stale_days: u32,
     window_days: u32,
     seed_experiences: bool,
+    preloaded_projects: Option<&[ProjectDto]>,
+    preloaded_sessions: Option<&[SessionIntelRow]>,
+    preloaded_skills: Option<&SkillWorkbenchListResponse>,
 ) -> WpResult<WorkflowHabitsDto> {
     let clamped_days = window_days.clamp(1, 365);
     let now = Utc::now();
     let cutoff = now - Duration::days(clamped_days as i64);
     let prev_cutoff = cutoff - Duration::days(clamped_days as i64);
 
-    let projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
-    let mut proj_matcher = ProjectPathMatcher::new(&projects);
-    let all_sessions = load_session_intel_rows(conn)?;
+    let owned_projects;
+    let projects: &[ProjectDto] = match preloaded_projects {
+        Some(p) => p,
+        None => {
+            owned_projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
+            &owned_projects
+        }
+    };
+    let mut proj_matcher = ProjectPathMatcher::new(projects);
+    let owned_sessions;
+    let all_sessions: &[SessionIntelRow] = match preloaded_sessions {
+        Some(s) => s,
+        None => {
+            owned_sessions = load_session_intel_rows(conn)?;
+            &owned_sessions
+        }
+    };
     let feedback_map = list_session_feedback_map(conn)?;
 
     let mut window_sessions: Vec<&SessionIntelRow> = Vec::new();
     let mut prev_sessions_by_client: HashMap<ClientSource, u32> = HashMap::new();
     let mut all_time_by_client: HashMap<ClientSource, u32> = HashMap::new();
 
-    for s in &all_sessions {
+    for s in all_sessions {
         *all_time_by_client.entry(s.client).or_insert(0) += 1;
         let dt = parse_rfc3339_utc(s.session_updated_at.as_deref());
         if let Some(t) = dt {
@@ -578,7 +640,15 @@ fn compute_workflow_habits_inner(
 
     // Boot tax per client
     let ins_overview = get_instructions_overview(conn, data_root, roots)?;
-    let wb_skills = list_workbench_skills(data_root, roots, SkillWorkbenchListQuery::default())?;
+    let owned_wb_skills;
+    let wb_skills: &SkillWorkbenchListResponse = match preloaded_skills {
+        Some(s) => s,
+        None => {
+            owned_wb_skills =
+                list_workbench_skills(data_root, roots, SkillWorkbenchListQuery::default())?;
+            &owned_wb_skills
+        }
+    };
     let mut boot_taxes = Vec::new();
     for ci in &ins_overview.clients {
         let ins_tokens = (ci.raw_content.len() as u64).div_ceil(4);

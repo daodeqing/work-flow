@@ -463,9 +463,9 @@ export function IdeasView({
       </div>
 
       {/* Idea List */}
-      <div ref={listRef} className="space-y-3">
+      <div ref={listRef} className="grid grid-cols-1 gap-3 2xl:grid-cols-2 items-start">
         {filtered.length === 0 ? (
-          <div className="surface-card rounded-2xl p-10 text-center text-[14px] text-[#526074]">
+          <div className="surface-card col-span-full rounded-2xl p-10 text-center text-[14px] text-[#526074]">
             {tx('暂无灵感', 'No ideas')}
           </div>
         ) : (

@@ -2079,8 +2079,8 @@ export function BoardView({
               data-testid="projects-portrait-grid"
               className={
                 drawerVisible
-                  ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3'
-                  : 'grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4'
+                  ? 'grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4'
+                  : 'grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5'
               }
             >
               {filtered.map((p) => (
@@ -2116,7 +2116,7 @@ export function BoardView({
             data-testid="project-detail-drawer"
             initial={{ opacity: 0, x: 18 }}
             animate={{ opacity: 1, x: 0, transition: SPRING_DRAWER_TRANSITION }}
-            className={`w-full lg:w-[416px] xl:w-[450px] shrink-0 lg:sticky lg:top-[68px] lg:h-[calc(100vh-88px)] flex flex-col surface-card overflow-hidden rounded-2xl border border-[#CBD5E1] shadow-[0_14px_38px_-14px_rgb(15_23_42/0.14)] ${
+            className={`w-full lg:w-[416px] xl:w-[460px] 2xl:w-[490px] shrink-0 lg:sticky lg:top-[68px] lg:h-[calc(100vh-88px)] flex flex-col surface-card overflow-hidden rounded-2xl border border-[#CBD5E1] shadow-[0_14px_38px_-14px_rgb(15_23_42/0.14)] ${
               detailBurst ? 'status-switch-burst' : ''
             }`}
           >

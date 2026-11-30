@@ -11,12 +11,14 @@ use crate::dto::intelligence::{
     SkillAuditOverviewDto, SkillOverlapPairDto, SkillReputationDto, SkillStaticLintDto,
     SkillTriggerMatchDto, SkillUsageTelemetryDto, SkillUserReviewDto, UpsertSkillReviewRequest,
 };
-use crate::dto::projects::ListProjectsQuery;
-use crate::dto::workbench::{SkillWorkbenchDetailQuery, SkillWorkbenchListQuery};
+use crate::dto::projects::{ListProjectsQuery, ProjectDto};
+use crate::dto::workbench::SkillWorkbenchListQuery;
 use crate::error::{WpError, WpResult};
-use crate::habits::{load_session_intel_rows, ProjectPathMatcher};
+use crate::habits::{load_session_intel_rows, ProjectPathMatcher, SessionIntelRow};
 use crate::projects::list_projects_raw;
-use crate::skill_workbench::{get_workbench_skill_detail, list_workbench_skills, PRIMARY_CLIENTS};
+use crate::skill_workbench::{
+    list_workbench_skills, scan_workbench_skills_for_audit, SkillAuditScanResult, PRIMARY_CLIENTS,
+};
 
 const ANTIGRAVITY_CAP_BYTES: usize = 24 * 1024;
 const STOPWORDS: &[&str] = &[
@@ -249,15 +251,147 @@ pub fn upsert_skill_user_review(
     get_skill_user_review(conn, &clean_slug)
 }
 
+fn load_all_skill_reputation_cache(
+    conn: &Connection,
+) -> WpResult<HashMap<String, SkillReputationDto>> {
+    let mut stmt = conn.prepare(
+        "SELECT slug, source_repo, github_stars, github_forks, github_watchers, github_open_issues,
+                github_archived, github_license, github_pushed_at, github_description,
+                github_topics_json, community_issues_json, similar_repos_json,
+                external_reviews_json, fetch_status, fetch_error, fetched_at
+         FROM skill_intel_cache",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let slug: String = r.get(0)?;
+        let github_stars: Option<i64> = r.get(2)?;
+        let github_forks: Option<i64> = r.get(3)?;
+        let github_watchers: Option<i64> = r.get(4)?;
+        let github_open_issues: Option<i64> = r.get(5)?;
+        let archived_i: i64 = r.get(6)?;
+        let topics_json: String = r.get(10)?;
+        let issues_json: String = r.get(11)?;
+        let similar_json: String = r.get(12)?;
+        let reviews_json: String = r.get(13)?;
+        Ok((
+            slug,
+            SkillReputationDto {
+                source_repo: r.get(1)?,
+                github_stars: github_stars.and_then(|v| u64::try_from(v).ok()),
+                github_forks: github_forks.and_then(|v| u64::try_from(v).ok()),
+                github_watchers: github_watchers.and_then(|v| u64::try_from(v).ok()),
+                github_open_issues: github_open_issues.and_then(|v| u64::try_from(v).ok()),
+                github_archived: archived_i != 0,
+                github_license: r.get(7)?,
+                github_pushed_at: r.get(8)?,
+                github_description: r.get(9)?,
+                github_topics: serde_json::from_str(&topics_json).unwrap_or_default(),
+                community_issues: serde_json::from_str(&issues_json).unwrap_or_default(),
+                similar_repos: serde_json::from_str(&similar_json).unwrap_or_default(),
+                external_reviews: serde_json::from_str(&reviews_json).unwrap_or_default(),
+                fetch_status: r.get(14)?,
+                fetch_error: r.get(15)?,
+                fetched_at: Some(r.get(16)?),
+            },
+        ))
+    })?;
+    let mut map = HashMap::new();
+    for item in rows {
+        let (slug, dto) = item?;
+        map.insert(slug, dto);
+    }
+    Ok(map)
+}
+
+fn load_all_skill_user_reviews(conn: &Connection) -> WpResult<HashMap<String, SkillUserReviewDto>> {
+    let mut stmt = conn.prepare(
+        "SELECT slug, rating, verdict, tags_json, notes, custom_repo_url, custom_review_url, updated_at
+         FROM skill_user_reviews",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let slug: String = r.get(0)?;
+        let rating_i: Option<i64> = r.get(1)?;
+        let tags_json: String = r.get(3)?;
+        Ok((
+            slug.clone(),
+            SkillUserReviewDto {
+                slug,
+                rating: rating_i.and_then(|v| u8::try_from(v).ok()),
+                verdict: r.get(2)?,
+                tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+                notes: r.get(4)?,
+                custom_repo_url: r.get(5)?,
+                custom_review_url: r.get(6)?,
+                updated_at: Some(r.get(7)?),
+            },
+        ))
+    })?;
+    let mut map = HashMap::new();
+    for item in rows {
+        let (slug, dto) = item?;
+        map.insert(slug, dto);
+    }
+    Ok(map)
+}
+
 pub fn compute_skill_audit_overview(
     conn: &Connection,
     data_root: &Path,
     roots: &ResolvedClientRoots,
 ) -> WpResult<SkillAuditOverviewDto> {
-    let wb = list_workbench_skills(data_root, roots, SkillWorkbenchListQuery::default())?;
-    let projects = list_projects_raw(conn, 7, ListProjectsQuery::default())?;
-    let mut proj_matcher = ProjectPathMatcher::new(&projects);
-    let sessions = load_session_intel_rows(conn)?;
+    compute_skill_audit_overview_inner(conn, data_root, roots, None, None, None)
+}
+
+pub(crate) fn compute_skill_audit_overview_with_cache(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    preloaded_projects: &[ProjectDto],
+    preloaded_sessions: &[SessionIntelRow],
+    preloaded_scan: Option<&SkillAuditScanResult>,
+) -> WpResult<SkillAuditOverviewDto> {
+    compute_skill_audit_overview_inner(
+        conn,
+        data_root,
+        roots,
+        Some(preloaded_projects),
+        Some(preloaded_sessions),
+        preloaded_scan,
+    )
+}
+
+fn compute_skill_audit_overview_inner(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    preloaded_projects: Option<&[ProjectDto]>,
+    preloaded_sessions: Option<&[SessionIntelRow]>,
+    preloaded_scan: Option<&SkillAuditScanResult>,
+) -> WpResult<SkillAuditOverviewDto> {
+    let owned_scan;
+    let scan: &SkillAuditScanResult = match preloaded_scan {
+        Some(s) => s,
+        None => {
+            owned_scan = scan_workbench_skills_for_audit(data_root, roots);
+            &owned_scan
+        }
+    };
+    let owned_projects;
+    let projects: &[ProjectDto] = match preloaded_projects {
+        Some(p) => p,
+        None => {
+            owned_projects = list_projects_raw(conn, 7, ListProjectsQuery::default())?;
+            &owned_projects
+        }
+    };
+    let mut proj_matcher = ProjectPathMatcher::new(projects);
+    let owned_sessions;
+    let sessions: &[SessionIntelRow] = match preloaded_sessions {
+        Some(s) => s,
+        None => {
+            owned_sessions = load_session_intel_rows(conn)?;
+            &owned_sessions
+        }
+    };
 
     let now = Utc::now();
     let today_date = now.date_naive();
@@ -274,7 +408,7 @@ pub fn compute_skill_audit_overview(
     }
     let mut telemetry_map: HashMap<String, SkillTelemetryAcc> = HashMap::new();
 
-    for s in &sessions {
+    for s in sessions {
         if s.skills_used.is_empty() {
             continue;
         }
@@ -314,42 +448,31 @@ pub fn compute_skill_audit_overview(
 
     let mut installed_primary_clients: Vec<ClientSource> = Vec::new();
     for cs in PRIMARY_CLIENTS {
-        if *wb.client_counts.get(cs.as_str()).unwrap_or(&0) > 0 {
+        if *scan.client_counts.get(cs.as_str()).unwrap_or(&0) > 0 {
             installed_primary_clients.push(cs);
         }
     }
 
-    let mut items: Vec<SkillAuditItemDto> = Vec::with_capacity(wb.skills.len());
-    let mut kw_sets: Vec<(String, BTreeSet<String>)> = Vec::with_capacity(wb.skills.len());
+    let mut reputation_map = load_all_skill_reputation_cache(conn)?;
+    let mut review_map = load_all_skill_user_reviews(conn)?;
+
+    let mut items: Vec<SkillAuditItemDto> = Vec::with_capacity(scan.skills.len());
+    let mut kw_sets: Vec<(String, BTreeSet<String>)> = Vec::with_capacity(scan.skills.len());
     let mut total_desc_tokens = 0u64;
     let mut drift_count = 0usize;
     let mut core_skills = 0usize;
     let mut unused_skills = 0usize;
 
-    for sk in wb.skills {
-        let detail = get_workbench_skill_detail(
-            data_root,
-            roots,
-            &sk.slug,
-            SkillWorkbenchDetailQuery::default(),
-        )
-        .ok();
-        let total_chars = detail
-            .as_ref()
-            .map(|d| d.raw_skill_md.chars().count())
-            .unwrap_or_else(|| sk.description.chars().count());
-        let frontmatter_valid = detail.as_ref().map(|d| d.frontmatter_valid).unwrap_or(true);
+    for sk_meta in &scan.skills {
+        let sk = &sk_meta.dto;
+        let total_chars = sk_meta.total_chars;
+        let frontmatter_valid = sk_meta.frontmatter_valid;
         let desc_chars = sk.description.chars().count();
         let desc_tokens = (sk.description.len() as u64).div_ceil(4);
-        let est_tokens = detail
-            .as_ref()
-            .map(|d| (d.raw_skill_md.len() as u64).div_ceil(4))
-            .unwrap_or(desc_tokens);
+        let est_tokens = (sk_meta.raw_bytes as u64).div_ceil(4).max(desc_tokens);
         total_desc_tokens = total_desc_tokens.saturating_add(desc_tokens);
 
-        let exceeds_antigravity_cap = detail
-            .as_ref()
-            .is_some_and(|d| d.raw_skill_md.len() > ANTIGRAVITY_CAP_BYTES);
+        let exceeds_antigravity_cap = sk_meta.raw_bytes > ANTIGRAVITY_CAP_BYTES;
         let has_progressive_disclosure = !sk.subfiles.is_empty() || total_chars <= 3_500;
 
         let missing_clients: Vec<ClientSource> = if sk.readonly {
@@ -444,8 +567,19 @@ pub fn compute_skill_audit_overview(
             usage_tier: usage_tier.to_string(),
         };
 
-        let reputation = get_skill_reputation_cache(conn, &sk.slug)?;
-        let user_review = get_skill_user_review(conn, &sk.slug)?;
+        let reputation = reputation_map.remove(&sk.slug);
+        let user_review = review_map
+            .remove(&sk.slug)
+            .unwrap_or_else(|| SkillUserReviewDto {
+                slug: sk.slug.clone(),
+                rating: None,
+                verdict: "unrated".to_string(),
+                tags: Vec::new(),
+                notes: String::new(),
+                custom_repo_url: None,
+                custom_review_url: None,
+                updated_at: None,
+            });
 
         let usage_bonus = (acc.mentions_30d.min(10) * 2) as i32;
         let rep_bonus = reputation
@@ -481,13 +615,13 @@ pub fn compute_skill_audit_overview(
         kw_sets.push((sk.slug.clone(), kw));
 
         items.push(SkillAuditItemDto {
-            slug: sk.slug,
-            name: sk.name,
-            description: sk.description,
-            installed_clients: sk.installed_clients,
+            slug: sk.slug.clone(),
+            name: sk.name.clone(),
+            description: sk.description.clone(),
+            installed_clients: sk.installed_clients.clone(),
             readonly: sk.readonly,
-            source_url: sk.source_url,
-            source_repo: sk.source_repo,
+            source_url: sk.source_url.clone(),
+            source_repo: sk.source_repo.clone(),
             grade,
             composite_score,
             lint,

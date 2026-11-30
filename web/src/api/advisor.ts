@@ -29,6 +29,28 @@ export const advisorApi = {
     return null;
   },
 
+  pickCliExecutable: async (): Promise<string | null> => {
+    if (!isNativeTauriRuntime()) return null;
+    const selected = await openDialog({
+      multiple: false,
+      directory: false,
+    });
+    if (typeof selected === 'string') return selected;
+    return null;
+  },
+
+  registerCliPath: async (
+    cliKind: string,
+    path: string,
+    label?: string | null,
+  ): Promise<AdvisorBackendDto> => {
+    return invokeNativeTauri<AdvisorBackendDto>('advisor_register_cli_path', {
+      cliKind,
+      path: path.trim(),
+      label: label?.trim() || null,
+    });
+  },
+
   importClientFile: async (
     path: string,
     label?: string | null,

@@ -1,4 +1,12 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent,
+} from 'react';
 import {
   ArrowRight,
   Bot,
@@ -13,10 +21,18 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import Markdown from 'react-markdown';
 import { advisorApi } from '../api/advisor';
 import { intelligenceApi } from '../api/intelligence';
 import { useI18n } from '../i18n';
+import {
+  isCliBackend,
+  loadAdvisorPrefs,
+  resolveBackendSelection,
+  saveAdvisorPrefs,
+  subscribeAdvisorPrefs,
+  type AdvisorMode,
+  type AdvisorPreferences,
+} from '../lib/advisorPrefs';
 import type {
   AdvisorBackendDto,
   AdvisorContextBundleDto,
@@ -24,6 +40,9 @@ import type {
   ProjectAdvisorBriefDto,
   ProjectDto,
 } from '../types/api';
+import { AdvisorMarkdown } from './AdvisorMarkdown';
+import { AdvisorModelToolbar } from './AdvisorModelToolbar';
+import { AdvisorThinkingTrace } from './AdvisorThinkingTrace';
 import { EvidenceCapsules } from './EvidenceCapsules';
 import { Button } from './ui/Button';
 import { useModalLayer } from './ui/modalStack';
@@ -74,7 +93,7 @@ function buildDrawerLocalAnswer(
   if (rawMd) {
     lines.push('');
     lines.push(`#### ${tx('上下文摘录', 'Context Digest')}`);
-    for (const line of rawMd.split(/\r?\n/).slice(0, 20)) {
+    for (const line of rawMd.split(/\r?\n/).slice(0, 24)) {
       const clean = line.trim();
       if (!clean) continue;
       if (clean.length <= 220) {
@@ -119,23 +138,47 @@ function AdvisorDrawerInner({
   const { tx } = useI18n();
   useModalLayer('advisor-drawer', onClose);
 
+  const [prefs, setPrefs] = useState<AdvisorPreferences>(() => loadAdvisorPrefs());
+  useEffect(() => subscribeAdvisorPrefs(setPrefs), []);
+
+  const updatePrefs = useCallback((patch: Partial<AdvisorPreferences>) => {
+    const next = saveAdvisorPrefs(patch);
+    setPrefs(next);
+  }, []);
+
   const [portfolio, setPortfolio] = useState<PortfolioBriefDto | null>(null);
   const [projectBrief, setProjectBrief] = useState<ProjectAdvisorBriefDto | null>(null);
   const [bundle, setBundle] = useState<AdvisorContextBundleDto | null>(null);
   const [loading, setLoading] = useState(false);
 
   const [backends, setBackends] = useState<AdvisorBackendDto[]>([]);
-  const [backendId, setBackendId] = useState('');
-  const [modelId, setModelId] = useState('');
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState('');
+  const [thinking, setThinking] = useState('');
+  const [tools, setTools] = useState<string[]>([]);
+  const [elapsedSec, setElapsedSec] = useState(0);
   const [isLocalAnswer, setIsLocalAnswer] = useState(false);
+  const [isStreaming, setIsStreaming] = useState(false);
   const [streamingId, setStreamingId] = useState<string | null>(null);
+  const [testingConn, setTestingConn] = useState(false);
+
+  const activeSessionRef = useRef<{ streamId: string; dispose: () => void } | null>(null);
+  const streamStartRef = useRef(0);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  const resolved = useMemo(() => resolveBackendSelection(backends, prefs), [backends, prefs]);
+  const selectedBackend = resolved.backend;
+  const activeMode = resolved.mode;
+  const activeBackendId = resolved.backendId;
+  const activeModelId = resolved.modelId;
+  const activeEffort = resolved.reasoningEffort;
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setAnswer('');
+    setThinking('');
+    setTools([]);
     setIsLocalAnswer(false);
 
     const scenario = targetProject ? 'project_brief' : 'global';
@@ -147,7 +190,8 @@ function AdvisorDrawerInner({
         .buildAdvisorContext({
           scenario,
           target_id: targetProject?.id ?? null,
-          budget_mode: 'compact',
+          budget_mode: prefs.budgetMode || 'standard',
+          project_ids: targetProject ? [targetProject.id] : undefined,
         })
         .catch(() => null),
       advisorApi.listBackends().catch(() => []),
@@ -163,11 +207,6 @@ function AdvisorDrawerInner({
         }
         setBundle(ctx);
         setBackends(bks);
-        const firstAvail = bks.find((b) => b.available) ?? bks[0];
-        if (firstAvail) {
-          setBackendId(firstAvail.id);
-          setModelId(firstAvail.models[0] ?? 'gpt-5.4');
-        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -176,13 +215,92 @@ function AdvisorDrawerInner({
     return () => {
       active = false;
     };
-  }, [targetProject?.id]);
+  }, [targetProject?.id, prefs.budgetMode]);
+
+  useEffect(() => {
+    if (!isStreaming) return;
+    streamStartRef.current = Date.now();
+    setElapsedSec(0);
+    const id = window.setInterval(() => {
+      setElapsedSec((Date.now() - streamStartRef.current) / 1000);
+    }, 200);
+    return () => window.clearInterval(id);
+  }, [isStreaming]);
+
+  useEffect(() => {
+    return () => {
+      if (activeSessionRef.current) {
+        activeSessionRef.current.dispose();
+        activeSessionRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(110, Math.max(38, el.scrollHeight))}px`;
+  }, [question]);
+
+  const handleModeChange = (nextMode: AdvisorMode) => {
+    const nextSel = resolveBackendSelection(backends, {
+      ...prefs,
+      mode: nextMode,
+      modeExplicit: true,
+    });
+    updatePrefs({
+      mode: nextMode,
+      modeExplicit: true,
+      backendId: nextSel.backendId,
+      modelId: nextSel.modelId,
+      reasoningEffort: nextSel.reasoningEffort,
+    });
+  };
+
+  const handleSelectBackend = (nextBackendId: string) => {
+    const matched = backends.find((b) => b.id === nextBackendId);
+    const nextMode: AdvisorMode = matched ? (isCliBackend(matched) ? 'cli' : 'api') : activeMode;
+    const nextModel =
+      matched && matched.models.includes(activeModelId)
+        ? activeModelId
+        : matched?.models[0] ?? activeModelId;
+    updatePrefs({
+      mode: nextMode,
+      modeExplicit: true,
+      backendId: nextBackendId,
+      modelId: nextModel,
+    });
+  };
+
+  const handleTogglePinModel = (m: string) => {
+    const exists = prefs.pinnedModels.includes(m);
+    const next = exists
+      ? prefs.pinnedModels.filter((item) => item !== m)
+      : [m, ...prefs.pinnedModels];
+    updatePrefs({ pinnedModels: next });
+  };
+
+  const handleTestBackend = async () => {
+    if (!activeBackendId) return;
+    setTestingConn(true);
+    try {
+      const res = await advisorApi.testConnection(activeBackendId, activeModelId || 'default');
+      onNotice(res.message);
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : tx('连通测试失败', 'Connection test failed'));
+    } finally {
+      setTestingConn(false);
+    }
+  };
 
   const askAdvisor = async (promptText: string, forceLocal = false) => {
     const clean = promptText.trim();
-    if (!clean) return;
+    if (!clean || isStreaming) return;
     setQuestion('');
     setAnswer('');
+    setThinking('');
+    setTools([]);
     setIsLocalAnswer(false);
 
     try {
@@ -191,18 +309,18 @@ function AdvisorDrawerInner({
           .buildAdvisorContext({
             scenario: targetProject ? 'project_brief' : 'global',
             target_id: targetProject?.id ?? null,
-            budget_mode: 'compact',
+            budget_mode: prefs.budgetMode || 'standard',
+            project_ids: targetProject ? [targetProject.id] : undefined,
             extra_query: clean,
           })
           .catch(() => bundle)) ?? bundle;
       if (ctx) setBundle(ctx);
 
-      const selectedBackend = backends.find((b) => b.id === backendId);
       const canStream =
         !forceLocal &&
         advisorApi.isSupported() &&
-        Boolean(backendId) &&
-        Boolean(modelId) &&
+        Boolean(activeBackendId) &&
+        Boolean(activeModelId) &&
         Boolean(selectedBackend?.available);
 
       if (!canStream) {
@@ -210,34 +328,67 @@ function AdvisorDrawerInner({
         setAnswer(localMd);
         setIsLocalAnswer(true);
         if (!forceLocal) {
-          onNotice(
-            tx('已切换本地确定性简报回答', 'Generated local deterministic brief'),
-          );
+          onNotice(tx('已切换本地确定性简报回答', 'Generated local deterministic brief'));
         }
         return;
       }
 
-      let buf = '';
+      const cwdPath = projectBrief?.local_path ?? targetProject?.local_path ?? ctx?.project_scope_paths?.[0] ?? null;
+      const scopePaths = Array.from(
+        new Set(
+          [
+            projectBrief?.local_path,
+            targetProject?.local_path,
+            ...(ctx?.project_scope_paths ?? []),
+          ].filter((p): p is string => typeof p === 'string' && p.trim().length > 0),
+        ),
+      );
+
+      let answerBuf = '';
+      let reasoningBuf = '';
+      const toolsBuf: string[] = [];
+      setIsStreaming(true);
+
       try {
         const session = await advisorApi.streamChat(
           {
-            backendId,
-            modelId,
+            backendId: activeBackendId,
+            modelId: activeModelId,
             systemPrompt: `${ctx?.system_prompt ?? ''}\n\n${ctx?.context_markdown ?? ''}`,
             messages: [{ role: 'user', content: clean }],
-            maxTokens: 1200,
+            maxTokens: 1800,
+            reasoningEffort: activeEffort || 'auto',
+            cwd: cwdPath,
+            scopePaths,
           },
           (ev) => {
             if (ev.kind === 'delta') {
-              buf += ev.text;
-              setAnswer(buf);
+              answerBuf += ev.text;
+              setAnswer(answerBuf);
+            } else if (ev.kind === 'reasoning') {
+              reasoningBuf += ev.text;
+              setThinking(reasoningBuf);
+            } else if (ev.kind === 'tool') {
+              const stepText = (ev.text || '').trim();
+              if (stepText && toolsBuf[toolsBuf.length - 1] !== stepText) {
+                toolsBuf.push(stepText);
+                setTools([...toolsBuf]);
+              }
             } else if (ev.kind === 'done') {
+              setIsStreaming(false);
               setStreamingId(null);
               session.dispose();
+              if (activeSessionRef.current?.streamId === session.streamId) {
+                activeSessionRef.current = null;
+              }
             } else if (ev.kind === 'error') {
+              setIsStreaming(false);
               setStreamingId(null);
               session.dispose();
-              if (!buf.trim()) {
+              if (activeSessionRef.current?.streamId === session.streamId) {
+                activeSessionRef.current = null;
+              }
+              if (!answerBuf.trim()) {
                 setAnswer(buildDrawerLocalAnswer(clean, ctx, projectBrief, portfolio, tx));
                 setIsLocalAnswer(true);
                 onNotice(tx('流式连接中断，已展示本地简报', 'Stream error; showing local brief'));
@@ -247,14 +398,17 @@ function AdvisorDrawerInner({
             }
           },
         );
+        activeSessionRef.current = session;
         setStreamingId(session.streamId);
       } catch {
+        setIsStreaming(false);
         setStreamingId(null);
         setAnswer(buildDrawerLocalAnswer(clean, ctx, projectBrief, portfolio, tx));
         setIsLocalAnswer(true);
-        onNotice(tx('在线模型不可用，已展示本地简报', 'Online LLM unavailable; showing local brief'));
+        onNotice(tx('在线模型不可用，已展示本地简报', 'Online backend unavailable; showing local brief'));
       }
     } catch (err) {
+      setIsStreaming(false);
       setStreamingId(null);
       onNotice(err instanceof Error ? err.message : tx('请求 AI 参谋失败', 'Failed to invoke advisor'));
     }
@@ -265,11 +419,26 @@ function AdvisorDrawerInner({
     void askAdvisor(question);
   };
 
-  const handleAbort = async () => {
-    if (streamingId) {
-      await advisorApi.abortStream(streamingId).catch(() => false);
-      setStreamingId(null);
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      if (question.trim() && !isStreaming) {
+        void askAdvisor(question);
+      }
     }
+  };
+
+  const handleAbort = async () => {
+    const id = streamingId ?? activeSessionRef.current?.streamId ?? null;
+    if (id) {
+      await advisorApi.abortStream(id).catch(() => false);
+    }
+    if (activeSessionRef.current) {
+      activeSessionRef.current.dispose();
+      activeSessionRef.current = null;
+    }
+    setIsStreaming(false);
+    setStreamingId(null);
   };
 
   const handlePinInsight = async () => {
@@ -321,7 +490,7 @@ function AdvisorDrawerInner({
         initial={{ opacity: 0, x: 36 }}
         animate={{ opacity: 1, x: 0, transition: SPRING_DRAWER_TRANSITION }}
         exit={{ opacity: 0, x: 36, transition: FAST_EXIT_TRANSITION }}
-        className="flex h-full w-full max-w-[460px] flex-col border-l border-[#E3E8F0] bg-white shadow-2xl"
+        className="flex h-full w-full max-w-[520px] flex-col border-l border-[#E3E8F0] bg-white shadow-2xl"
       >
         <div className="flex items-center justify-between gap-2 border-b border-[#E3E8F0] px-4 py-3">
           <div className="flex items-center gap-2 min-w-0">
@@ -426,6 +595,7 @@ function AdvisorDrawerInner({
             <Button
               size="xs"
               variant="primary"
+              disabled={isStreaming}
               leadingIcon={<Sparkles className="h-3.5 w-3.5" />}
               onClick={() =>
                 void askAdvisor(
@@ -446,6 +616,7 @@ function AdvisorDrawerInner({
             <Button
               size="xs"
               variant="secondary"
+              disabled={isStreaming}
               leadingIcon={<FileText className="h-3.5 w-3.5" />}
               onClick={() =>
                 void askAdvisor(
@@ -488,108 +659,118 @@ function AdvisorDrawerInner({
             )}
           </div>
 
-          {advisorApi.isSupported() && backends.length > 0 && (
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                aria-label={tx('后端选择', 'Backend')}
-                value={backendId}
-                onChange={(e) => {
-                  const nextId = e.target.value;
-                  setBackendId(nextId);
-                  const matched = backends.find((b) => b.id === nextId);
-                  if (matched?.models[0]) setModelId(matched.models[0]);
-                }}
-                className="rounded-lg border border-[#D6DCE6] bg-white px-2 py-1 text-[12px] text-[#0F172A]"
-              >
-                {backends.map((b) => (
-                  <option key={b.id} value={b.id}>
-                    {b.label} {!b.available ? `(${tx('离线', 'off')})` : ''}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label={tx('模型选择', 'Model')}
-                value={modelId}
-                onChange={(e) => setModelId(e.target.value)}
-                className="rounded-lg border border-[#D6DCE6] bg-white px-2 py-1 text-[12px] text-[#0F172A]"
-              >
-                {(backends.find((b) => b.id === backendId)?.models ?? [modelId]).map((m) => (
-                  <option key={m} value={m}>
-                    {m}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          {answer && (
-            <div className="rounded-xl border border-[#DBEAFE] bg-[#F8FAFF] p-3 space-y-2">
+          {(isStreaming || answer || thinking || tools.length > 0) && (
+            <div className="rounded-xl border border-[#DBEAFE] bg-[#F8FAFF] p-3 space-y-2.5">
               {isLocalAnswer && (
                 <div className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#1D4ED8]">
                   <FileText className="h-3 w-3" />
                   <span>{tx('本地只读合成', 'Local Deterministic')}</span>
                 </div>
               )}
-              <div className="prose prose-sm max-w-none text-[12.5px] leading-relaxed text-[#0F172A]">
-                <Markdown>{answer}</Markdown>
-              </div>
-              <div className="flex items-center gap-1.5 pt-1">
-                <Button
-                  size="xs"
-                  variant="subtle"
-                  leadingIcon={<Pin className="h-3 w-3" />}
-                  onClick={() => void handlePinInsight()}
-                >
-                  {tx('置顶经验', 'Pin Card')}
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  leadingIcon={<Copy className="h-3 w-3" />}
-                  onClick={() =>
-                    void navigator.clipboard
-                      ?.writeText(answer)
-                      .then(() => onNotice(tx('已复制回答', 'Copied reply')))
-                  }
-                >
-                  {tx('复制', 'Copy')}
-                </Button>
-              </div>
+
+              <AdvisorThinkingTrace
+                isStreaming={isStreaming}
+                reasoning={thinking}
+                tools={tools}
+                elapsedSec={elapsedSec}
+                mode={activeMode}
+                compact
+              />
+
+              {answer ? (
+                <AdvisorMarkdown content={answer} compact onCopied={onNotice} />
+              ) : isStreaming ? (
+                <div className="text-[12px] text-[#64748B]">
+                  {activeMode === 'cli'
+                    ? tx('正在只读沙箱分析目标项目…', 'Inspecting repository read-only...')
+                    : tx('正在生成回答…', 'Generating reply...')}
+                </div>
+              ) : null}
+
+              {answer && !isStreaming && (
+                <div className="flex items-center gap-1.5 pt-1 border-t border-[#DBEAFE]">
+                  <Button
+                    size="xs"
+                    variant="subtle"
+                    leadingIcon={<Pin className="h-3 w-3" />}
+                    onClick={() => void handlePinInsight()}
+                  >
+                    {tx('置顶经验', 'Pin Card')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    leadingIcon={<Copy className="h-3 w-3" />}
+                    onClick={() =>
+                      void navigator.clipboard
+                        ?.writeText(answer)
+                        .then(() => onNotice(tx('已复制回答', 'Copied reply')))
+                    }
+                  >
+                    {tx('复制', 'Copy')}
+                  </Button>
+                </div>
+              )}
             </div>
           )}
         </div>
 
+        {/* Multi-Line Composer + Compact Model Toolbar */}
         <form
           onSubmit={handleSubmit}
-          className="border-t border-[#E3E8F0] p-3 flex items-center gap-2 bg-[#FAFBFD]"
+          className="border-t border-[#E3E8F0] p-3 bg-[#FAFBFD]"
         >
-          <input
-            type="text"
-            value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder={tx('向参谋追问（如：今天先收哪个项目？）', 'Ask advisor...')}
-            className="min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1.5 text-[12.5px] focus:border-[#2563EB] focus:outline-none"
-          />
-          {streamingId ? (
-            <Button
-              size="sm"
-              variant="danger"
-              leadingIcon={<Square className="h-3.5 w-3.5" />}
-              onClick={() => void handleAbort()}
-            >
-              {tx('停止', 'Stop')}
-            </Button>
-          ) : (
-            <Button
-              type="submit"
-              size="sm"
-              variant="primary"
-              disabled={!question.trim()}
-              leadingIcon={<Send className="h-3.5 w-3.5" />}
-            >
-              {tx('发送', 'Ask')}
-            </Button>
-          )}
+          <div className="rounded-xl border border-[#CBD5E1] bg-white focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/12">
+            <textarea
+              ref={textareaRef}
+              rows={2}
+              value={question}
+              onChange={(e) => setQuestion(e.target.value)}
+              onKeyDown={handleKeyDown}
+              placeholder={tx('向参谋追问（Enter 发送 · Shift+Enter 换行）…', 'Ask advisor (Enter to send)...')}
+              className="block w-full resize-none border-0 bg-transparent px-3 pt-2 pb-1 text-[12.5px] leading-relaxed text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none max-h-[110px] overflow-y-auto"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[#EEF2F7] px-2 py-1.5">
+              <AdvisorModelToolbar
+                compact
+                backends={backends}
+                mode={activeMode}
+                backendId={activeBackendId}
+                modelId={activeModelId}
+                reasoningEffort={activeEffort}
+                pinnedModels={prefs.pinnedModels}
+                testingConn={testingConn}
+                onChangeMode={handleModeChange}
+                onSelectBackend={handleSelectBackend}
+                onSelectModel={(m) => updatePrefs({ modelId: m })}
+                onTogglePinModel={handleTogglePinModel}
+                onChangeReasoningEffort={(effort) => updatePrefs({ reasoningEffort: effort })}
+                onTestBackend={() => void handleTestBackend()}
+              />
+              <div className="shrink-0 ml-auto">
+                {isStreaming ? (
+                  <Button
+                    size="xs"
+                    variant="danger"
+                    leadingIcon={<Square className="h-3 w-3" />}
+                    onClick={() => void handleAbort()}
+                  >
+                    {tx('停止', 'Stop')}
+                  </Button>
+                ) : (
+                  <Button
+                    type="submit"
+                    size="xs"
+                    variant="primary"
+                    disabled={!question.trim()}
+                    leadingIcon={<Send className="h-3 w-3" />}
+                  >
+                    {tx('发送', 'Ask')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
         </form>
       </motion.aside>
     </motion.div>

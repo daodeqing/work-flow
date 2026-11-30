@@ -722,11 +722,23 @@ export type AdvisorScenario =
   | 'friction_distill'
   | 'error_triage';
 
+export type AdvisorBudgetMode = 'compact' | 'standard' | 'deep';
+
+export type AdvisorIncludeSection =
+  | 'projects'
+  | 'sessions'
+  | 'habits'
+  | 'skills'
+  | 'instructions'
+  | 'experiences';
+
 export interface BuildAdvisorContextRequest {
   scenario: AdvisorScenario | string;
   target_id?: string | null;
-  budget_mode?: 'compact' | 'standard' | string;
+  budget_mode?: AdvisorBudgetMode | string;
   extra_query?: string | null;
+  project_ids?: string[];
+  include_sections?: string[];
 }
 
 export interface EvidenceCapsuleDto {
@@ -773,6 +785,8 @@ export interface AdvisorContextBundleDto {
   context_markdown: string;
   evidence_capsules: EvidenceCapsuleDto[];
   cached_report: AdvisorReportDto | null;
+  project_scope_paths?: string[];
+  included_projects_count?: number;
 }
 
 export interface AdvisorConversationDto {
@@ -824,6 +838,11 @@ export interface AdvisorBackendDto {
   available: boolean;
   removable: boolean;
   note: string | null;
+  mode?: 'cli' | 'api' | string;
+  cliKind?: string | null;
+  cliPath?: string | null;
+  supportsReasoning?: boolean;
+  reasoningLevels?: string[];
 }
 
 export interface AdvisorTestResultDto {
@@ -843,10 +862,25 @@ export interface AdvisorStreamRequest {
   systemPrompt: string;
   messages: AdvisorChatMessageInput[];
   maxTokens?: number;
+  reasoningEffort?: string | null;
+  cwd?: string | null;
+  scopePaths?: string[];
 }
 
 export interface AdvisorStreamEventPayload {
   streamId: string;
-  kind: 'delta' | 'done' | 'error' | string;
+  kind: 'delta' | 'reasoning' | 'tool' | 'done' | 'error' | string;
   text: string;
+}
+
+export interface AdvisorMessageMetadata {
+  reasoning?: string;
+  tools?: string[];
+  mode?: 'cli' | 'api' | string;
+  backendId?: string;
+  backendLabel?: string;
+  modelId?: string;
+  reasoningEffort?: string;
+  elapsedSec?: number;
+  isLocal?: boolean;
 }
