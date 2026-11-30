@@ -655,6 +655,7 @@ fn is_priority_dev_port(port: u16) -> bool {
     )
 }
 
+#[cfg(any(target_os = "windows", test))]
 fn is_noisy_windows_system_process(name: &str) -> bool {
     matches!(
         name.to_ascii_lowercase().as_str(),
