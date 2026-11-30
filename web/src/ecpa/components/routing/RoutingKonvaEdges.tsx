@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { windowActivity } from '../../services/windowActivity';
 import { useEcpaCanvasTheme } from '../../themes/useEcpaCanvasTheme';
 
 export interface RoutingKonvaEdgeItem {
@@ -72,6 +73,7 @@ export default function RoutingKonvaEdges({
     let disposed = false;
     let stage: import('konva').default.Stage | null = null;
     let anim: import('konva').default.Animation | null = null;
+    let stopActivity: (() => void) | null = null;
 
     void import('konva')
       .then(({ default: Konva }) => {
@@ -184,10 +186,23 @@ export default function RoutingKonvaEdges({
 
         layer.draw();
 
-        if (packetEntries.length > 0 && !prefersReducedMotion()) {
+        if (packetEntries.length > 0 && !prefersReducedMotion() && windowActivity.active() && !document.hidden) {
+          const BURST_DURATION_MS = 1600;
           anim = new Konva.Animation((frame) => {
-            if (!frame) return false;
-            const baseT = (frame.time / 1600) % 1;
+            if (!frame || !windowActivity.active() || document.hidden) {
+              anim?.stop();
+              return false;
+            }
+            if (frame.time >= BURST_DURATION_MS) {
+              for (const item of packetEntries) {
+                item.dot.visible(false);
+                item.halo.visible(false);
+              }
+              anim?.stop();
+              layer.batchDraw();
+              return false;
+            }
+            const baseT = Math.min(1, frame.time / BURST_DURATION_MS);
             for (const item of packetEntries) {
               const t = (baseT + item.phase) % 1;
               const [px, py] = cubicPoint(item.p0, item.p1, item.p2, item.p3, t);
@@ -196,6 +211,11 @@ export default function RoutingKonvaEdges({
             }
           }, layer);
           anim.start();
+          stopActivity = windowActivity.subscribe(() => {
+            if (!windowActivity.active()) {
+              anim?.stop();
+            }
+          });
         }
       })
       .catch(() => {
@@ -204,6 +224,7 @@ export default function RoutingKonvaEdges({
 
     return () => {
       disposed = true;
+      stopActivity?.();
       anim?.stop();
       stage?.destroy();
     };

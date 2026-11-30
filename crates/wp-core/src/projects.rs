@@ -360,6 +360,29 @@ pub fn list_projects(
     stale_threshold_days: u32,
     query: ListProjectsQuery,
 ) -> WpResult<Vec<ProjectDto>> {
+    let now = Utc::now();
+    let (mut out, canons) = list_projects_raw_with_canons(conn, stale_threshold_days, query, now)?;
+    enrich_project_dtos(conn, &mut out, &canons, now)?;
+    Ok(out)
+}
+
+/// Lightweight project list for internal intelligence/analytics/search callers that do not use
+/// enriched `handoff_count`, `session_count`, `client_sources`, or `recent_activity_*` fields.
+pub(crate) fn list_projects_raw(
+    conn: &Connection,
+    stale_threshold_days: u32,
+    query: ListProjectsQuery,
+) -> WpResult<Vec<ProjectDto>> {
+    let (out, _) = list_projects_raw_with_canons(conn, stale_threshold_days, query, Utc::now())?;
+    Ok(out)
+}
+
+fn list_projects_raw_with_canons(
+    conn: &Connection,
+    stale_threshold_days: u32,
+    query: ListProjectsQuery,
+    now: DateTime<Utc>,
+) -> WpResult<(Vec<ProjectDto>, Vec<Option<String>>)> {
     let mut stmt = conn.prepare(
         "SELECT id, slug, name, description, status, next_action, local_path,
                 quick_commands_json, stale_threshold_days, last_activity_at,
@@ -368,7 +391,6 @@ pub fn list_projects(
          FROM projects
          ORDER BY updated_at DESC, id DESC",
     )?;
-    let now = Utc::now();
     let q_lower = query
         .q
         .as_deref()
@@ -411,8 +433,7 @@ pub fn list_projects(
         out.push(p);
         canons.push(canon);
     }
-    enrich_project_dtos(conn, &mut out, &canons, now)?;
-    Ok(out)
+    Ok((out, canons))
 }
 
 pub fn get_project_by_id(
@@ -1043,18 +1064,26 @@ fn enrich_project_dtos(
                 r.get::<_, String>(4)?,
             ))
         })?;
+        let mut ws_match_cache: HashMap<String, Option<usize>> = HashMap::new();
         for row in rows {
             let (client_str, ws_path, ts_opt, source_mtime, source_path) = row?;
-            let ws_canon = normalize_path_key(&ws_path);
-            if ws_canon.is_empty() {
-                continue;
-            }
-            let matched_idx = exact_canon_to_idx.get(&ws_canon).copied().or_else(|| {
-                sorted_canons
-                    .iter()
-                    .find(|(c, _)| path_starts_with_boundary(&ws_canon, c))
-                    .map(|(_, i)| *i)
-            });
+            let matched_idx = if let Some(&cached) = ws_match_cache.get(&ws_path) {
+                cached
+            } else {
+                let ws_canon = normalize_path_key(&ws_path);
+                let resolved = if ws_canon.is_empty() {
+                    None
+                } else {
+                    exact_canon_to_idx.get(&ws_canon).copied().or_else(|| {
+                        sorted_canons
+                            .iter()
+                            .find(|(c, _)| path_starts_with_boundary(&ws_canon, c))
+                            .map(|(_, i)| *i)
+                    })
+                };
+                ws_match_cache.insert(ws_path, resolved);
+                resolved
+            };
             if let Some(p_idx) = matched_idx {
                 accums[p_idx].db_session_count += 1;
                 if let Some(cs) = ClientSource::from_db_str(&client_str) {

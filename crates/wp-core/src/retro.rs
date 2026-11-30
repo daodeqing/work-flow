@@ -11,9 +11,9 @@ use crate::dto::projects::ListProjectsQuery;
 use crate::error::WpResult;
 use crate::github::get_cached_github_repo_snapshot;
 use crate::habits::{
-    compute_workflow_habits_readonly, load_session_intel_rows, match_workspace_to_project,
+    compute_workflow_habits_readonly, load_session_intel_rows, ProjectPathMatcher,
 };
-use crate::projects::list_projects;
+use crate::projects::list_projects_raw;
 
 fn parse_utc(raw: Option<&str>) -> Option<DateTime<Utc>> {
     raw.and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
@@ -33,7 +33,8 @@ pub fn generate_weekly_retro(
     let range_start = start.format("%Y-%m-%d").to_string();
     let range_end = now.format("%Y-%m-%d").to_string();
 
-    let projects = list_projects(conn, stale_days, ListProjectsQuery::default())?;
+    let projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
+    let mut proj_matcher = ProjectPathMatcher::new(&projects);
     let habits = compute_workflow_habits_readonly(conn, data_root, roots, stale_days, clamped)?;
     let sessions = load_session_intel_rows(conn)?;
 
@@ -45,7 +46,7 @@ pub fn generate_weekly_retro(
             continue;
         }
         total_sessions += 1;
-        if let Some(p) = match_workspace_to_project(s.workspace_path.as_deref(), &projects) {
+        if let Some(p) = proj_matcher.match_workspace(s.workspace_path.as_deref()) {
             active_set.insert(p.name.clone());
         }
     }

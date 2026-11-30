@@ -1015,8 +1015,6 @@ button.oauth-account-count:focus-visible {
 }
 
 .config-dialog-backdrop {
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
   animation: ui-backdrop-enter 140ms var(--ease-out);
 }
 
@@ -1038,22 +1036,12 @@ button.oauth-account-count:focus-visible {
   padding-block: 2px;
 }
 
-@supports (backdrop-filter: blur(8px)) {
-  .app-notice-entry .notice.notice-box {
-    background: color-mix(in srgb, var(--notice-background) 94%, transparent);
-  }
-
-  .api-provider-dialog :is(.config-dialog-heading, .config-dialog-actions) {
-    background: color-mix(in srgb, var(--color-surface) 92%, transparent);
-    -webkit-backdrop-filter: blur(12px);
-    backdrop-filter: blur(12px);
-  }
+.app-notice-entry .notice.notice-box {
+  background: var(--notice-background);
 }
 
-.usage-events-table th,
-.usage-pricing-table th {
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+.api-provider-dialog :is(.config-dialog-heading, .config-dialog-actions) {
+  background: var(--color-surface);
 }
 
 .notice-box {
@@ -1076,11 +1064,6 @@ button.oauth-account-count:focus-visible {
 .app-notice-entry[data-closing='true'] {
   animation: ui-notice-exit var(--motion-exit) ease-in forwards;
   pointer-events: none;
-}
-
-.app-notice-entry .notice-box {
-  -webkit-backdrop-filter: blur(12px);
-  backdrop-filter: blur(12px);
 }
 
 .empty-state-icon {

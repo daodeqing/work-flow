@@ -155,6 +155,10 @@ function InlineViewLoader({ label }: { label: string }) {
   );
 }
 
+const SSE_CORE_DEBOUNCE_MS = 1200;
+const SSE_INDEX_DEBOUNCE_MS = 1500;
+const BEACON_PULSE_MIN_INTERVAL_MS = 4000;
+
 export default function App() {
   const { lang, setLang, tx } = useI18n();
   const [mobileMode, setMobileMode] = useState(() => IS_RELAY_TARGET || isMobilePath());
@@ -192,6 +196,10 @@ export default function App() {
   const skillsLoadedRef = useRef(false);
   const sseRefreshTimerRef = useRef<number | null>(null);
   const sseSkillsRefreshRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
+  const queuedRefreshAfterFlightRef = useRef(false);
+  const lastBeaconPulseAtRef = useRef(0);
 
   const openPalette = useCallback(() => {
     setPaletteMounted(true);
@@ -287,6 +295,11 @@ export default function App() {
   const refreshAll = useCallback(
     async (opts?: { force?: boolean }) => {
       if (IS_RELAY_TARGET || mobileMode) return;
+      if (refreshInFlightRef.current && !opts?.force) {
+        queuedRefreshAfterFlightRef.current = true;
+        return;
+      }
+      refreshInFlightRef.current = true;
       try {
         const [pList, gAnalytics, pulse, watcher, iList] = await Promise.all([
           hubApi.listProjects(),
@@ -312,30 +325,58 @@ export default function App() {
         });
       } catch {
         // keep UI clean without console errors
+      } finally {
+        refreshInFlightRef.current = false;
+        if (queuedRefreshAfterFlightRef.current) {
+          queuedRefreshAfterFlightRef.current = false;
+          if (document.hidden) {
+            pendingRefreshRef.current = true;
+          } else {
+            void refreshAll();
+          }
+        }
       }
     },
     [mobileMode],
   );
 
+  const flushCoalescedRefresh = useCallback(() => {
+    const doSkills = sseSkillsRefreshRef.current;
+    sseSkillsRefreshRef.current = false;
+    pendingRefreshRef.current = false;
+    if (doSkills && skillsLoadedRef.current) {
+      void refreshSkillsAndInstructions();
+    }
+    void refreshAll();
+  }, [refreshAll, refreshSkillsAndInstructions]);
+
   const scheduleSseRefresh = useCallback(
-    (includeSkills = false) => {
+    (includeSkills = false, debounceMs = SSE_CORE_DEBOUNCE_MS) => {
       if (includeSkills) {
         sseSkillsRefreshRef.current = true;
+      }
+      if (document.hidden) {
+        pendingRefreshRef.current = true;
+        if (sseRefreshTimerRef.current !== null) {
+          window.clearTimeout(sseRefreshTimerRef.current);
+          sseRefreshTimerRef.current = null;
+        }
+        return;
       }
       if (sseRefreshTimerRef.current !== null) {
         window.clearTimeout(sseRefreshTimerRef.current);
       }
+      const delay = Math.max(SSE_CORE_DEBOUNCE_MS, debounceMs);
       sseRefreshTimerRef.current = window.setTimeout(() => {
         sseRefreshTimerRef.current = null;
-        const doSkills = sseSkillsRefreshRef.current;
-        sseSkillsRefreshRef.current = false;
-        if (doSkills && skillsLoadedRef.current) {
-          void refreshSkillsAndInstructions();
+        if (document.hidden) {
+          pendingRefreshRef.current = true;
+          return;
         }
-        void refreshAll();
-      }, 400);
+        flushCoalescedRefresh();
+      }, delay);
     },
-    [refreshAll, refreshSkillsAndInstructions],
+    [flushCoalescedRefresh],
   );
 
   // Fetch only what initial OverviewView requires on startup; defer inactive views/tabs
@@ -344,11 +385,12 @@ export default function App() {
     void refreshAll();
   }, [mobileMode, refreshAll]);
 
-  // Preload Work Flow lazy tabs & modals on idle so tab/modal switches never show blank waits
+  // Preload Work Flow lazy tabs & modals on idle (only when visible) so switches feel instant
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
+      if (document.hidden) return;
       void preloadBoardView();
       void preloadIdeasView();
       void preloadSettingsView();
@@ -368,6 +410,28 @@ export default function App() {
       window.clearTimeout(timer);
     };
   }, [mobileMode]);
+
+  // Pause SSE-driven UI refreshes while hidden/minimized and coalesce into ONE refresh on resume
+  useEffect(() => {
+    if (IS_RELAY_TARGET || mobileMode) return;
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (sseRefreshTimerRef.current !== null) {
+          window.clearTimeout(sseRefreshTimerRef.current);
+          sseRefreshTimerRef.current = null;
+          pendingRefreshRef.current = true;
+        }
+        return;
+      }
+      if (pendingRefreshRef.current) {
+        flushCoalescedRefresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [flushCoalescedRefresh, mobileMode]);
 
   // Lazy-load view-specific datasets when user actually opens those tabs/modals
   useEffect(() => {
@@ -396,8 +460,8 @@ export default function App() {
       if (closed) return;
       const eventsUrl = baseUrl ? `${baseUrl}/api/v1/events` : '/api/v1/events';
       es = new EventSource(eventsUrl);
-      const onCoreChange = () => scheduleSseRefresh(false);
-      const onSyncChange = () => scheduleSseRefresh(true);
+      const onCoreChange = () => scheduleSseRefresh(false, SSE_CORE_DEBOUNCE_MS);
+      const onSyncChange = () => scheduleSseRefresh(true, SSE_CORE_DEBOUNCE_MS);
       for (const evt of ['idea_created', 'project_updated', 'project_deleted', 'handoff_created']) {
         es.addEventListener(evt, onCoreChange);
       }
@@ -414,7 +478,18 @@ export default function App() {
           };
           const d = parsed?.data;
           if (d) {
-            setBeaconPulseSeq((prev) => prev + 1);
+            const hasUpdates = (d.updated_projects ?? 0) > 0 || (d.indexed_files ?? 0) > 0;
+            if (document.hidden) {
+              if (hasUpdates || d.synced_at) {
+                pendingRefreshRef.current = true;
+              }
+              return;
+            }
+            const now = Date.now();
+            if (hasUpdates && now - lastBeaconPulseAtRef.current >= BEACON_PULSE_MIN_INTERVAL_MS) {
+              lastBeaconPulseAtRef.current = now;
+              setBeaconPulseSeq((prev) => prev + 1);
+            }
             setWatcherStatus((prev) =>
               prev
                 ? {
@@ -426,8 +501,8 @@ export default function App() {
                   }
                 : prev,
             );
-            if ((d.updated_projects ?? 0) > 0 || (d.indexed_files ?? 0) > 0) {
-              scheduleSseRefresh(false);
+            if (hasUpdates) {
+              scheduleSseRefresh(false, SSE_INDEX_DEBOUNCE_MS);
             }
           }
         } catch {
@@ -446,7 +521,7 @@ export default function App() {
         }
 
         if (indexedFiles === null || indexedFiles > 0) {
-          scheduleSseRefresh(false);
+          scheduleSseRefresh(false, SSE_INDEX_DEBOUNCE_MS);
         }
       });
       es.addEventListener('session_reply_detected', (ev: MessageEvent) => {
@@ -734,7 +809,7 @@ export default function App() {
             : 'workbench-canvas min-h-screen text-[#0F172A]'
         }
       >
-        <header className="sticky top-0 z-30 shrink-0 border-b border-[#E2E8F0]/80 bg-white/85 backdrop-blur-md shadow-[0_1px_0_rgb(15_23_42/0.03),0_8px_24px_-18px_rgb(15_23_42/0.14)]">
+        <header className="sticky top-0 z-30 shrink-0 border-b border-[#E2E8F0]/80 bg-white/95 shadow-[0_1px_0_rgb(15_23_42/0.03),0_8px_24px_-18px_rgb(15_23_42/0.14)]">
           <div className="mx-auto flex max-w-[1440px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-8">
             {/* Sculpted Brand Masthead */}
             <div className="flex items-center gap-2.5 shrink-0">

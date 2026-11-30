@@ -19,7 +19,7 @@ use crate::dto::projects::{ListProjectsQuery, ProjectDto};
 use crate::dto::workbench::SkillWorkbenchListQuery;
 use crate::error::{WpError, WpResult};
 use crate::instructions::get_instructions_overview;
-use crate::projects::{list_projects, normalize_path_key, path_starts_with_boundary};
+use crate::projects::{list_projects_raw, normalize_path_key, path_starts_with_boundary};
 use crate::skill_workbench::list_workbench_skills;
 use crate::usage::collect_model_roi_metrics;
 
@@ -43,14 +43,29 @@ pub(crate) struct SessionIntelRow {
 }
 
 pub(crate) fn load_session_intel_rows(conn: &Connection) -> WpResult<Vec<SessionIntelRow>> {
-    let mut stmt = conn.prepare(
+    load_session_intel_rows_limited(conn, None)
+}
+
+pub(crate) fn load_session_intel_rows_limited(
+    conn: &Connection,
+    limit: Option<usize>,
+) -> WpResult<Vec<SessionIntelRow>> {
+    let sql = if limit.is_some() {
         "SELECT id, client, external_session_id, title, workspace_path, message_count,
                 session_updated_at, primary_model, models_json, skills_used_json,
                 git_branch, active_hour, token_estimate
          FROM sessions
-         ORDER BY COALESCE(session_updated_at, indexed_at) DESC",
-    )?;
-    let rows = stmt.query_map([], |r| {
+         ORDER BY COALESCE(session_updated_at, indexed_at) DESC
+         LIMIT ?1"
+    } else {
+        "SELECT id, client, external_session_id, title, workspace_path, message_count,
+                session_updated_at, primary_model, models_json, skills_used_json,
+                git_branch, active_hour, token_estimate
+         FROM sessions
+         ORDER BY COALESCE(session_updated_at, indexed_at) DESC"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SessionIntelRow> {
         let client_str: String = r.get(1)?;
         let client = ClientSource::from_db_str(&client_str).unwrap_or(ClientSource::Manual);
         let models_json: String = r.get(8)?;
@@ -75,10 +90,79 @@ pub(crate) fn load_session_intel_rows(conn: &Connection) -> WpResult<Vec<Session
                 .filter(|&h| h < 24),
             token_estimate: tok_est.max(0) as u64,
         })
-    })?;
-    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    };
+    if let Some(lim) = limit {
+        let rows = stmt.query_map([lim as i64], map_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    } else {
+        let rows = stmt.query_map([], map_row)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
 }
 
+/// Pre-normalizes project paths once and memoizes workspace-to-project lookups so
+/// scanning thousands of sessions never triggers O(N*M) `canonicalize` syscalls.
+pub(crate) struct ProjectPathMatcher<'a> {
+    projects: &'a [ProjectDto],
+    exact: HashMap<String, usize>,
+    prefixes: Vec<(String, usize)>,
+    ws_cache: HashMap<String, Option<usize>>,
+}
+
+impl<'a> ProjectPathMatcher<'a> {
+    pub(crate) fn new(projects: &'a [ProjectDto]) -> Self {
+        let mut exact = HashMap::with_capacity(projects.len());
+        let mut prefixes = Vec::with_capacity(projects.len());
+        for (idx, proj) in projects.iter().enumerate() {
+            let Some(ref lp) = proj.local_path else {
+                continue;
+            };
+            let p_key = normalize_path_key(lp);
+            if p_key.is_empty() {
+                continue;
+            }
+            exact.entry(p_key.clone()).or_insert(idx);
+            prefixes.push((p_key, idx));
+        }
+        prefixes.sort_by_key(|(k, _)| std::cmp::Reverse(k.len()));
+        Self {
+            projects,
+            exact,
+            prefixes,
+            ws_cache: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn match_workspace(
+        &mut self,
+        workspace_path: Option<&str>,
+    ) -> Option<&'a ProjectDto> {
+        let raw_ws = workspace_path?.trim();
+        if raw_ws.is_empty() {
+            return None;
+        }
+        let idx = if let Some(&cached) = self.ws_cache.get(raw_ws) {
+            cached
+        } else {
+            let ws_key = normalize_path_key(raw_ws);
+            let found = if ws_key.is_empty() {
+                None
+            } else {
+                self.exact.get(&ws_key).copied().or_else(|| {
+                    self.prefixes
+                        .iter()
+                        .find(|(p_key, _)| path_starts_with_boundary(&ws_key, p_key))
+                        .map(|(_, idx)| *idx)
+                })
+            };
+            self.ws_cache.insert(raw_ws.to_string(), found);
+            found
+        };
+        idx.map(|i| &self.projects[i])
+    }
+}
+
+#[allow(dead_code)]
 pub(crate) fn match_workspace_to_project<'a>(
     workspace_path: Option<&str>,
     projects: &'a [ProjectDto],
@@ -152,7 +236,8 @@ fn compute_workflow_habits_inner(
     let cutoff = now - Duration::days(clamped_days as i64);
     let prev_cutoff = cutoff - Duration::days(clamped_days as i64);
 
-    let projects = list_projects(conn, stale_days, ListProjectsQuery::default())?;
+    let projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
+    let mut proj_matcher = ProjectPathMatcher::new(&projects);
     let all_sessions = load_session_intel_rows(conn)?;
     let feedback_map = list_session_feedback_map(conn)?;
 
@@ -200,7 +285,7 @@ fn compute_workflow_habits_inner(
         *client_counts.entry(s.client).or_insert(0) += 1;
         *client_msgs.entry(s.client).or_insert(0) += u64::from(s.message_count);
 
-        let matched_proj = match_workspace_to_project(s.workspace_path.as_deref(), &projects);
+        let matched_proj = proj_matcher.match_workspace(s.workspace_path.as_deref());
         if let Some(p) = matched_proj {
             *client_projects
                 .entry(s.client)
@@ -530,7 +615,8 @@ fn compute_workflow_habits_inner(
         .iter()
         .filter(|s| s.token_estimate >= 40_000 || s.message_count >= 45)
         .map(|s| {
-            let p_name = match_workspace_to_project(s.workspace_path.as_deref(), &projects)
+            let p_name = proj_matcher
+                .match_workspace(s.workspace_path.as_deref())
                 .map(|p| p.name.clone());
             let flag = if s.message_count >= 55 && s.token_estimate < 80_000 {
                 "loop_suspect".to_string()
@@ -1118,15 +1204,16 @@ pub fn list_session_resume_groups(
     limit: usize,
 ) -> WpResult<Vec<SessionResumeGroupDto>> {
     let clamped = limit.clamp(1, 200);
-    let projects = list_projects(conn, stale_days, ListProjectsQuery::default())?;
+    let projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
+    let mut proj_matcher = ProjectPathMatcher::new(&projects);
     let feedback_map = list_session_feedback_map(conn)?;
-    let sessions = load_session_intel_rows(conn)?;
+    let sessions = load_session_intel_rows_limited(conn, Some(clamped))?;
 
     let mut groups: HashMap<(String, Option<String>), SessionResumeGroupDto> = HashMap::new();
     let mut order: Vec<(String, Option<String>)> = Vec::new();
 
-    for s in sessions.into_iter().take(clamped) {
-        let matched = match_workspace_to_project(s.workspace_path.as_deref(), &projects);
+    for s in sessions {
+        let matched = proj_matcher.match_workspace(s.workspace_path.as_deref());
         let (project_key, project_name) = if let Some(p) = matched {
             (p.slug.clone(), p.name.clone())
         } else if let Some(ws) = s
@@ -1195,14 +1282,15 @@ pub fn list_project_hover_tags(
     conn: &Connection,
     stale_days: u32,
 ) -> WpResult<BTreeMap<String, ProjectHoverTagDto>> {
-    let projects = list_projects(conn, stale_days, ListProjectsQuery::default())?;
+    let projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
+    let mut proj_matcher = ProjectPathMatcher::new(&projects);
     let sessions = load_session_intel_rows(conn)?;
 
     let mut models_by_proj: HashMap<String, HashMap<String, u64>> = HashMap::new();
     let mut skills_by_proj: HashMap<String, HashMap<String, u32>> = HashMap::new();
 
     for s in sessions {
-        let Some(p) = match_workspace_to_project(s.workspace_path.as_deref(), &projects) else {
+        let Some(p) = proj_matcher.match_workspace(s.workspace_path.as_deref()) else {
             continue;
         };
         let m_acc = models_by_proj.entry(p.id.clone()).or_default();

@@ -9,7 +9,7 @@ use crate::dto::projects::ListProjectsQuery;
 use crate::error::WpResult;
 use crate::ideas::list_ideas;
 use crate::projects::{
-    list_projects, normalize_path_key, path_starts_with_boundary, resolve_project,
+    list_projects_raw, normalize_path_key, path_starts_with_boundary, resolve_project,
 };
 use crate::workspace::project_dir;
 
@@ -102,7 +102,7 @@ pub fn search_memory(
         scope,
         MemorySearchScope::All | MemorySearchScope::Memory | MemorySearchScope::Decisions
     ) {
-        let projects = list_projects(conn, stale_threshold_days, ListProjectsQuery::default())?;
+        let projects = list_projects_raw(conn, stale_threshold_days, ListProjectsQuery::default())?;
         let needle_lower = query_trimmed.to_lowercase();
         let mut seen_terms = std::collections::HashSet::new();
         let mut terms: Vec<String> = Vec::new();
@@ -222,7 +222,7 @@ fn search_sessions_raw(
     };
 
     let registered_projects: Vec<(String, String)> = if project_filter.is_none() {
-        list_projects(conn, stale_threshold_days, ListProjectsQuery::default())?
+        list_projects_raw(conn, stale_threshold_days, ListProjectsQuery::default())?
             .into_iter()
             .filter_map(|p| {
                 let cpath = p

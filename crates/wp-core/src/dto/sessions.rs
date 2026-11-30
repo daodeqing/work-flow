@@ -5,6 +5,8 @@ use super::common::ClientSource;
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct IndexSessionsRequest {
     pub clients: Option<Vec<ClientSource>>,
+    #[serde(default)]
+    pub max_upgrade_files: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

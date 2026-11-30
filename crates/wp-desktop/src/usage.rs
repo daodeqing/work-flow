@@ -1557,6 +1557,8 @@ fn open_usage_database_at(root: &Path) -> Result<Connection, String> {
     connection
         .pragma_update(None, "synchronous", "NORMAL")
         .map_err(|error| format!("Failed to set SQLite synchronous mode: {error}"))?;
+    let _ = connection.pragma_update(None, "cache_size", -4096);
+    let _ = connection.pragma_update(None, "mmap_size", 0);
     Ok(connection)
 }
 

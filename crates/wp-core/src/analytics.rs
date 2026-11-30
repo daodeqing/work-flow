@@ -15,7 +15,7 @@ use crate::project_discovery::{
     collect_live_14d_client_chats, last_n_day_keys, parse_flexible_timestamp,
 };
 use crate::projects::{
-    list_projects, normalize_path_key, path_starts_with_boundary, resolve_project,
+    list_projects_raw, normalize_path_key, path_starts_with_boundary, resolve_project,
 };
 
 pub fn clamp_window_days(window_days: Option<u32>) -> u32 {
@@ -146,12 +146,16 @@ pub fn project_analytics(
              FROM sessions
              WHERE workspace_path IS NOT NULL AND workspace_path != ''",
         )?;
+        let mut ws_matches_cache: HashMap<String, bool> = HashMap::new();
         for row in
             stmt_ps.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         {
             let (cs_str, ws_path) = row?;
-            let ws_canon = normalize_path_key(&ws_path);
-            if !ws_canon.is_empty() && path_starts_with_boundary(&ws_canon, p_canon) {
+            let matches = *ws_matches_cache.entry(ws_path).or_insert_with_key(|raw| {
+                let ws_canon = normalize_path_key(raw);
+                !ws_canon.is_empty() && path_starts_with_boundary(&ws_canon, p_canon)
+            });
+            if matches {
                 if let Some(cs) = ClientSource::from_db_str(&cs_str) {
                     *indexed_by_client.entry(cs).or_insert(0) += 1;
                 }
@@ -231,7 +235,7 @@ pub fn global_analytics_with_roots(
     let w = clamp_window_days(window_days);
     let (start_date, mut buckets) = init_daily_buckets(w);
 
-    let all_projects = list_projects(conn, stale_threshold_days, ListProjectsQuery::default())?;
+    let all_projects = list_projects_raw(conn, stale_threshold_days, ListProjectsQuery::default())?;
     let total_projects = all_projects.len() as u32;
     let stalled_projects = all_projects.iter().filter(|p| p.stalled).count() as u32;
 
@@ -412,6 +416,7 @@ pub fn global_analytics_with_roots(
             "SELECT client, workspace_path, session_updated_at, source_mtime, source_path
              FROM sessions",
         )?;
+        let mut ws_pid_cache: HashMap<String, Option<String>> = HashMap::new();
         for row in stmt_cs.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -426,18 +431,24 @@ pub fn global_analytics_with_roots(
             let Some(cs) = ClientSource::from_db_str(&cs_str) else {
                 continue;
             };
-            let matched_pid = ws_opt
-                .as_deref()
-                .map(normalize_path_key)
-                .filter(|s| !s.is_empty())
-                .and_then(|ws_canon| {
+            let matched_pid = ws_opt.and_then(|ws_raw| {
+                if let Some(cached) = ws_pid_cache.get(&ws_raw) {
+                    return cached.clone();
+                }
+                let ws_canon = normalize_path_key(&ws_raw);
+                let resolved = if ws_canon.is_empty() {
+                    None
+                } else {
                     exact_canon_to_pid.get(&ws_canon).cloned().or_else(|| {
                         sorted_project_canons
                             .iter()
                             .find(|(c, _)| path_starts_with_boundary(&ws_canon, c))
                             .map(|(_, pid)| pid.clone())
                     })
-                });
+                };
+                ws_pid_cache.insert(ws_raw, resolved.clone());
+                resolved
+            });
 
             let real_day = ts_opt
                 .as_deref()

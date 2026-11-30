@@ -43,8 +43,8 @@ export function createThemeApplicator(document: Document, platformMaterial: () =
     if (theme.backdrop || theme.backdropImage) {
       root.dataset.themeBackdrop = theme.backdropImage ? 'image' : 'gradient';
       const canvas = [...(theme.backdrop?.layers ?? []).map((layer) =>
-        `${backdropImage({ ...theme.backdrop!, layers: [layer] })} center / 100vw 100vh no-repeat fixed`,
-      ), ...(theme.backdropImage ? [`url("${theme.backdropImage}") ${themeImagePosition(theme)} / cover no-repeat fixed`] : [])].join(', ');
+        `${backdropImage({ ...theme.backdrop!, layers: [layer] })} center / 100vw 100vh no-repeat`,
+      ), ...(theme.backdropImage ? [`url("${theme.backdropImage}") ${themeImagePosition(theme)} / cover no-repeat`] : [])].join(', ');
       const base = theme.tokens.workspaceBackground ?? theme.windowBackground;
       const panel = theme.backdrop?.panel ?? theme.tokens.surface ?? theme.windowBackground;
       const hover = theme.backdrop ? theme.backdrop.hover ?? panel : theme.tokens.hoverBackground ?? panel;

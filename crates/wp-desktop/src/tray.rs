@@ -590,7 +590,12 @@ pub(crate) fn run_windows_tray_core_action(
         }
 
         match result {
-            Ok(status) => emit_core_status(&app_handle, &status),
+            Ok(status) => {
+                if status.running && status.managed {
+                    crate::ensure_owned_core_daemons_started(&app_handle);
+                }
+                emit_core_status(&app_handle, &status);
+            }
             Err(error) => {
                 if let Ok(config) = gui_config_state.snapshot() {
                     if let Ok(status) =

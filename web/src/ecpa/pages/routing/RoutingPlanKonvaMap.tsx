@@ -4,11 +4,6 @@ import type { RoutingBoard } from '../../services/routing';
 import type { RoutePreview, RoutingDraft } from './routingPlan';
 import { useEcpaCanvasTheme } from '../../themes/useEcpaCanvasTheme';
 
-function prefersReducedMotion(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
 interface RoutingPlanKonvaMapProps {
   board: RoutingBoard;
   draft: RoutingDraft;
@@ -58,7 +53,6 @@ export default function RoutingPlanKonvaMap({
 
     let disposed = false;
     let stage: import('konva').default.Stage | null = null;
-    let anim: import('konva').default.Animation | null = null;
 
     void import('konva')
       .then(({ default: Konva }) => {
@@ -369,19 +363,12 @@ export default function RoutingPlanKonvaMap({
         });
         layer.add(hubOuter);
         layer.add(hubText);
-        layer.draw();
 
-        if (packets.length > 0 && !prefersReducedMotion()) {
-          anim = new Konva.Animation((frame) => {
-            if (!frame) return false;
-            const base = (frame.time / 1400) % 1;
-            for (const p of packets) {
-              const progress = (base + p.phase) % 1;
-              p.circle.position(evalPath(p.segs, p.totalLen, progress));
-            }
-          }, layer);
-          anim.start();
+        // Render active route indicators statically along each path (0.0% idle GPU/CPU; no infinite 60fps loop)
+        for (const p of packets) {
+          p.circle.position(evalPath(p.segs, p.totalLen, 0.52 + (p.phase % 0.25)));
         }
+        layer.draw();
       })
       .catch(() => {
         // clean fallback
@@ -389,7 +376,6 @@ export default function RoutingPlanKonvaMap({
 
     return () => {
       disposed = true;
-      anim?.stop();
       stage?.destroy();
     };
   }, [board, draft, tierPriorities, preview, width, theme, t, formatNumber]);

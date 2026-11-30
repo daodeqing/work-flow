@@ -37,6 +37,16 @@ pub(crate) struct AdvisorClientState {
     active_streams: Mutex<HashMap<String, CancellationToken>>,
 }
 
+impl AdvisorClientState {
+    pub(crate) fn shutdown(&self) {
+        if let Ok(mut guard) = self.active_streams.lock() {
+            for (_, token) in guard.drain() {
+                token.cancel();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportedClientRecord {

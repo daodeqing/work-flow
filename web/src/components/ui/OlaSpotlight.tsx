@@ -55,11 +55,11 @@ export function OlaSpotlightSurface({
   }, []);
 
   const startLoop = useCallback(() => {
-    if (rafRef.current !== null) return;
+    if (rafRef.current !== null || document.hidden) return;
     const tick = () => {
       const el = elRef.current;
       const sp = springRef.current;
-      if (!el || !sp) {
+      if (!el || !sp || document.hidden) {
         rafRef.current = null;
         return;
       }

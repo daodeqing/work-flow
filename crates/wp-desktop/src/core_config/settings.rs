@@ -1437,6 +1437,54 @@ pub(crate) fn file_modified_time(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).ok()?.modified().ok()
 }
 
+pub(crate) fn load_gui_config_readonly() -> Result<GuiConfigFile, String> {
+    let config_path = gui_config_path()?;
+    let legacy_config_path = legacy_gui_config_path()?;
+    let mut config = if config_path.is_file() {
+        let content = fs::read_to_string(&config_path).map_err(|err| {
+            format!(
+                "Failed to read GUI configuration {}: {err}",
+                path_to_string(&config_path)
+            )
+        })?;
+        toml::from_str::<GuiConfigFile>(&content).unwrap_or_default()
+    } else if legacy_config_path.is_file() {
+        let content = fs::read_to_string(&legacy_config_path).map_err(|err| {
+            format!(
+                "Failed to read old GUI configuration {}: {err}",
+                path_to_string(&legacy_config_path)
+            )
+        })?;
+        serde_yaml::from_str::<GuiConfigFile>(&content).unwrap_or_default()
+    } else {
+        GuiConfigFile::default()
+    };
+
+    let core_config_path = core_install_dir()?.join(CORE_CONFIG_FILE);
+    let core_is_newer = !config_path.is_file()
+        || file_modified_time(&core_config_path)
+            .zip(file_modified_time(&config_path))
+            .is_some_and(|(core, gui)| core > gui);
+    if core_is_newer {
+        if let Ok(core_settings) = read_installed_core_config_settings() {
+            apply_core_settings_to_gui_config(&mut config, &core_settings);
+            let _ = apply_external_core_proxy_override(&mut config, &core_settings);
+        }
+    }
+
+    config.locale = normalize_app_locale(&config.locale).to_string();
+    config.default_terminal = normalize_agent_terminal(&config.default_terminal);
+    config.host = config.host.trim().to_string();
+    config.allow_lan = !is_loopback_host(&config.host);
+    if config.auth_dir.trim().is_empty() {
+        config.auth_dir = DEFAULT_AUTH_DIR.to_string();
+    }
+    if config.port == 0 {
+        config.port = 8317;
+    }
+    Ok(config)
+}
+
 pub(crate) fn load_or_create_gui_config() -> Result<GuiConfigFile, String> {
     let config_path = gui_config_path()?;
     let legacy_config_path = legacy_gui_config_path()?;

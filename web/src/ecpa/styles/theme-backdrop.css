@@ -18,8 +18,7 @@
 }
 
 :root[data-theme-backdrop='image'] .sidebar {
-  -webkit-backdrop-filter: blur(12px) saturate(1.15);
-  backdrop-filter: blur(12px) saturate(1.15);
+  background: var(--theme-backdrop-sidebar);
 }
 
 :root[data-theme-backdrop] .immersive-window .window-titlebar {

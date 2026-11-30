@@ -31,5 +31,4 @@ body.table-col-resizing * {
   box-shadow: 0 0 0 4px var(--ui-accent), 0 0 35px color-mix(in srgb, var(--ui-accent) 68%, transparent), var(--guide-highlight-shadow);
   border-radius: var(--radius-lg);
   pointer-events: auto;
-  animation: targetPulse 2.5s infinite alternate ease-in-out;
 }

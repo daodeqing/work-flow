@@ -343,7 +343,7 @@
 .credential-quota-footnotes:empty { display: none; }
 .credential-quota-error { display: grid; gap: 4px; color: var(--failure-badge-text); }
 .credential-quota-loading { display: grid; gap: 8px; }
-.credential-quota-track.indeterminate i { width: 35%; animation: credential-quota-pending 1.3s ease-in-out infinite alternate; }
+.credential-quota-track.indeterminate i { width: 100%; opacity: 0.42; background: repeating-linear-gradient(115deg, var(--quota-color, var(--primary-color)) 0 6px, transparent 6px 12px); }
 @keyframes credential-quota-pending { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 @media (prefers-reduced-motion: reduce) { .credential-quota-track.indeterminate i { animation: none; width: 100%; opacity: .3; } }
 

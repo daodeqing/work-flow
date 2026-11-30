@@ -295,6 +295,7 @@ fn open_from_env_preserves_config_toml_and_isolates_all_core_operations() {
     let idx = core
         .index_sessions(IndexSessionsRequest {
             clients: Some(vec![ClientSource::Cindy]),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(idx.indexed_files, 1);

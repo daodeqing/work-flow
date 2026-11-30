@@ -703,6 +703,7 @@ fn accurate_14d_session_trends_eliminate_fake_today_spikes_and_filter_cindy_by_d
             ClientSource::Codex,
             ClientSource::Claude,
         ]),
+        ..Default::default()
     })
     .unwrap();
 

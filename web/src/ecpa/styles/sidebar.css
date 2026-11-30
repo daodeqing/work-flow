@@ -215,7 +215,7 @@
 
 .nav-update-indicator.processing {
   background: var(--ui-accent);
-  animation: sidebar-indicator-pulse 1.6s ease-in-out infinite;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-accent) 26%, transparent);
 }
 
 @keyframes sidebar-indicator-pulse {

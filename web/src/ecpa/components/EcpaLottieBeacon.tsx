@@ -166,7 +166,7 @@ export function EcpaLottieBeacon({
   }, [animationData]);
 
   useEffect(() => {
-    if (prefersReducedMotion()) return;
+    if (prefersReducedMotion() || document.hidden) return;
     animRef.current?.goToAndPlay(0, true);
   }, [pulseKey]);
 

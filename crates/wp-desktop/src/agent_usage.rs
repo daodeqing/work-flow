@@ -69,6 +69,7 @@ struct UsageSample {
 pub(crate) struct AgentUsageState {
     syncing: AtomicBool,
     last_sync_millis: AtomicI64,
+    background_started: AtomicBool,
 }
 
 struct SyncGuard<'a>(&'a AtomicBool);
@@ -138,11 +139,18 @@ fn sync_store(app: &tauri::AppHandle) -> Result<AgentUsageSyncResult, String> {
 }
 
 pub(crate) fn start_background_sync(app: tauri::AppHandle) {
+    let state = app.state::<AgentUsageState>();
+    if state.background_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(
-            BACKGROUND_SYNC_STARTUP_DELAY_SECS,
-        ));
+        // Lazily started on first explicit agent-usage sync; wait a full tick before
+        // checking periodic refresh so we never double-sync immediately.
         loop {
+            std::thread::sleep(std::time::Duration::from_secs(BACKGROUND_SYNC_TICK_SECS));
+            if app.state::<crate::CoreProcessState>().is_shutting_down() {
+                return;
+            }
             let interval = crate::app_settings::get_usage_view_preferences()
                 .map(|preferences| background_interval_millis(&preferences))
                 .unwrap_or(DEFAULT_BACKGROUND_SYNC_INTERVAL);
@@ -155,7 +163,6 @@ pub(crate) fn start_background_sync(app: tauri::AppHandle) {
                     eprintln!("Background Agent usage sync failed: {error}");
                 }
             }
-            std::thread::sleep(std::time::Duration::from_secs(BACKGROUND_SYNC_TICK_SECS));
         }
     });
 }
@@ -184,6 +191,9 @@ pub(crate) async fn get_agent_usage(
 pub(crate) async fn sync_agent_usage(
     app: tauri::AppHandle,
 ) -> Result<AgentUsageSyncResult, String> {
+    // Strictly on-demand: only arm periodic background sync once the user explicitly
+    // visits ECPA Agent Usage and triggers a sync.
+    start_background_sync(app.clone());
     tauri::async_runtime::spawn_blocking(move || run_sync(&app))
         .await
         .map_err(|error| format!("Failed to sync local Agent usage: {error}"))?
@@ -568,38 +578,70 @@ pub(crate) fn antigravity_covered_steps(path: &Path) -> Option<BTreeSet<u64>> {
     (!steps.is_empty()).then_some(steps)
 }
 
+fn non_empty_regular_file_meta(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let metadata = fs::symlink_metadata(path).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0 {
+        return None;
+    }
+    Some((metadata.len(), metadata.modified().ok()))
+}
+
+fn mirror_within_tolerance(
+    candidate: Option<std::time::SystemTime>,
+    reference: Option<std::time::SystemTime>,
+    tolerance_secs: u64,
+) -> bool {
+    let (Some(candidate), Some(reference)) = (candidate, reference) else {
+        return true;
+    };
+    match reference.duration_since(candidate) {
+        Ok(lag) => lag.as_secs() <= tolerance_secs,
+        Err(_) => true,
+    }
+}
+
 fn antigravity_log_candidates(logs: &Path) -> Vec<PathBuf> {
+    const MIRROR_MTIME_TOLERANCE_SECS: u64 = 60;
+
     if has_symlink_ancestor(logs) || !is_regular_dir(logs) {
         return Vec::new();
     }
-    // transcript.jsonl and transcript_full.jsonl mirror the same session, but a partial
-    // transcript can coexist with a fuller copy. Compare the requests each file covers
-    // instead of trusting the name; incomparable coverage keeps both, so a wrong choice
-    // can never drop usage.
-    let coverage: Vec<(PathBuf, Option<BTreeSet<u64>>)> =
-        ["transcript.jsonl", "transcript_full.jsonl"]
-            .iter()
-            .map(|name| logs.join(name))
-            .filter(|path| is_non_empty_regular_file(path))
-            .map(|path| {
-                let steps = antigravity_covered_steps(&path);
-                (path, steps)
-            })
-            .collect();
-    match coverage.as_slice() {
-        [] => {}
-        [(path, _)] => return vec![path.clone()],
-        [(left_path, left), (right_path, right), ..] => {
-            match (left, right) {
-                (Some(a), Some(b)) if a.is_superset(b) => return vec![left_path.clone()],
-                (Some(a), Some(b)) if b.is_superset(a) => return vec![right_path.clone()],
-                (Some(_), None) => return vec![left_path.clone()],
-                (None, Some(_)) => return vec![right_path.clone()],
-                // No parseable steps in either mirror: same session, so read one.
-                (None, None) => return vec![left_path.clone()],
+    // Fast metadata-only selection BEFORE any file I/O or SQLite cache lookup.
+    // Reading & serde_json-parsing every transcript during directory listing previously
+    // forced hundreds of MB of uncached reads on every sync.
+    let compact_path = logs.join("transcript.jsonl");
+    let full_path = logs.join("transcript_full.jsonl");
+    let compact_meta = non_empty_regular_file_meta(&compact_path);
+    let full_meta = non_empty_regular_file_meta(&full_path);
+
+    match (compact_meta, full_meta) {
+        (None, None) => {}
+        (Some(_), None) => return vec![compact_path],
+        (None, Some(_)) => return vec![full_path],
+        (Some((compact_len, compact_mtime)), Some((full_len, full_mtime))) => {
+            if full_len == compact_len
+                && mirror_within_tolerance(compact_mtime, full_mtime, MIRROR_MTIME_TOLERANCE_SECS)
+            {
+                return vec![compact_path];
+            }
+            if full_len > compact_len
+                && mirror_within_tolerance(full_mtime, compact_mtime, MIRROR_MTIME_TOLERANCE_SECS)
+            {
+                return vec![full_path];
+            }
+            // Only fall back to step-set comparison when transcript_full.jsonl is strictly
+            // smaller or significantly older than transcript.jsonl.
+            let left = antigravity_covered_steps(&compact_path);
+            let right = antigravity_covered_steps(&full_path);
+            match (&left, &right) {
+                (Some(a), Some(b)) if a.is_superset(b) => return vec![compact_path],
+                (Some(a), Some(b)) if b.is_superset(a) => return vec![full_path],
+                (Some(_), None) => return vec![compact_path],
+                (None, Some(_)) => return vec![full_path],
+                (None, None) => return vec![compact_path],
                 _ => {}
             }
-            let mut all: Vec<PathBuf> = coverage.into_iter().map(|(path, _)| path).collect();
+            let mut all = vec![compact_path, full_path];
             all.sort();
             return all;
         }
@@ -2834,6 +2876,52 @@ mod tests {
         let mut delta = FileDelta::default();
         read_usage_file(&files[0], "antigravity", &mut delta).unwrap();
         assert_eq!(delta_total(&delta).input_tokens, 510);
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn antigravity_single_and_larger_full_mirrors_avoid_parsing_contents() {
+        let home = test_directory("agy-fast-meta");
+        // Single non-empty file: selected without needing JSON parsing.
+        let single_logs = home
+            .join(".gemini/antigravity/brain/11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa/.system_generated/logs");
+        fs::create_dir_all(&single_logs).unwrap();
+        fs::write(single_logs.join("transcript.jsonl"), "not-json\n").unwrap();
+
+        // Larger fresh transcript_full.jsonl: selected by metadata alone.
+        let both_logs = home
+            .join(".gemini/antigravity/brain/22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb/.system_generated/logs");
+        fs::create_dir_all(&both_logs).unwrap();
+        fs::write(both_logs.join("transcript.jsonl"), "not-json-short\n").unwrap();
+        fs::write(
+            both_logs.join("transcript_full.jsonl"),
+            "not-json-much-longer-mirror-payload\n",
+        )
+        .unwrap();
+
+        // Strictly smaller transcript_full.jsonl: falls back to step-set comparison.
+        let partial_full_logs = home
+            .join(".gemini/antigravity/brain/33333333-cccc-cccc-cccc-cccccccccccc/.system_generated/logs");
+        fs::create_dir_all(&partial_full_logs).unwrap();
+        let step1 = antigravity_usage_line(1, 10, 1).to_string();
+        let step2 = antigravity_usage_line(2, 20, 2).to_string();
+        fs::write(
+            partial_full_logs.join("transcript.jsonl"),
+            format!("{step1}\n{step2}\n"),
+        )
+        .unwrap();
+        fs::write(
+            partial_full_logs.join("transcript_full.jsonl"),
+            format!("{step1}\n"),
+        )
+        .unwrap();
+
+        let files = source_files(&home, "antigravity");
+        assert!(files.contains(&single_logs.join("transcript.jsonl")));
+        assert!(files.contains(&both_logs.join("transcript_full.jsonl")));
+        assert!(!files.contains(&both_logs.join("transcript.jsonl")));
+        assert!(files.contains(&partial_full_logs.join("transcript.jsonl")));
+        assert!(!files.contains(&partial_full_logs.join("transcript_full.jsonl")));
         fs::remove_dir_all(home).unwrap();
     }
 

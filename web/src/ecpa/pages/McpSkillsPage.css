@@ -925,7 +925,6 @@
       z-index: 1000;
       display: flex;
       justify-content: flex-end;
-      backdrop-filter: blur(2px);
     }
 
     .skill-detail-desktop-wrapper .skill-detail-panel {
@@ -1334,7 +1333,7 @@
       color-mix(in srgb, var(--text-primary) 6%, transparent) 50%,
       transparent 100%
     );
-    animation: mcpShimmer 1.8s ease-in-out infinite;
+    animation: mcpShimmer 1.4s ease-in-out 2 forwards;
   }
 
   .mcp-skeleton-card {

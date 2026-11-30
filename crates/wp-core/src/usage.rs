@@ -356,7 +356,9 @@ pub(crate) fn open_external_sqlite_readonly(db_path: &Path) -> Option<Connection
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         if let Ok(conn) = Connection::open_with_flags(db_path, flags) {
             let _ = conn.busy_timeout(Duration::from_millis(250));
-            let _ = conn.execute_batch("PRAGMA query_only = ON;");
+            let _ = conn.execute_batch(
+                "PRAGMA query_only = ON; PRAGMA mmap_size = 0; PRAGMA cache_size = -4096; PRAGMA temp_store = FILE;",
+            );
             if probe_sqlite_readable(&conn) {
                 return Some(conn);
             }
@@ -371,7 +373,9 @@ pub(crate) fn open_external_sqlite_readonly(db_path: &Path) -> Option<Connection
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    let _ = conn.execute_batch(
+        "PRAGMA query_only = ON; PRAGMA mmap_size = 0; PRAGMA cache_size = -4096; PRAGMA temp_store = FILE;",
+    );
     if probe_sqlite_readable(&conn) {
         Some(conn)
     } else {
@@ -421,6 +425,55 @@ fn percent_encode_uri_path(s: &str) -> String {
     out
 }
 
+fn load_cpa_model_prices(conn: &Connection, prices: &mut HashMap<String, ModelPrice>) {
+    if !sqlite_has_table(conn, "model_prices") {
+        return;
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT
+            COALESCE(model, ''),
+            COALESCE(prompt_per_1m, 0.0),
+            COALESCE(completion_per_1m, 0.0),
+            COALESCE(cache_per_1m, 0.0),
+            COALESCE(cache_read_per_1m, 0.0),
+            COALESCE(cache_creation_per_1m, 0.0),
+            COALESCE(cache_read_configured, 0)
+         FROM model_prices",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            let model: String = row.get(0)?;
+            let prompt: f64 = row.get(1)?;
+            let completion: f64 = row.get(2)?;
+            let cache_fallback: f64 = row.get(3)?;
+            let cache_read: f64 = row.get(4)?;
+            let cache_create: f64 = row.get(5)?;
+            let cache_read_cfg: i64 = row.get(6)?;
+            Ok((
+                model,
+                ModelPrice {
+                    prompt_per_1m: sanitize_rate(prompt),
+                    completion_per_1m: sanitize_rate(completion),
+                    cache_read_per_1m: if cache_read_cfg != 0 || cache_read > 0.0 {
+                        sanitize_rate(cache_read)
+                    } else {
+                        sanitize_rate(cache_fallback)
+                    },
+                    cache_creation_per_1m: sanitize_rate(cache_create),
+                },
+            ))
+        }) {
+            for row in rows.flatten() {
+                let (model, price) = row;
+                let trimmed = model.trim();
+                if !trimmed.is_empty() {
+                    prices.insert(trimmed.to_ascii_lowercase(), price.clone());
+                    prices.insert(trimmed.to_string(), price);
+                }
+            }
+        }
+    }
+}
+
 fn read_cpa_usage_db(
     db_path: &Path,
     cutoff_ms: Option<i64>,
@@ -431,51 +484,7 @@ fn read_cpa_usage_db(
         return false;
     };
 
-    if sqlite_has_table(&conn, "model_prices") {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT
-                COALESCE(model, ''),
-                COALESCE(prompt_per_1m, 0.0),
-                COALESCE(completion_per_1m, 0.0),
-                COALESCE(cache_per_1m, 0.0),
-                COALESCE(cache_read_per_1m, 0.0),
-                COALESCE(cache_creation_per_1m, 0.0),
-                COALESCE(cache_read_configured, 0)
-             FROM model_prices",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |row| {
-                let model: String = row.get(0)?;
-                let prompt: f64 = row.get(1)?;
-                let completion: f64 = row.get(2)?;
-                let cache_fallback: f64 = row.get(3)?;
-                let cache_read: f64 = row.get(4)?;
-                let cache_create: f64 = row.get(5)?;
-                let cache_read_cfg: i64 = row.get(6)?;
-                Ok((
-                    model,
-                    ModelPrice {
-                        prompt_per_1m: sanitize_rate(prompt),
-                        completion_per_1m: sanitize_rate(completion),
-                        cache_read_per_1m: if cache_read_cfg != 0 || cache_read > 0.0 {
-                            sanitize_rate(cache_read)
-                        } else {
-                            sanitize_rate(cache_fallback)
-                        },
-                        cache_creation_per_1m: sanitize_rate(cache_create),
-                    },
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let (model, price) = row;
-                    let trimmed = model.trim();
-                    if !trimmed.is_empty() {
-                        prices.insert(trimmed.to_ascii_lowercase(), price.clone());
-                        prices.insert(trimmed.to_string(), price);
-                    }
-                }
-            }
-        }
-    }
+    load_cpa_model_prices(&conn, prices);
 
     if !sqlite_has_table(&conn, "usage_events") {
         return false;
@@ -1226,10 +1235,7 @@ pub(crate) fn collect_model_roi_metrics(
         let Some(conn) = open_external_sqlite_readonly(&usage_db) else {
             continue;
         };
-        if sqlite_has_table(&conn, "model_prices") {
-            let mut dummy = UsageAccumulator::default();
-            let _ = read_cpa_usage_db(&usage_db, cutoff_ms, &mut dummy, &mut prices);
-        }
+        load_cpa_model_prices(&conn, &mut prices);
         if !sqlite_has_table(&conn, "usage_events") {
             continue;
         }

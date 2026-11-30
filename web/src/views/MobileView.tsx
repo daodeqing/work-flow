@@ -448,7 +448,46 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
   useEffect(() => {
     void loadData();
     const es = new EventSource('/api/v1/events');
-    const handler = () => void loadData();
+    let timer: number | null = null;
+    let pendingRefresh = false;
+
+    const scheduleRefresh = () => {
+      if (document.hidden) {
+        pendingRefresh = true;
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+        }
+        return;
+      }
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (document.hidden) {
+          pendingRefresh = true;
+          return;
+        }
+        void loadData();
+      }, 1200);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (timer !== null) {
+          window.clearTimeout(timer);
+          timer = null;
+          pendingRefresh = true;
+        }
+        return;
+      }
+      if (pendingRefresh) {
+        pendingRefresh = false;
+        void loadData();
+      }
+    };
+
     for (const evt of [
       'idea_created',
       'project_updated',
@@ -456,10 +495,15 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
       'handoff_created',
       'sync_completed',
     ]) {
-      es.addEventListener(evt, handler);
+      es.addEventListener(evt, scheduleRefresh);
     }
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       es.close();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (timer !== null) {
+        window.clearTimeout(timer);
+      }
     };
   }, [loadData]);
 

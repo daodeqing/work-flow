@@ -14,8 +14,8 @@ use crate::dto::intelligence::{
 use crate::dto::projects::ListProjectsQuery;
 use crate::dto::workbench::{SkillWorkbenchDetailQuery, SkillWorkbenchListQuery};
 use crate::error::{WpError, WpResult};
-use crate::habits::{load_session_intel_rows, match_workspace_to_project};
-use crate::projects::list_projects;
+use crate::habits::{load_session_intel_rows, ProjectPathMatcher};
+use crate::projects::list_projects_raw;
 use crate::skill_workbench::{get_workbench_skill_detail, list_workbench_skills, PRIMARY_CLIENTS};
 
 const ANTIGRAVITY_CAP_BYTES: usize = 24 * 1024;
@@ -255,7 +255,8 @@ pub fn compute_skill_audit_overview(
     roots: &ResolvedClientRoots,
 ) -> WpResult<SkillAuditOverviewDto> {
     let wb = list_workbench_skills(data_root, roots, SkillWorkbenchListQuery::default())?;
-    let projects = list_projects(conn, 7, ListProjectsQuery::default())?;
+    let projects = list_projects_raw(conn, 7, ListProjectsQuery::default())?;
+    let mut proj_matcher = ProjectPathMatcher::new(&projects);
     let sessions = load_session_intel_rows(conn)?;
 
     let now = Utc::now();
@@ -282,7 +283,8 @@ pub fn compute_skill_audit_overview(
             .as_deref()
             .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
             .map(|d| d.with_timezone(&Utc));
-        let proj_name = match_workspace_to_project(s.workspace_path.as_deref(), &projects)
+        let proj_name = proj_matcher
+            .match_workspace(s.workspace_path.as_deref())
             .map(|p| p.name.clone());
 
         for slug in &s.skills_used {

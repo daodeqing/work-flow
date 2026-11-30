@@ -174,6 +174,7 @@ export function SettingsView({
     let active = true;
     const intervalMs = Math.max(2000, (ghFlow.interval_sec || 3) * 1000);
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void hubApi
         .getGitHubOAuthStatus(ghFlow.flow_id)
         .then((next) => {

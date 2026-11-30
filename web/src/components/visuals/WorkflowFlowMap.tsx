@@ -449,13 +449,19 @@ export function WorkflowFlowMap({
     let rafId = 0;
     let phase = 0;
     let lastTime = performance.now();
+    // Only animate particles during active pointer hover or a finite refresh pulse burst.
+    // At rest (no hover and no refresh pulse), render once statically for strictly 0.0% idle GPU/CPU!
+    const shouldAnimateNow = () =>
+      !reduced &&
+      !document.hidden &&
+      (hoveredNode !== null || pulseBoostRef.current > 0.01);
 
-    const draw = (now: number) => {
+    const drawFrame = (now: number, animatedFrame: boolean) => {
       if (disposed) return;
       const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
       lastTime = now;
 
-      if (!reduced && !document.hidden) {
+      if (animatedFrame) {
         phase = (phase + dt * 0.42) % 1000;
         pulseBoostRef.current = Math.max(0, pulseBoostRef.current - dt * 1.4);
       }
@@ -528,8 +534,8 @@ export function WorkflowFlowMap({
           ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y);
           ctx.stroke();
 
-          // Moving luminous particle on active or hovered lines
-          if (!reduced && (highlighted || (!dimmed && edge.animated))) {
+          // Moving luminous particle ONLY during active hover or finite refresh burst
+          if (animatedFrame && (highlighted || (!dimmed && edge.animated))) {
             const t = (phase + idx * 0.19) % 1;
             const pt = evalCubicBezier(p0, cp1, cp2, p3, t);
             const r = highlighted ? 3.2 : 2.3 + pulseBoostRef.current * 1.1;
@@ -546,17 +552,43 @@ export function WorkflowFlowMap({
       }
 
       ctx.restore();
-      if (!reduced) {
-        rafId = window.requestAnimationFrame(draw);
+    };
+
+    const tick = (now: number) => {
+      rafId = 0;
+      if (disposed) return;
+      const animateThisFrame = shouldAnimateNow();
+      drawFrame(now, animateThisFrame);
+      if (shouldAnimateNow()) {
+        rafId = window.requestAnimationFrame(tick);
+      } else if (animateThisFrame) {
+        // Settle cleanly onto crisp static topology without lingering particles
+        drawFrame(now, false);
       }
     };
 
-    draw(performance.now());
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        return;
+      }
+      lastTime = performance.now();
+      if (!rafId) {
+        tick(lastTime);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    tick(lastTime);
     return () => {
       disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [edges, highlightSets, reduced, stageSize.height, stageSize.width]);
+  }, [edges, highlightSets, hoveredNode, reduced, refreshPulseKey, stageSize.height, stageSize.width]);
 
   const shippedStats = shippedPulse?.stats;
   const shippedTotal =

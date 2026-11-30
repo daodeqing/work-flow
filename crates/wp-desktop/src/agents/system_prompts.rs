@@ -386,6 +386,13 @@ pub(crate) fn agent_effective_loopback_origin(client_id: &str, core_port: u16) -
 }
 
 pub(crate) fn restore_agent_prompt_proxies(app: tauri::AppHandle) {
+    let has_active_rules = PROMPT_STATE
+        .lock()
+        .map(|guard| guard.clients.values().any(|cfg| cfg.has_active_rules()))
+        .unwrap_or(false);
+    if !has_active_rules {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let _op = PROMPT_PROXY_OP_LOCK.lock().await;
         // Start-up restoration must obey the same rule as the editor: a TLS kernel never gets

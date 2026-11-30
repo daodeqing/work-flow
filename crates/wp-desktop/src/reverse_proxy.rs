@@ -872,6 +872,25 @@ impl ReverseProxyManagerState {
         })
     }
 
+    pub(crate) fn shutdown(&self) {
+        let (shutdown_tx, server_task) = {
+            let Ok(mut guard) = self.inner.lock() else {
+                return;
+            };
+            guard.running = false;
+            guard.listening = None;
+            guard.target = None;
+            guard.listener = None;
+            (guard.shutdown_tx.take(), guard.server_task.take())
+        };
+        if let Some(tx) = shutdown_tx {
+            let _ = tx.send(());
+        }
+        if let Some(task) = server_task {
+            task.abort();
+        }
+    }
+
     #[cfg(test)]
     pub async fn stop(&self) -> Result<ReverseProxyState, String> {
         let _operation = self.operation.lock().await;

@@ -2525,7 +2525,6 @@ textarea:focus-visible {
   place-items: center;
   padding: 20px;
   background: var(--theme-scrim);
-  backdrop-filter: blur(3px);
 }
 
 .config-dialog {
@@ -2660,7 +2659,6 @@ textarea:focus-visible {
   place-items: center;
   padding: 24px;
   background: var(--theme-scrim);
-  backdrop-filter: blur(4px);
 }
 
 .close-dialog {
@@ -3406,7 +3404,7 @@ textarea:focus-visible {
 }
 
 .spin {
-  animation: spin 0.9s linear infinite;
+  animation: spin 0.9s linear 2;
 }
 
 @keyframes spin {
@@ -3572,7 +3570,6 @@ textarea:focus-visible {
   place-items: center;
   padding: 24px;
   background: var(--theme-scrim);
-  backdrop-filter: blur(4px);
 }
 
 .model-discovery-dialog {
@@ -9906,7 +9903,7 @@ textarea:focus-visible {
 }
 
 .usage-pricing-sync-spin {
-  animation: usage-pricing-spin 900ms linear infinite;
+  animation: usage-pricing-spin 900ms linear 2;
 }
 
 @keyframes usage-pricing-spin {
@@ -11107,7 +11104,6 @@ textarea:focus-visible {
   place-items: center;
   padding: 24px;
   background: var(--theme-scrim);
-  backdrop-filter: blur(3px);
 }
 
 .install-dialog {
@@ -11201,7 +11197,9 @@ textarea:focus-visible {
 
 .install-progress-track.unknown.is-running .install-progress-fill {
   visibility: visible;
-  animation: install-progress-slide 1.1s ease-in-out infinite;
+  width: 100%;
+  opacity: 0.45;
+  animation: install-progress-slide 1.1s ease-in-out 2;
 }
 
 .install-progress-meta {

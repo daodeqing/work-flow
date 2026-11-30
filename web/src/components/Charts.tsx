@@ -182,9 +182,13 @@ export function StatusDistributionChart({
   const radius = 65;
   const circumference = 2 * Math.PI * radius;
 
+  const hasAnimatedDonutRef = useRef(false);
+
   useEffect(() => {
     const el = svgRef.current;
-    if (!el || prefersReducedMotion()) return;
+    if (!el || total <= 0 || hasAnimatedDonutRef.current) return;
+    hasAnimatedDonutRef.current = true;
+    if (prefersReducedMotion() || document.hidden) return;
     const segs = Array.from(el.querySelectorAll<SVGCircleElement>('.donut-seg-anim'));
     if (segs.length === 0) return;
     const anims = segs.map((seg, idx) => {
@@ -599,10 +603,16 @@ export function ActivityTimelineChart({
   }
   const displayHoveredDay = hoveredDay ?? lastHoveredDayRef.current;
 
-  // animejs v4 staggered SVG path draw-in for multi-client splines
+  const lastAnimatedFocusRef = useRef<string | null>(null);
+
+  // animejs v4 staggered SVG path draw-in on initial data load or user client-filter switch
+  // (never replays full draw-in on background SSE count updates)
   useEffect(() => {
     const svgEl = svgRef.current;
-    if (!svgEl || prefersReducedMotion() || clientSums.grandTotal === 0) return;
+    if (!svgEl || clientSums.grandTotal === 0) return;
+    if (lastAnimatedFocusRef.current === focusClient) return;
+    lastAnimatedFocusRef.current = focusClient;
+    if (prefersReducedMotion() || document.hidden) return;
     const paths = svgEl.querySelectorAll<SVGPathElement>('.spline-draw-path');
     if (paths.length === 0) return;
     const anim = animate(paths, {
@@ -623,10 +633,10 @@ export function ActivityTimelineChart({
 
   // Self-stopping ola physics loop for silky SVG crosshair + tooltip scrubbing
   const startScrubberLoop = useCallback(() => {
-    if (scrubberRafRef.current !== null) return;
+    if (scrubberRafRef.current !== null || document.hidden) return;
     const tick = () => {
       const sp = scrubberRef.current;
-      if (!sp) {
+      if (!sp || document.hidden) {
         scrubberRafRef.current = null;
         return;
       }

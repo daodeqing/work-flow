@@ -25,13 +25,13 @@ use crate::git::{inspect_status, run_git_bytes};
 use crate::github::get_cached_github_repo_snapshot;
 use crate::habits::{
     compute_workflow_habits_readonly, list_experience_cards, list_work_modes,
-    load_session_intel_rows, match_workspace_to_project,
+    load_session_intel_rows, ProjectPathMatcher,
 };
 use crate::handoffs::list_recent_handoffs;
 use crate::ideas::list_ideas;
 use crate::instruction_audit::audit_instructions;
 use crate::progress::list_project_milestones_by_id;
-use crate::projects::{list_projects, normalize_path_key, resolve_project};
+use crate::projects::{list_projects_raw, normalize_path_key, resolve_project};
 use crate::retro::generate_weekly_retro;
 use crate::sessions::truncate_chars;
 use crate::skill_intel::compute_skill_audit_overview;
@@ -143,7 +143,7 @@ fn build_project_brief_inner(
     conn: &Connection,
     proj: &ProjectDto,
     all_sessions: &[crate::habits::SessionIntelRow],
-    all_projects: &[ProjectDto],
+    proj_matcher: &mut ProjectPathMatcher<'_>,
 ) -> WpResult<ProjectAdvisorBriefDto> {
     let git_st = inspect_status(proj.local_path.as_deref()).ok();
     let worktrees = inspect_git_worktrees(proj.local_path.as_deref());
@@ -170,7 +170,7 @@ fn build_project_brief_inner(
     let mut silent_sessions = 0u32;
 
     for s in all_sessions {
-        let matched = match_workspace_to_project(s.workspace_path.as_deref(), all_projects);
+        let matched = proj_matcher.match_workspace(s.workspace_path.as_deref());
         if matched.is_none_or(|m| m.id != proj.id) {
             continue;
         }
@@ -424,9 +424,10 @@ pub fn build_project_advisor_brief(
     id_or_slug: &str,
 ) -> WpResult<ProjectAdvisorBriefDto> {
     let proj = resolve_project(conn, stale_days, id_or_slug)?;
-    let all_projects = list_projects(conn, stale_days, ListProjectsQuery::default())?;
+    let all_projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
+    let mut proj_matcher = ProjectPathMatcher::new(&all_projects);
     let sessions = load_session_intel_rows(conn)?;
-    build_project_brief_inner(conn, &proj, &sessions, &all_projects)
+    build_project_brief_inner(conn, &proj, &sessions, &mut proj_matcher)
 }
 
 pub fn build_portfolio_brief(
@@ -435,7 +436,8 @@ pub fn build_portfolio_brief(
     _roots: &ResolvedClientRoots,
     stale_days: u32,
 ) -> WpResult<PortfolioBriefDto> {
-    let projects = list_projects(conn, stale_days, ListProjectsQuery::default())?;
+    let projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
+    let mut proj_matcher = ProjectPathMatcher::new(&projects);
     let sessions = load_session_intel_rows(conn)?;
 
     let mut summaries = Vec::with_capacity(projects.len());
@@ -447,7 +449,7 @@ pub fn build_portfolio_brief(
         if proj.status == ProjectStatus::Archived {
             continue;
         }
-        let brief = build_project_brief_inner(conn, proj, &sessions, &projects)?;
+        let brief = build_project_brief_inner(conn, proj, &sessions, &mut proj_matcher)?;
         if brief.stalled {
             let action = if brief.completion_pct >= 70 || brief.open_prs_count > 0 {
                 "finish_sprint"

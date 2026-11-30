@@ -83,7 +83,7 @@ import {
 import { closePluginWebview } from './services/pluginWebview';
 import { getCpaConnection, type CpaConnection } from './services/remoteCpa';
 import { initializeUsagePreferences } from './services/usagePreferences';
-import { initializeWindowActivity } from './services/windowActivity';
+import { initializeWindowActivity, setEmbeddedHostActive } from './services/windowActivity';
 import {
   initializeTheme,
   initializeThemePreferences,
@@ -873,10 +873,17 @@ export function EcpaWorkspace(props: EcpaWorkspaceProps): JSX.Element {
   }, []);
 
   useEffect(() => {
+    setEmbeddedHostActive(props.active);
     if (props.active && ready) {
       reapplyActiveTheme();
     }
   }, [props.active, ready]);
+
+  useEffect(() => {
+    return () => {
+      setEmbeddedHostActive(false);
+    };
+  }, []);
 
   return (
     <div

@@ -525,7 +525,7 @@ export function LottieSyncBeacon({
   }, [animationData]);
 
   useEffect(() => {
-    if (pulseTrigger <= 0 || prefersReducedMotion()) return;
+    if (pulseTrigger <= 0 || prefersReducedMotion() || document.hidden) return;
     animRef.current?.goToAndPlay(0, true);
   }, [pulseTrigger]);
 

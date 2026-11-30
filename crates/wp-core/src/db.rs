@@ -16,6 +16,7 @@ const MIGRATION_0008_SQL: &str = include_str!("../migrations/0008_sessions_parse
 const MIGRATION_0009_SQL: &str = include_str!("../migrations/0009_project_milestones.sql");
 const MIGRATION_0010_SQL: &str = include_str!("../migrations/0010_github_integration.sql");
 const MIGRATION_0011_SQL: &str = include_str!("../migrations/0011_workflow_intelligence.sql");
+const MIGRATION_0012_SQL: &str = include_str!("../migrations/0012_sessions_perf_indexes.sql");
 
 pub fn open_connection(db_path: &Path) -> WpResult<Connection> {
     if let Some(parent) = db_path.parent() {
@@ -55,7 +56,10 @@ pub fn configure_pragmas(conn: &Connection) -> WpResult<()> {
         "
         PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
-        PRAGMA temp_store = MEMORY;
+        PRAGMA cache_size = -8192;
+        PRAGMA mmap_size = 0;
+        PRAGMA temp_store = FILE;
+        PRAGMA wal_autocheckpoint = 1000;
         ",
     )?;
     Ok(())
@@ -216,6 +220,19 @@ pub fn run_migrations(conn: &Connection) -> WpResult<()> {
                 [now],
             )?;
         }
+        let applied_m14: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 12",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m14 == 0 {
+            conn.execute_batch(MIGRATION_0012_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (12, '0012_sessions_perf_indexes', ?1)",
+                [now],
+            )?;
+        }
         Ok(())
     })();
 
@@ -311,4 +328,75 @@ pub fn is_cjk(ch: char) -> bool {
         || (0xAC00..=0xD7AF).contains(&cp)
         || (0xFF00..=0xFFEF).contains(&cp)
         || (0x20000..=0x2A6DF).contains(&cp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::open_connection;
+    use tempfile::TempDir;
+
+    #[test]
+    fn open_connection_sets_bounded_pragmas_and_covering_indexes() {
+        let tmp = TempDir::new().unwrap();
+        let conn = open_connection(&tmp.path().join("hub.db")).unwrap();
+
+        let cache_size: i64 = conn
+            .query_row("PRAGMA cache_size;", [], |r| r.get(0))
+            .unwrap();
+        let mmap_size: i64 = conn
+            .query_row("PRAGMA mmap_size;", [], |r| r.get(0))
+            .unwrap();
+        let temp_store: i64 = conn
+            .query_row("PRAGMA temp_store;", [], |r| r.get(0))
+            .unwrap();
+        let wal_auto: i64 = conn
+            .query_row("PRAGMA wal_autocheckpoint;", [], |r| r.get(0))
+            .unwrap();
+
+        assert_eq!(cache_size, -8192);
+        assert_eq!(mmap_size, 0);
+        assert_eq!(temp_store, 1); // FILE
+        assert_eq!(wal_auto, 1000);
+
+        let explain_meta: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN
+                 SELECT source_path, external_session_id, source_mtime, source_size, source_sha256,
+                        title, preview, parser_version, session_updated_at, message_count
+                 FROM sessions",
+                [],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            explain_meta.contains("COVERING INDEX idx_sessions_index_meta"),
+            "expected covering index for existing sessions map, got: {explain_meta}"
+        );
+
+        let explain_ws: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN
+                 SELECT client, workspace_path, session_updated_at, source_mtime, source_path
+                 FROM sessions",
+                [],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            explain_ws.contains("COVERING INDEX idx_sessions_workspace_stats"),
+            "expected covering index for workspace stats, got: {explain_ws}"
+        );
+
+        let explain_ver: String = conn
+            .query_row(
+                "EXPLAIN QUERY PLAN SELECT 1 FROM sessions WHERE parser_version < 4",
+                [],
+                |r| r.get::<_, String>(3),
+            )
+            .unwrap();
+        assert!(
+            explain_ver.contains("idx_sessions_parser_version"),
+            "expected parser_version index, got: {explain_ver}"
+        );
+    }
 }

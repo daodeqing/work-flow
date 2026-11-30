@@ -19,7 +19,9 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 const DEFAULT_DEBOUNCE_MS: u64 = 2000;
-const DEFAULT_STARTUP_DELAY_MS: u64 = 1200;
+const DEFAULT_STARTUP_DELAY_MS: u64 = 2500;
+const DEFAULT_AUTO_UPGRADE_BUDGET: usize = 30;
+const IDLE_ACTIVITY_SYNC_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
 struct WatchTarget {
@@ -38,6 +40,7 @@ enum WatchSignal {
 pub struct WatcherController {
     status: Mutex<WatcherStatusDto>,
     sync_lock: AsyncMutex<()>,
+    last_activity_sync: Mutex<Option<Instant>>,
 }
 
 impl WatcherController {
@@ -60,6 +63,7 @@ impl WatcherController {
                 last_error: None,
             }),
             sync_lock: AsyncMutex::new(()),
+            last_activity_sync: Mutex::new(None),
         }
     }
 
@@ -134,6 +138,17 @@ impl WatcherController {
         clients: Option<Vec<ClientSource>>,
         emit_if_unchanged: bool,
     ) -> Result<WatcherStatusDto, ApiError> {
+        self.run_incremental_sync_with_budget(state, clients, emit_if_unchanged, None)
+            .await
+    }
+
+    pub async fn run_incremental_sync_with_budget(
+        &self,
+        state: &AppState,
+        clients: Option<Vec<ClientSource>>,
+        emit_if_unchanged: bool,
+        max_upgrade_files: Option<usize>,
+    ) -> Result<WatcherStatusDto, ApiError> {
         let _guard = self.sync_lock.lock().await;
 
         let prev_unimported = {
@@ -148,14 +163,42 @@ impl WatcherController {
 
         let started = Instant::now();
         let index_res = state
-            .run_core(move |core| core.index_sessions(IndexSessionsRequest { clients }))
+            .run_core(move |core| {
+                core.index_sessions(IndexSessionsRequest {
+                    clients,
+                    max_upgrade_files,
+                })
+            })
             .await;
 
         let activity_res = match &index_res {
-            Ok(_) => {
-                state
-                    .run_core(|core| core.sync_tracked_projects_activity())
-                    .await
+            Ok(idx) => {
+                let activity_due = self
+                    .last_activity_sync
+                    .lock()
+                    .ok()
+                    .and_then(|g| *g)
+                    .is_none_or(|t| t.elapsed() >= IDLE_ACTIVITY_SYNC_MIN_INTERVAL);
+                let should_sync_activity = prev_total_syncs == 0
+                    || emit_if_unchanged
+                    || idx.indexed_files > 0
+                    || activity_due;
+                if should_sync_activity {
+                    let res = state
+                        .run_core(|core| core.sync_tracked_projects_activity())
+                        .await;
+                    if res.is_ok() {
+                        if let Ok(mut g) = self.last_activity_sync.lock() {
+                            *g = Some(Instant::now());
+                        }
+                    }
+                    res
+                } else {
+                    Ok(wp_core::project_discovery::ProjectActivitySyncOutcome {
+                        updated_projects: 0,
+                        unimported_projects_count: prev_unimported,
+                    })
+                }
             }
             Err(_) => Ok(Default::default()),
         };
@@ -335,13 +378,16 @@ pub fn start_auto_sync_watcher(state: AppState) -> RunningWatcher {
                 Ok(DebouncedEventBatch::Events(events)) => {
                     let mut clients: Vec<ClientSource> = Vec::new();
                     for ev in events {
-                        if should_ignore_path(&ev.path) {
+                        let Some((client, rel_path)) =
+                            classify_event_path(&ev.path, &targets_for_cb)
+                        else {
+                            continue;
+                        };
+                        if should_ignore_path(&rel_path) {
                             continue;
                         }
-                        if let Some(client) = classify_event_path(&ev.path, &targets_for_cb) {
-                            if !clients.contains(&client) {
-                                clients.push(client);
-                            }
+                        if !clients.contains(&client) {
+                            clients.push(client);
                         }
                     }
                     if clients.is_empty() {
@@ -418,7 +464,12 @@ pub fn start_auto_sync_watcher(state: AppState) -> RunningWatcher {
             };
             let _ = worker_state
                 .watcher
-                .run_incremental_sync(&worker_state, clients, false)
+                .run_incremental_sync_with_budget(
+                    &worker_state,
+                    clients,
+                    false,
+                    Some(DEFAULT_AUTO_UPGRADE_BUDGET),
+                )
                 .await;
         }
     }));
@@ -434,7 +485,12 @@ pub fn start_auto_sync_watcher(state: AppState) -> RunningWatcher {
             }
             let _ = startup_state
                 .watcher
-                .run_incremental_sync(&startup_state, None, false)
+                .run_incremental_sync_with_budget(
+                    &startup_state,
+                    None,
+                    false,
+                    Some(DEFAULT_AUTO_UPGRADE_BUDGET),
+                )
                 .await;
         })
     });
@@ -507,11 +563,6 @@ fn collect_watch_targets(roots: &ResolvedClientRoots) -> Vec<WatchTarget> {
             RecursiveMode::Recursive,
         );
         push_dir(
-            ag.join("conversations"),
-            ClientSource::Antigravity,
-            RecursiveMode::Recursive,
-        );
-        push_dir(
             ag.clone(),
             ClientSource::Antigravity,
             RecursiveMode::NonRecursive,
@@ -543,53 +594,93 @@ fn collect_watch_targets(roots: &ResolvedClientRoots) -> Vec<WatchTarget> {
 }
 
 pub(crate) fn should_ignore_path(path: &Path) -> bool {
+    if let Some(parent) = path.parent() {
+        let mut normal_idx = 0usize;
+        let is_unix_abs = !cfg!(windows) && path.is_absolute();
+        for comp in parent.components() {
+            if let std::path::Component::Normal(seg) = comp {
+                let seg_lower = seg.to_string_lossy().to_ascii_lowercase();
+                if matches!(
+                    seg_lower.as_str(),
+                    ".system_generated" | "scratch" | ".user_uploaded" | "node_modules" | ".git"
+                ) {
+                    return true;
+                }
+                if seg_lower == "tmp" && !(is_unix_abs && normal_idx == 0) {
+                    return true;
+                }
+                normal_idx += 1;
+            }
+        }
+    }
+
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return false;
+        return true;
     };
     let lower = name.to_ascii_lowercase();
-    lower.ends_with("-shm")
+    if lower.ends_with("-shm")
         || lower.ends_with(".tmp")
         || lower.ends_with(".lock")
         || lower.ends_with(".bak")
         || lower.ends_with(".part")
         || lower.ends_with(".crdownload")
         || lower.starts_with(".~")
+    {
+        return true;
+    }
+
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return true;
+    };
+    !matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "jsonl" | "zst" | "md" | "db" | "db-wal" | "json"
+    )
 }
 
-fn classify_event_path(path: &Path, targets: &[WatchTarget]) -> Option<ClientSource> {
+fn classify_event_path(path: &Path, targets: &[WatchTarget]) -> Option<(ClientSource, PathBuf)> {
     let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let norm = strip_verbatim_prefix(&canon).to_ascii_lowercase();
+    let clean_orig = strip_verbatim_prefix(&canon);
+    let norm = clean_orig.to_ascii_lowercase();
 
-    let mut best: Option<(usize, ClientSource)> = None;
+    let mut best: Option<(usize, ClientSource, PathBuf)> = None;
     for t in targets {
-        let base = strip_verbatim_prefix(&t.canon).to_ascii_lowercase();
-        let matched = if norm == base {
-            true
+        let base_orig = strip_verbatim_prefix(&t.canon);
+        let base = base_orig.to_ascii_lowercase();
+        let rel_opt = if norm == base {
+            Some(PathBuf::new())
         } else if let Some(rest) = norm.strip_prefix(&base) {
             let sep_ok = rest.starts_with('/') || rest.starts_with('\\');
             if !sep_ok {
-                false
-            } else if matches!(t.recursive, RecursiveMode::Recursive) {
-                true
+                None
             } else {
-                // NonRecursive: accept only direct child files of the watched dir
                 let inner = &rest[1..];
-                !inner.contains('/') && !inner.contains('\\')
+                if matches!(t.recursive, RecursiveMode::Recursive)
+                    || (!inner.contains('/') && !inner.contains('\\'))
+                {
+                    let rel_str = clean_orig.get(base_orig.len() + 1..).unwrap_or(inner);
+                    Some(PathBuf::from(rel_str))
+                } else {
+                    None
+                }
             }
         } else {
-            false
+            None
         };
 
-        if matched && best.is_none_or(|(len, _)| base.len() > len) {
-            best = Some((base.len(), t.client));
+        if let Some(rel) = rel_opt {
+            if best.as_ref().is_none_or(|(len, _, _)| base.len() > *len) {
+                best = Some((base.len(), t.client, rel));
+            }
         }
     }
-    best.map(|(_, client)| client)
+    best.map(|(_, client, rel)| (client, rel))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tempfile::TempDir;
 
     #[test]
     fn ignores_sqlite_shm_and_temp_artifacts_but_keeps_wal() {
@@ -602,5 +693,67 @@ mod tests {
             "conversation_summaries.db-wal"
         )));
         assert!(!should_ignore_path(Path::new("rollout-001.jsonl")));
+        assert!(!should_ignore_path(Path::new("rollout-001.jsonl.zst")));
+        assert!(!should_ignore_path(Path::new("uuid-123/task.md")));
+        assert!(!should_ignore_path(Path::new(
+            "uuid-123/task.md.metadata.json"
+        )));
+        assert!(!should_ignore_path(Path::new("conversation_summaries.db")));
+    }
+
+    #[test]
+    fn ignores_antigravity_system_generated_noisy_dirs_and_non_session_extensions() {
+        assert!(should_ignore_path(Path::new(
+            "brain/uuid-1/.system_generated/logs/transcript.jsonl"
+        )));
+        assert!(should_ignore_path(Path::new(
+            "C:\\Users\\LUO\\.gemini\\antigravity\\brain\\uuid-1\\.system_generated\\steps\\001\\output.json"
+        )));
+        assert!(should_ignore_path(Path::new(
+            "brain/uuid-1/scratch/draft.md"
+        )));
+        assert!(should_ignore_path(Path::new(
+            "brain/uuid-1/.user_uploaded/note.md"
+        )));
+        assert!(should_ignore_path(Path::new(
+            "brain/uuid-1/node_modules/pkg/readme.md"
+        )));
+        assert!(should_ignore_path(Path::new("brain/uuid-1/.git/HEAD.json")));
+        assert!(should_ignore_path(Path::new("brain/uuid-1/tmp/cache.json")));
+
+        // Non-session extensions & extensionless files must be ignored
+        assert!(should_ignore_path(Path::new("conversations/abc.pb")));
+        assert!(should_ignore_path(Path::new("brain/uuid-1/screenshot.png")));
+        assert!(should_ignore_path(Path::new("brain/uuid-1/debug.log")));
+        assert!(should_ignore_path(Path::new("brain/uuid-1/plain.txt")));
+        assert!(should_ignore_path(Path::new("brain/uuid-1/no_extension")));
+    }
+
+    #[test]
+    fn collect_watch_targets_excludes_antigravity_conversations_and_delays_startup() {
+        assert_eq!(DEFAULT_STARTUP_DELAY_MS, 2500);
+        assert_eq!(DEFAULT_AUTO_UPGRADE_BUDGET, 30);
+
+        let tmp = TempDir::new().unwrap();
+        let ag_root = tmp.path().join("antigravity");
+        std::fs::create_dir_all(ag_root.join("brain")).unwrap();
+        std::fs::create_dir_all(ag_root.join("conversations")).unwrap();
+
+        let roots = ResolvedClientRoots {
+            antigravity_root: Some(ag_root.clone()),
+            ..Default::default()
+        };
+        let targets = collect_watch_targets(&roots);
+        assert!(targets
+            .iter()
+            .any(|t| t.path == ag_root.join("brain")
+                && matches!(t.recursive, RecursiveMode::Recursive)));
+        assert!(targets
+            .iter()
+            .any(|t| t.path == ag_root && matches!(t.recursive, RecursiveMode::NonRecursive)));
+        assert!(
+            !targets.iter().any(|t| t.path.ends_with("conversations")),
+            "antigravity/conversations must not be watched"
+        );
     }
 }

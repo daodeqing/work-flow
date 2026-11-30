@@ -17,9 +17,9 @@ use crate::dto::intelligence::{
 use crate::dto::mcp::{MemorySearchScope, SearchMemoryInput};
 use crate::dto::projects::ListProjectsQuery;
 use crate::error::{WpError, WpResult};
-use crate::habits::{compute_workflow_habits_readonly, match_workspace_to_project};
+use crate::habits::{compute_workflow_habits_readonly, ProjectPathMatcher};
 use crate::ideas::list_ideas;
-use crate::projects::{list_projects, resolve_project};
+use crate::projects::{list_projects_raw, resolve_project};
 use crate::relay_sync::{collect_sensitive_paths, sanitize_for_relay_counted};
 use crate::search::search_memory;
 use crate::sessions::truncate_chars;
@@ -31,7 +31,7 @@ pub fn distill_friction_patterns(
 ) -> WpResult<FrictionReportDto> {
     let clamped = limit_sessions.clamp(5, 200) as i64;
     let mut stmt = conn.prepare(
-        "SELECT id, client, body_text
+        "SELECT id, client, substr(body_text, 1, 65536)
          FROM sessions
          ORDER BY COALESCE(session_updated_at, indexed_at) DESC
          LIMIT ?1",
@@ -150,7 +150,7 @@ pub fn distill_friction_patterns(
 }
 
 pub fn compute_idea_radar(conn: &Connection, stale_days: u32) -> WpResult<IdeaRadarResponseDto> {
-    let projects = list_projects(conn, stale_days, ListProjectsQuery::default())?;
+    let projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
     let ideas = list_ideas(
         conn,
         crate::dto::ideas::ListIdeasQuery {
@@ -278,7 +278,8 @@ pub fn search_session_snippets(
     query: SnippetSearchQuery,
 ) -> WpResult<Vec<SessionSnippetHitDto>> {
     let limit = query.limit.unwrap_or(30).clamp(1, 100);
-    let projects = list_projects(conn, 7, ListProjectsQuery::default())?;
+    let projects = list_projects_raw(conn, 7, ListProjectsQuery::default())?;
+    let mut proj_matcher = ProjectPathMatcher::new(&projects);
     let q_lower = query.q.trim().to_ascii_lowercase();
     let lang_filter = query
         .language
@@ -341,8 +342,9 @@ pub fn search_session_snippets(
             continue;
         }
         let client = ClientSource::from_db_str(&client_str).unwrap_or(ClientSource::Manual);
-        let project_name =
-            match_workspace_to_project(ws.as_deref(), &projects).map(|p| p.name.clone());
+        let project_name = proj_matcher
+            .match_workspace(ws.as_deref())
+            .map(|p| p.name.clone());
         hits.push(SessionSnippetHitDto {
             id,
             session_id,
@@ -372,7 +374,7 @@ pub fn sanitize_text_with_paths(text: &str, sensitive_paths: &[String]) -> Sanit
 }
 
 pub fn sanitize_text(conn: &Connection, data_root: &Path, text: &str) -> SanitizeTextResponse {
-    let projects = list_projects(conn, 7, ListProjectsQuery::default()).unwrap_or_default();
+    let projects = list_projects_raw(conn, 7, ListProjectsQuery::default()).unwrap_or_default();
     let mut paths = collect_sensitive_paths(data_root, &projects);
     if let Some(home) = system_home_dir() {
         let hs = home.to_string_lossy().into_owned();

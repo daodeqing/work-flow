@@ -338,6 +338,7 @@ fn skipped_mirror_is_covered(
     session: &str,
     path: &str,
     seen: &BTreeSet<String>,
+    steps_cache: &mut HashMap<String, Option<BTreeSet<u64>>>,
 ) -> bool {
     if seen
         .iter()
@@ -350,9 +351,13 @@ fn skipped_mirror_is_covered(
     };
     canonical.get(session).is_some_and(|keys| {
         keys.iter().any(|key| {
-            antigravity_key_path(key)
-                .and_then(|candidate| antigravity_covered_steps(Path::new(candidate)))
-                .is_some_and(|steps| steps.is_superset(&own))
+            antigravity_key_path(key).is_some_and(|candidate| {
+                steps_cache
+                    .entry(candidate.to_string())
+                    .or_insert_with(|| antigravity_covered_steps(Path::new(candidate)))
+                    .as_ref()
+                    .is_some_and(|steps| steps.is_superset(&own))
+            })
         })
     })
 }
@@ -417,6 +422,7 @@ fn remove_antigravity_duplicate_rows(
         return Ok(());
     }
     let mut old_by_session: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut covered_steps_cache: HashMap<String, Option<BTreeSet<u64>>> = HashMap::new();
     for key in existing.keys() {
         if seen.contains(key) {
             continue;
@@ -441,7 +447,7 @@ fn remove_antigravity_duplicate_rows(
             continue;
         };
         let superseded = readable_key_for_path(path, seen, ready, failed).is_some()
-            || skipped_mirror_is_covered(&canonical, &session, path, seen);
+            || skipped_mirror_is_covered(&canonical, &session, path, seen, &mut covered_steps_cache);
         if !superseded {
             old_by_session.entry(session).or_default().push(key.clone());
             continue;

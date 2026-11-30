@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
@@ -453,9 +454,37 @@ fn should_include_legacy(roots: &ResolvedClientRoots, include_legacy: Option<boo
     }
 }
 
+type DiscoveryPathMap = HashMap<String, (String, Option<String>)>;
+
+thread_local! {
+    static DISCOVERY_PATH_CACHE: RefCell<Option<DiscoveryPathMap>> =
+        const { RefCell::new(None) };
+}
+
+struct ScopedDiscoveryPathCache {
+    prev: Option<DiscoveryPathMap>,
+}
+
+impl ScopedDiscoveryPathCache {
+    fn enter() -> Self {
+        let prev = DISCOVERY_PATH_CACHE.with(|cell| cell.borrow_mut().replace(HashMap::new()));
+        Self { prev }
+    }
+}
+
+impl Drop for ScopedDiscoveryPathCache {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        DISCOVERY_PATH_CACHE.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
 pub(crate) fn collect_live_14d_client_chats(
     roots: &ResolvedClientRoots,
 ) -> BTreeMap<String, BTreeMap<ClientSource, i64>> {
+    let _cache_guard = ScopedDiscoveryPathCache::enter();
     let now = Utc::now();
     let day_14_keys: HashSet<String> = last_n_day_keys(now, 14).into_iter().collect();
     let filter_temp_subdirs = roots.use_system_defaults;
@@ -496,6 +525,7 @@ fn discover_internal(
     roots: &ResolvedClientRoots,
     include_legacy_opt: Option<bool>,
 ) -> WpResult<DiscoveryBundle> {
+    let _cache_guard = ScopedDiscoveryPathCache::enter();
     let now = Utc::now();
     let include_legacy = should_include_legacy(roots, include_legacy_opt);
     let filter_temp_subdirs = roots.use_system_defaults;
@@ -735,12 +765,37 @@ fn record_project(
     if display.is_empty() {
         return None;
     }
-    let canon = normalize_path_key(&display);
+
+    let (canon, cached_preferred) = DISCOVERY_PATH_CACHE
+        .with(|cell| {
+            if let Some(ref map) = *cell.borrow() {
+                if let Some((c, pref)) = map.get(&display) {
+                    return Some((c.clone(), pref.clone()));
+                }
+            }
+            None
+        })
+        .unwrap_or_else(|| {
+            let c = normalize_path_key(&display);
+            let pref = if c.is_empty() || is_noise_path(&c, filter_temp_subdirs) {
+                None
+            } else {
+                Some(resolve_preferred_display_path(&display))
+            };
+            DISCOVERY_PATH_CACHE.with(|cell| {
+                if let Some(ref mut map) = *cell.borrow_mut() {
+                    map.insert(display.clone(), (c.clone(), pref.clone()));
+                }
+            });
+            (c, pref)
+        });
+
     if canon.is_empty() || is_noise_path(&canon, filter_temp_subdirs) {
         return None;
     }
 
-    let preferred_display = resolve_preferred_display_path(&display);
+    let preferred_display =
+        cached_preferred.unwrap_or_else(|| resolve_preferred_display_path(&display));
     let entry = acc_map
         .entry(canon.clone())
         .or_insert_with(|| ProjectAccum {

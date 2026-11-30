@@ -762,6 +762,9 @@ fn emit_current_core_status(app: &tauri::AppHandle, process_state: &CoreProcessS
 #[tauri::command]
 pub(crate) async fn start_core_process(app: tauri::AppHandle) -> Result<CoreStatus, String> {
     let status = run_core_command(app.clone(), start_core_process_with_state).await?;
+    if status.running && status.managed {
+        crate::ensure_owned_core_daemons_started(&app);
+    }
     emit_core_status(&app, &status);
     Ok(status)
 }
@@ -800,6 +803,9 @@ pub(crate) fn stop_core_process_with_state(
 #[tauri::command]
 pub(crate) async fn restart_core_process(app: tauri::AppHandle) -> Result<CoreStatus, String> {
     let status = run_core_command(app.clone(), restart_core_process_with_state).await?;
+    if status.running && status.managed {
+        crate::ensure_owned_core_daemons_started(&app);
+    }
     emit_core_status(&app, &status);
     Ok(status)
 }
@@ -1840,6 +1846,11 @@ pub(crate) fn start_core_process_inner(
     let existing_process_ids = find_core_process_ids(&binary_path);
     if process_state.managed_pid().is_some() || !existing_process_ids.is_empty() {
         if !existing_process_ids.is_empty() {
+            if is_standalone_ecpa_running() {
+                return Err(
+                    "CPA kernel is already running under standalone EasyCLIProxyAPI".to_string(),
+                );
+            }
             process_state.adopt_process_ids(&binary_path, existing_process_ids)?;
         }
         return Err("CPA kernel is already running".to_string());
@@ -2048,6 +2059,37 @@ mod core_startup_tests {
         drop(server);
         assert!(bound.lock().unwrap().is_some());
     }
+
+    #[test]
+    fn standalone_ecpa_process_detection_distinguishes_workflow_binary() {
+        assert!(is_standalone_ecpa_process_name("EasyCLIProxyAPI.exe"));
+        assert!(is_standalone_ecpa_process_name("easycliproxyapi.exe"));
+        assert!(is_standalone_ecpa_process_name("EasyCLIProxyAPI"));
+        assert!(!is_standalone_ecpa_process_name("WorkPlatform.exe"));
+        assert!(!is_standalone_ecpa_process_name("cli-proxy-api.exe"));
+    }
+
+    #[test]
+    fn external_core_listener_probe_detects_bound_loopback_port() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut config = GuiConfigFile::default();
+        config.host = "127.0.0.1".to_string();
+        config.port = port;
+        assert!(is_external_core_listening(&config));
+        drop(listener);
+        assert!(!is_external_core_listening(&config));
+        config.port = 0;
+        assert!(!is_external_core_listening(&config));
+    }
+
+    #[test]
+    fn shutdown_managed_core_is_noop_when_workflow_does_not_own_a_core() {
+        let process_state = CoreProcessState::new(false);
+        let gui_config_state = GuiConfigState::new(GuiConfigFile::default());
+        shutdown_managed_core(&process_state, &gui_config_state);
+        assert!(process_state.managed_pid().is_none());
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -2139,6 +2181,12 @@ pub(crate) fn stop_core_processes(process_state: &CoreProcessState, include_untr
         .map(|process| process.process_id)
         .collect::<Vec<_>>();
     if let Some(install_dir) = include_untracked.then(core_install_dir).and_then(Result::ok) {
+        if !stopped_any && process_ids.is_empty() && is_standalone_ecpa_running() {
+            return Err(
+                "CPA kernel is managed by standalone EasyCLIProxyAPI; stop it there instead"
+                    .to_string(),
+            );
+        }
         if let Some(binary_path) = find_core_binary(&install_dir) {
             process_ids.extend(find_core_process_ids(&binary_path));
         }
@@ -2661,6 +2709,98 @@ pub(crate) fn normalize_version(version: &str) -> String {
     }
 }
 
+pub(crate) fn is_standalone_ecpa_process_name(image_name: &str) -> bool {
+    let trimmed = image_name.trim();
+    trimmed.eq_ignore_ascii_case("EasyCLIProxyAPI.exe")
+        || trimmed.eq_ignore_ascii_case("EasyCLIProxyAPI")
+}
+
+#[cfg(test)]
+pub(crate) fn is_standalone_ecpa_running() -> bool {
+    false
+}
+
+#[cfg(all(not(test), windows))]
+pub(crate) fn is_standalone_ecpa_running() -> bool {
+    use std::{ffi::OsString, mem, os::windows::ffi::OsStringExt};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+
+    let current_pid = std::process::id();
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return false;
+    }
+
+    let mut entry = unsafe { mem::zeroed::<PROCESSENTRY32W>() };
+    entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut found = false;
+    if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
+        loop {
+            if entry.th32ProcessID != 0 && entry.th32ProcessID != current_pid {
+                let name_length = entry
+                    .szExeFile
+                    .iter()
+                    .position(|character| *character == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let image_name = OsString::from_wide(&entry.szExeFile[..name_length]);
+                if is_standalone_ecpa_process_name(&image_name.to_string_lossy()) {
+                    found = true;
+                    break;
+                }
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
+                break;
+            }
+        }
+    }
+    unsafe { CloseHandle(snapshot) };
+    found
+}
+
+#[cfg(all(not(test), not(windows)))]
+pub(crate) fn is_standalone_ecpa_running() -> bool {
+    let current_pid = std::process::id();
+    Command::new("pgrep")
+        .args(["-x", "EasyCLIProxyAPI"])
+        .output()
+        .ok()
+        .is_some_and(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .filter_map(|line| line.trim().parse::<u32>().ok())
+                .any(|pid| pid != current_pid)
+        })
+}
+
+pub(crate) fn is_external_core_listening(config: &GuiConfigFile) -> bool {
+    if config.port == 0 {
+        return false;
+    }
+    let Ok(address) = core_management_address(&config.host, config.port) else {
+        return false;
+    };
+    TcpStream::connect_timeout(&address, Duration::from_millis(120)).is_ok()
+}
+
+pub(crate) fn is_work_flow_owned_ecpa_dir() -> bool {
+    if env::var("WP_CPA_DATA_DIR")
+        .ok()
+        .is_some_and(|raw| !raw.trim().is_empty())
+    {
+        return true;
+    }
+    match (core_base_dir(), executable_dir()) {
+        (Ok(base), Ok(exe_dir)) => executable_paths_match(&base, &exe_dir),
+        _ => false,
+    }
+}
+
 pub(crate) fn is_core_running(binary_path: &Path) -> bool {
     !find_core_process_ids(binary_path).is_empty()
 }
@@ -2912,18 +3052,22 @@ pub(crate) fn shutdown_managed_core(
     process_state: &CoreProcessState,
     gui_config_state: &GuiConfigState,
 ) {
-    let was_running = process_state.managed_pid().is_some()
-        || core_install_dir()
-            .ok()
-            .and_then(|install_dir| find_core_binary(&install_dir))
-            .is_some_and(|binary_path| is_core_running(&binary_path));
-    if was_running && !process_state.preserve_on_exit.load(Ordering::Acquire) {
-        if let Err(error) = stop_core_process_inner(process_state) {
+    // Only stop a core process that Work Flow itself spawned or explicitly adopted.
+    // Never terminate an untracked external cli-proxy-api (such as one managed by
+    // standalone EasyCLIProxyAPI.exe) or overwrite its config.toml on exit.
+    let owns_core = process_state.managed_pid().is_some();
+    if !owns_core {
+        return;
+    }
+    if !process_state.preserve_on_exit.load(Ordering::Acquire) {
+        if let Err(error) = stop_core_processes(process_state, false) {
             eprintln!("Failed to stop CPA kernel on exit: {error}");
         }
     }
-    if let Err(error) = gui_config_state.set_run_on_startup(was_running) {
-        eprintln!("Failed to save kernel state before exit: {error}");
+    if is_work_flow_owned_ecpa_dir() && !is_standalone_ecpa_running() {
+        if let Err(error) = gui_config_state.set_run_on_startup(true) {
+            eprintln!("Failed to save kernel state before exit: {error}");
+        }
     }
 }
 

@@ -87,7 +87,7 @@
 }
 
 .agent-usage-spin {
-  animation: agent-usage-rotate 1s linear infinite;
+  animation: agent-usage-rotate 900ms cubic-bezier(0.22, 1, 0.36, 1) 2;
 }
 
 @keyframes agent-usage-rotate {

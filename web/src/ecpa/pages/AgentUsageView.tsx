@@ -37,6 +37,7 @@ import {
 import { buildModelRanking, cacheHitRate, periodChange, shareOf, sparklinePoints } from '../services/agentUsageCharts';
 import { loadAgentUsageRefreshInterval, shouldSyncAgentUsageOnOpen } from '../services/agentUsagePreferences';
 import { onAgentUsageSynced, onAgentUsageSyncProgress } from '../services/events';
+import { windowActivity } from '../services/windowActivity';
 import './AgentUsageView.css';
 
 type AgentUsageViewProps = {
@@ -159,12 +160,17 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: AgentUsageViewPr
   useEffect(() => {
     const disposers: (() => void)[] = [];
     let disposed = false;
+    let pendingReload = false;
     const keep = (promise: Promise<() => void>) => promise.then((unlisten) => {
       if (disposed) unlisten();
       else disposers.push(unlisten);
     }).catch(() => {});
     keep(onAgentUsageSyncProgress((event) => {
       if (!mountedRef.current) return;
+      if (!windowActivity.active()) {
+        pendingReload = true;
+        return;
+      }
       setSyncing(true);
       setProgress(event.payload);
       const now = Date.now();
@@ -174,10 +180,21 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: AgentUsageViewPr
       }
     }));
     keep(onAgentUsageSynced(() => {
+      if (!windowActivity.active()) {
+        pendingReload = true;
+        return;
+      }
       void loadReport().then(finishSync);
     }));
+    const stopActivity = windowActivity.subscribe(() => {
+      if (windowActivity.active() && pendingReload && mountedRef.current) {
+        pendingReload = false;
+        void loadReport().then(finishSync);
+      }
+    });
     return () => {
       disposed = true;
+      stopActivity();
       disposers.forEach((dispose) => dispose());
     };
   }, [finishSync, loadReport]);

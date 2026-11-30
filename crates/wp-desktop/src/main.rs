@@ -2610,6 +2610,31 @@ struct WpHubState {
     running: tokio::sync::Mutex<Option<wp_hub::RunningHub>>,
 }
 
+#[derive(Default)]
+struct EcpaDaemonsState {
+    core_daemons_started: AtomicBool,
+}
+
+pub(crate) fn ensure_owned_core_daemons_started(app: &tauri::AppHandle) {
+    let Some(daemons) = app.try_state::<EcpaDaemonsState>() else {
+        return;
+    };
+    if daemons.core_daemons_started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Err(error) =
+        configuration_watcher::start_configuration_file_watcher(app.clone())
+    {
+        eprintln!("Failed to start configuration file watcher: {error}");
+    }
+    network_proxy::start_monitor(app.clone());
+    core_recovery::start(app.clone());
+    let usage_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        usage::start_usage_collector(usage_app);
+    });
+}
+
 #[tauri::command]
 fn wp_get_hub_url(state: tauri::State<'_, WpHubState>) -> String {
     state.url.clone()
@@ -2688,14 +2713,23 @@ fn shutdown_wp_hub(app_handle: &tauri::AppHandle) {
     }
 }
 
+const WORKFLOW_WEBVIEW2_PROFILE_ID: &str = "com.workflow.desktop";
+
+#[cfg(any(target_os = "windows", test))]
+fn webview2_profile_dir(local_app_data: &Path) -> PathBuf {
+    local_app_data
+        .join(WORKFLOW_WEBVIEW2_PROFILE_ID)
+        .join("EBWebView")
+}
+
 #[cfg(target_os = "windows")]
 fn cleanup_stale_webview2_caches_before_launch() {
     let Some(local_app_data) = env::var_os("LOCALAPPDATA") else {
         return;
     };
-    let ebwebview_dir = PathBuf::from(local_app_data)
-        .join("com.cpa.gui")
-        .join("EBWebView");
+    // Strictly target Work Flow's isolated WebView2 profile; NEVER touch standalone
+    // EasyCLIProxyAPI's %LOCALAPPDATA%\com.cpa.gui\EBWebView caches.
+    let ebwebview_dir = webview2_profile_dir(Path::new(&local_app_data));
     let default_dir = ebwebview_dir.join("Default");
     if !default_dir.is_dir() {
         return;
@@ -2812,10 +2846,22 @@ fn main() {
         true
     });
     let remote_launch = remote_cpa.remote_launch;
+    let standalone_ecpa_running = !remote_launch && is_standalone_ecpa_running();
+    let owns_ecpa_dir = !remote_launch && is_work_flow_owned_ecpa_dir();
     let gui_config = if remote_launch {
         // Local startup can repair credentials and rewrite local CPA config.
         // A Remote session must not load that initialization path at all.
         app_settings::desktop_preferences_only().unwrap_or_default()
+    } else if standalone_ecpa_running || !owns_ecpa_dir {
+        // Coexist read-only with standalone EasyCLIProxyAPI or passively discovered ECPA
+        // directories so Work Flow never mutates standalone config.toml / config.yaml on launch.
+        match load_gui_config_readonly() {
+            Ok(config) => config,
+            Err(error) => {
+                eprintln!("Failed to read ECPA configuration read-only: {error}");
+                GuiConfigFile::default()
+            }
+        }
     } else {
         match load_or_create_gui_config() {
             Ok(config) => config,
@@ -2838,7 +2884,15 @@ fn main() {
     };
     let initial_window_size = configured_window_size(&gui_config);
     let initial_window_position = configured_window_position(&gui_config);
-    let start_hidden = !switch_start && !remote_launch && should_start_hidden(&gui_config);
+    let start_hidden = !switch_start
+        && !remote_launch
+        && !standalone_ecpa_running
+        && should_start_hidden(&gui_config);
+    let external_core_active =
+        !remote_launch && (standalone_ecpa_running || is_external_core_listening(&gui_config));
+    let auto_start_core = !remote_launch
+        && !external_core_active
+        && (switch_start || (owns_ecpa_dir && should_start_core_on_launch(&gui_config)));
 
     let context = tauri::generate_context!();
     #[cfg(target_os = "linux")]
@@ -2867,10 +2921,9 @@ fn main() {
         .manage(acp::AcpState::default())
         .manage(AppUpdateState::default())
         .manage(auto_update::AutoUpdateState::default())
+        .manage(EcpaDaemonsState::default())
         .manage(window_activity::WindowActivity::default())
-        .manage(CoreProcessState::new(
-            !remote_launch && (switch_start || should_start_core_on_launch(&gui_config)),
-        ))
+        .manage(CoreProcessState::new(auto_start_core))
         .manage(DeepSeekHarnessProcessState::default())
         .manage(usage::UsageCollectorState::default())
         .manage(agent_usage::AgentUsageState::default())
@@ -2976,9 +3029,10 @@ fn main() {
                     .snapshot()
                     .map(|config| config.close_behavior)
                     .unwrap_or(WindowsCloseBehavior::Exit);
-                let minimize_to_tray =
-                    matches!(close_behavior, WindowsCloseBehavior::MinimizeToTray)
-                        || wp_hub::cli::is_truthy_env("WP_DESKTOP_MINIMIZE_TO_TRAY");
+                let minimize_to_tray = (is_work_flow_owned_ecpa_dir()
+                    && !is_standalone_ecpa_running()
+                    && matches!(close_behavior, WindowsCloseBehavior::MinimizeToTray))
+                    || wp_hub::cli::is_truthy_env("WP_DESKTOP_MINIMIZE_TO_TRAY");
                 if minimize_to_tray {
                     api.prevent_close();
                     if let Err(error) = window_activity::hide(window) {
@@ -3028,9 +3082,6 @@ fn main() {
                 return Ok(());
             }
 
-            if let Err(error) = network_proxy::refresh(app.state::<GuiConfigState>().inner()) {
-                eprintln!("Failed to read startup proxy settings: {error}");
-            }
             if let Err(error) = codex_catalog::validate_embedded_catalog() {
                 eprintln!("Invalid bundled Codex model catalog: {error}");
             }
@@ -3068,158 +3119,141 @@ fn main() {
 
             start_linux_activation_for_main_window(app.handle());
 
-            if let Err(error) =
-                configuration_watcher::start_configuration_file_watcher(app.handle().clone())
-            {
-                eprintln!("Failed to start configuration file watcher: {error}");
-            }
+            // ECPA background daemons (agent_usage sync, usage_collector, core_recovery,
+            // network_proxy monitor, configuration_watcher, acp::restore, reverse_proxy)
+            // are strictly on-demand / started only when Work Flow owns and starts the core.
+            // Upstream EasyCLIProxyAPI auto_update::startup / auto_update::run are disabled
+            // in Work Flow so startup never polls upstream GitHub or overwrites WorkPlatform.exe.
+            if auto_start_core {
+                let core_app = app.handle().clone();
+                let runtime_update_ack = portable_update_ack.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    let Ok(_guard) = CORE_OPERATION_LOCK.lock() else {
+                        return;
+                    };
+                    let gui_config_state = core_app.state::<GuiConfigState>();
+                    let process_state = core_app.state::<CoreProcessState>();
+                    if process_state.ensure_active().is_err() {
+                        process_state.set_starting(false);
+                        return;
+                    }
+                    let Ok(config) = gui_config_state.snapshot() else {
+                        process_state.set_starting(false);
+                        return;
+                    };
+                    if is_standalone_ecpa_running() || is_external_core_listening(&config) {
+                        process_state.set_starting(false);
+                        return;
+                    }
 
-            network_proxy::start_monitor(app.handle().clone());
-            core_recovery::start(app.handle().clone());
-            agent_usage::start_background_sync(app.handle().clone());
+                    if let Err(error) = network_proxy::refresh(gui_config_state.inner()) {
+                        eprintln!("Failed to read startup proxy settings: {error}");
+                    }
 
-            let usage_app = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                usage::start_usage_collector(usage_app);
-            });
-
-            let agent_status_app = app.handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let gui_config_state = agent_status_app.state::<GuiConfigState>();
-                let cache = agent_status_app.state::<AgentConfigStatusCache>();
-                if let Err(error) = refresh_agent_config_status_cache(
-                    &agent_status_app,
-                    gui_config_state.inner(),
-                    cache.inner(),
-                ) {
-                    eprintln!("Failed to refresh agent configuration status in the background: {error}");
-                }
-            });
-
-            let core_app = app.handle().clone();
-            let runtime_update_ack = portable_update_ack.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                let Ok(_guard) = CORE_OPERATION_LOCK.lock() else {
-                    return;
-                };
-                let gui_config_state = core_app.state::<GuiConfigState>();
-                let process_state = core_app.state::<CoreProcessState>();
-                if process_state.ensure_active().is_err() {
-                    process_state.set_starting(false);
-                    return;
-                }
-                let Ok(config) = gui_config_state.snapshot() else {
-                    process_state.set_starting(false);
-                    return;
-                };
-
-                if switch_start || should_start_core_on_launch(&config) {
                     if let Ok(status) =
                         current_core_status(Some(process_state.inner()), Some(config.port))
                     {
                         emit_core_status(&core_app, &status);
                     }
-                }
 
-                let preserve_core = env::args_os().any(|arg| arg == "--preserve-core");
-                match auto_install_bundled_core_if_needed(&core_app, preserve_core) {
-                    Ok(true) => eprintln!("Automatically installed or upgraded to the CPA kernel version bundled with the application"),
-                    Ok(false) => {}
-                    Err(error) => {
-                        eprintln!("Failed to automatically install CPA offline kernel: {error}");
-                        if runtime_update_ack.is_some() {
-                            process_state.set_starting(false);
-                            return;
+                    let preserve_core = env::args_os().any(|arg| arg == "--preserve-core");
+                    match auto_install_bundled_core_if_needed(&core_app, preserve_core) {
+                        Ok(true) => eprintln!("Automatically installed or upgraded to the CPA kernel version bundled with the application"),
+                        Ok(false) => {}
+                        Err(error) => {
+                            eprintln!("Failed to automatically install CPA offline kernel: {error}");
+                            if runtime_update_ack.is_some() {
+                                process_state.set_starting(false);
+                                return;
+                            }
                         }
                     }
-                }
 
-                let adopted_process_ids = match adopt_existing_core_processes(
-                    process_state.inner(),
-                    &config,
-                    preserve_core,
-                ) {
-                    Ok(process_ids) => process_ids,
-                    Err(error) => {
-                        eprintln!("Failed to scan for and adopt the CPA kernel in the current directory: {error}");
-                        Vec::new()
-                    }
-                };
-                if !adopted_process_ids.is_empty() {
-                    eprintln!(
-                        "Adopted running CPA kernel in the current directory: PID {}",
-                        adopted_process_ids
-                            .iter()
-                            .map(u32::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    );
-                }
-                // Adopt a preserved core before a cached update can replace it.
-                // Release the lifecycle lock: installation takes it itself.
-                drop(_guard);
-                if runtime_update_ack.is_none()
-                    && tauri::async_runtime::block_on(auto_update::startup(&core_app))
-                {
-                    return;
-                }
-                let Ok(_guard) = CORE_OPERATION_LOCK.lock() else {
-                    return;
-                };
-                let Ok(config) = gui_config_state.snapshot() else {
-                    process_state.set_starting(false);
-                    return;
-                };
-                if process_state.managed_pid().is_none() && (switch_start || should_start_core_on_launch(&config)) {
-                    let start_result = retry_core_operation(3, Duration::from_millis(400), || {
-                        process_state.ensure_active()?;
-                        start_core_process_inner(process_state.inner(), &config)
-                    });
-                    if let Err(error) = start_result {
-                        eprintln!("Failed to automatically start CPA kernel: {error}");
-                        if switch_start { process_state.recovery.halt(error); }
-                        if runtime_update_ack.is_some() {
-                            process_state.set_starting(false);
-                            return;
-                        }
-                    } else if let Err(error) = gui_config_state.set_run_on_startup(true) {
-                        eprintln!("Failed to save automatically started kernel state: {error}");
-                    }
-                }
-
-                process_state.set_starting(false);
-
-                let acp_app = core_app.clone();
-                tauri::async_runtime::spawn(acp::restore(acp_app));
-
-                let proxy_app = core_app.clone();
-                tauri::async_runtime::spawn(async move {
-                    let manager = proxy_app.state::<reverse_proxy::ReverseProxyManagerState>();
-                    if let Err(error) = manager.restore(proxy_app.clone()).await {
-                        eprintln!("Failed to restore reverse proxy listener: {error}");
-                    }
-                });
-
-                if let Ok(status) =
-                    current_core_status(Some(process_state.inner()), Some(config.port))
-                {
-                    emit_core_status(&core_app, &status);
-                }
-                if let Some(ack_path) = runtime_update_ack.as_ref() {
-                    let core_expected =
-                        !adopted_process_ids.is_empty() || should_start_core_on_launch(&config);
-                    if let Err(error) = acknowledge_update_runtime(
-                        ack_path,
+                    let adopted_process_ids = match adopt_existing_core_processes(
                         process_state.inner(),
                         &config,
-                        core_expected,
+                        preserve_core,
                     ) {
-                        eprintln!("Application update runtime acceptance failed: {error}");
-                        return;
+                        Ok(process_ids) => process_ids,
+                        Err(error) => {
+                            eprintln!("Failed to scan for and adopt the CPA kernel in the current directory: {error}");
+                            Vec::new()
+                        }
+                    };
+                    if !adopted_process_ids.is_empty() {
+                        eprintln!(
+                            "Adopted running CPA kernel in the current directory: PID {}",
+                            adopted_process_ids
+                                .iter()
+                                .map(u32::to_string)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
                     }
-                }
-                tauri::async_runtime::spawn(auto_update::run(core_app.clone()));
-            });
+
+                    let Ok(config) = gui_config_state.snapshot() else {
+                        process_state.set_starting(false);
+                        return;
+                    };
+                    if process_state.managed_pid().is_none()
+                        && !is_standalone_ecpa_running()
+                        && !is_external_core_listening(&config)
+                    {
+                        let start_result = retry_core_operation(3, Duration::from_millis(400), || {
+                            process_state.ensure_active()?;
+                            start_core_process_inner(process_state.inner(), &config)
+                        });
+                        if let Err(error) = start_result {
+                            eprintln!("Failed to automatically start CPA kernel: {error}");
+                            if switch_start {
+                                process_state.recovery.halt(error);
+                            }
+                            if runtime_update_ack.is_some() {
+                                process_state.set_starting(false);
+                                return;
+                            }
+                        } else if let Err(error) = gui_config_state.set_run_on_startup(true) {
+                            eprintln!("Failed to save automatically started kernel state: {error}");
+                        }
+                    }
+
+                    process_state.set_starting(false);
+
+                    if process_state.managed_pid().is_some() {
+                        ensure_owned_core_daemons_started(&core_app);
+
+                        let acp_app = core_app.clone();
+                        tauri::async_runtime::spawn(acp::restore(acp_app));
+
+                        let proxy_app = core_app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let manager =
+                                proxy_app.state::<reverse_proxy::ReverseProxyManagerState>();
+                            if let Err(error) = manager.restore(proxy_app.clone()).await {
+                                eprintln!("Failed to restore reverse proxy listener: {error}");
+                            }
+                        });
+                    }
+
+                    if let Ok(status) =
+                        current_core_status(Some(process_state.inner()), Some(config.port))
+                    {
+                        emit_core_status(&core_app, &status);
+                    }
+                    if let Some(ack_path) = runtime_update_ack.as_ref() {
+                        let core_expected =
+                            !adopted_process_ids.is_empty() || should_start_core_on_launch(&config);
+                        if let Err(error) = acknowledge_update_runtime(
+                            ack_path,
+                            process_state.inner(),
+                            &config,
+                            core_expected,
+                        ) {
+                            eprintln!("Application update runtime acceptance failed: {error}");
+                        }
+                    }
+                });
+            }
 
             Ok(())
         });
@@ -3616,11 +3650,14 @@ fn main() {
         tauri::RunEvent::ExitRequested { .. } if remote_launch => {
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
+            app_handle.state::<advisor_client::AdvisorClientState>().shutdown();
+            usage::stop_usage_collector(app_handle);
             shutdown_wp_hub(app_handle);
         }
         tauri::RunEvent::Exit if remote_launch => {
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
+            app_handle.state::<advisor_client::AdvisorClientState>().shutdown();
             usage::stop_usage_collector(app_handle);
             shutdown_wp_hub(app_handle);
             app_handle.state::<AppInstanceGuardState>().release();
@@ -3637,9 +3674,13 @@ fn main() {
                 return;
             }
             process_state.recovery.cancel();
+            usage::stop_usage_collector(app_handle);
+            app_handle.state::<advisor_client::AdvisorClientState>().shutdown();
             app_handle.state::<acp::AcpState>().shutdown();
-            if let Err(error) = persist_main_window_geometry(app_handle) {
-                eprintln!("Failed to save main window geometry: {error}");
+            if is_work_flow_owned_ecpa_dir() && !is_standalone_ecpa_running() {
+                if let Err(error) = persist_main_window_geometry(app_handle) {
+                    eprintln!("Failed to save main window geometry: {error}");
+                }
             }
             app_handle.state::<CoreDownloadState>().cancel();
             app_handle
@@ -3650,6 +3691,12 @@ fn main() {
                 let _guard = CORE_OPERATION_LOCK
                     .lock()
                     .unwrap_or_else(|error| error.into_inner());
+                let deepseek_process_state = app_handle.state::<DeepSeekHarnessProcessState>();
+                if let Err(error) = stop_managed_deepseek_harness(deepseek_process_state.inner()) {
+                    eprintln!("Failed to stop DeepSeek Harness: {error}");
+                }
+                let reverse_proxy = app_handle.state::<reverse_proxy::ReverseProxyManagerState>();
+                reverse_proxy.shutdown();
                 let process_state = app_handle.state::<CoreProcessState>();
                 let gui_config_state = app_handle.state::<GuiConfigState>();
                 if !process_state.remote_selected.load(Ordering::Acquire) {
@@ -3663,6 +3710,7 @@ fn main() {
             });
         }
         tauri::RunEvent::Exit => {
+            app_handle.state::<advisor_client::AdvisorClientState>().shutdown();
             app_handle.state::<acp::AcpState>().shutdown();
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
@@ -3671,6 +3719,8 @@ fn main() {
             if let Err(error) = stop_managed_deepseek_harness(deepseek_process_state.inner()) {
                 eprintln!("Failed to stop DeepSeek Harness: {error}");
             }
+            let reverse_proxy = app_handle.state::<reverse_proxy::ReverseProxyManagerState>();
+            reverse_proxy.shutdown();
             let gui_config_state = app_handle.state::<GuiConfigState>();
             let process_state = app_handle.state::<CoreProcessState>();
             if !process_state.shutdown_complete.load(Ordering::Acquire) {
@@ -3702,6 +3752,32 @@ pub(crate) fn unique_test_temp_path(prefix: &str) -> PathBuf {
             .as_nanos(),
         SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ))
+}
+
+#[cfg(test)]
+mod webview2_isolation_tests {
+    use super::*;
+
+    #[test]
+    fn webview2_profile_dir_is_isolated_from_standalone_ecpa() {
+        let local_app_data = Path::new("C:\\Users\\Test\\AppData\\Local");
+        let profile = webview2_profile_dir(local_app_data);
+        assert_eq!(
+            profile,
+            local_app_data
+                .join("com.workflow.desktop")
+                .join("EBWebView")
+        );
+        assert!(!profile.to_string_lossy().contains("com.cpa.gui"));
+    }
+
+    #[test]
+    fn tauri_conf_identifier_matches_isolated_workflow_profile() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config["identifier"], WORKFLOW_WEBVIEW2_PROFILE_ID);
+        assert_eq!(config["app"]["windows"][0]["transparent"], false);
+    }
 }
 
 #[cfg(test)]
