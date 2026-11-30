@@ -101,6 +101,7 @@ interface BoardViewProps {
   onRefresh: () => void;
   onOpenDiscovery: () => void;
   onDiagnoseProject?: (project: ProjectDto) => void;
+  onOpenPipeline?: (project: ProjectDto) => void;
   onNotice: (msg: string) => void;
 }
 
@@ -113,6 +114,7 @@ export function BoardView({
   onRefresh,
   onOpenDiscovery,
   onDiagnoseProject,
+  onOpenPipeline,
   onNotice,
 }: BoardViewProps) {
   const { tx, statusLabel } = useI18n();
@@ -697,6 +699,17 @@ export function BoardView({
                 onClick={() => onDiagnoseProject(project)}
               >
                 {tx('AI 诊断', 'Diagnose')}
+              </Button>
+            )}
+            {onOpenPipeline && (
+              <Button
+                data-testid="detail-pipeline-btn"
+                variant="subtle"
+                size="xs"
+                leadingIcon={<GitBranch className="h-3.5 w-3.5 text-[#059669]" />}
+                onClick={() => onOpenPipeline(project)}
+              >
+                {tx('流水线', 'Pipeline')}
               </Button>
             )}
             {project.status !== 'archived' && (

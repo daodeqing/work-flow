@@ -6,7 +6,60 @@ import type {
   AdvisorStreamEventPayload,
   AdvisorStreamRequest,
   AdvisorTestResultDto,
+  LaunchWorktreeCliRequest,
+  PipelineReadonlyReviewRequest,
 } from '../types/api';
+
+async function startBufferedAdvisorStream(
+  command: string,
+  payload: Record<string, unknown>,
+  onEvent: (ev: AdvisorStreamEventPayload) => void,
+): Promise<{ streamId: string; dispose: () => void }> {
+  if (!isNativeTauriRuntime()) {
+    throw new Error('AI Advisor direct client streaming requires the Desktop shell.');
+  }
+
+  let targetStreamId: string | null = null;
+  const buffered: AdvisorStreamEventPayload[] = [];
+  let disposed = false;
+
+  const unlisten: UnlistenFn = await listen<AdvisorStreamEventPayload>(
+    'advisor-stream-event',
+    (event) => {
+      if (disposed) return;
+      const payloadItem = event.payload;
+      if (!targetStreamId) {
+        buffered.push(payloadItem);
+        return;
+      }
+      if (payloadItem.streamId === targetStreamId) {
+        onEvent(payloadItem);
+      }
+    },
+  );
+
+  try {
+    const streamId = await invokeNativeTauri<string>(command, payload);
+    targetStreamId = streamId;
+    for (const item of buffered) {
+      if (item.streamId === streamId) {
+        onEvent(item);
+      }
+    }
+    buffered.length = 0;
+    return {
+      streamId,
+      dispose: () => {
+        disposed = true;
+        unlisten();
+      },
+    };
+  } catch (err) {
+    disposed = true;
+    unlisten();
+    throw err;
+  }
+}
 
 export const advisorApi = {
   isSupported: (): boolean => isNativeTauriRuntime(),
@@ -78,54 +131,20 @@ export const advisorApi = {
   streamChat: async (
     request: AdvisorStreamRequest,
     onEvent: (ev: AdvisorStreamEventPayload) => void,
-  ): Promise<{ streamId: string; dispose: () => void }> => {
-    if (!isNativeTauriRuntime()) {
-      throw new Error('AI Advisor direct client streaming requires the Desktop shell.');
-    }
+  ): Promise<{ streamId: string; dispose: () => void }> =>
+    startBufferedAdvisorStream('advisor_stream_chat', { request }, onEvent),
 
-    let targetStreamId: string | null = null;
-    const buffered: AdvisorStreamEventPayload[] = [];
-    let disposed = false;
+  runReadonlyReview: async (
+    request: PipelineReadonlyReviewRequest,
+    onEvent: (ev: AdvisorStreamEventPayload) => void,
+  ): Promise<{ streamId: string; dispose: () => void }> =>
+    startBufferedAdvisorStream('pipeline_run_readonly_review', { request }, onEvent),
 
-    const unlisten: UnlistenFn = await listen<AdvisorStreamEventPayload>(
-      'advisor-stream-event',
-      (event) => {
-        if (disposed) return;
-        const payload = event.payload;
-        if (!targetStreamId) {
-          buffered.push(payload);
-          return;
-        }
-        if (payload.streamId === targetStreamId) {
-          onEvent(payload);
-        }
-      },
-    );
-
-    try {
-      const streamId = await invokeNativeTauri<string>('advisor_stream_chat', {
-        request,
-      });
-      targetStreamId = streamId;
-      for (const item of buffered) {
-        if (item.streamId === streamId) {
-          onEvent(item);
-        }
-      }
-      buffered.length = 0;
-      return {
-        streamId,
-        dispose: () => {
-          disposed = true;
-          unlisten();
-        },
-      };
-    } catch (err) {
-      disposed = true;
-      unlisten();
-      throw err;
-    }
-  },
+  runShadowReview: async (
+    request: PipelineReadonlyReviewRequest,
+    onEvent: (ev: AdvisorStreamEventPayload) => void,
+  ): Promise<{ streamId: string; dispose: () => void }> =>
+    startBufferedAdvisorStream('pipeline_run_shadow_review', { request }, onEvent),
 
   abortStream: async (streamId: string): Promise<boolean> => {
     if (!isNativeTauriRuntime()) return false;
@@ -144,6 +163,19 @@ export const advisorApi = {
       client,
       sessionId,
       workspacePath: workspacePath ?? null,
+    });
+  },
+
+  launchWorktreeCli: async (params: LaunchWorktreeCliRequest): Promise<string> => {
+    if (!isNativeTauriRuntime()) {
+      throw new Error('Launching native terminal requires Desktop mode.');
+    }
+    return invokeNativeTauri<string>('pipeline_launch_worktree_cli', {
+      client: params.client,
+      worktreePath: params.worktreePath,
+      sessionId: params.sessionId?.trim() || null,
+      modelId: params.modelId?.trim() || null,
+      reasoningEffort: params.reasoningEffort?.trim() || null,
     });
   },
 };

@@ -765,6 +765,8 @@ export interface RelayIdeaDto {
 }
 
 export type * from './intelligence';
+export type * from './pipeline';
+export type * from './remoteServers';
 import type { RelayWorkflowBriefSnapshot } from './intelligence';
 
 export interface MobileOverviewResponse {

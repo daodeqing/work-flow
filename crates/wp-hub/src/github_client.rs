@@ -12,9 +12,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_native_tls::TlsConnector;
 use wp_core::dto::github::{
-    GitHubCiRunDto, GitHubIssueSummaryDto, GitHubLabelDto, GitHubMilestoneDto, GitHubPrDetailDto,
-    GitHubPrFileDto, GitHubPrSummaryDto, GitHubReleaseDto, GitHubRepoItemDto,
-    GitHubRepoSnapshotDto,
+    GitHubActionsRunItemDto, GitHubArtifactItemDto, GitHubCiRunDto, GitHubIssueSummaryDto,
+    GitHubLabelDto, GitHubMilestoneDto, GitHubPrDetailDto, GitHubPrFileDto, GitHubPrSummaryDto,
+    GitHubReleaseDto, GitHubRepoItemDto, GitHubRepoSnapshotDto, GitHubRunnerTokenDto,
+    GitHubWorkflowDispatchDto,
 };
 use wp_core::dto::intelligence::{
     CommunityIssueDigestDto, SimilarSkillRepoDto, SkillReputationDto,
@@ -595,6 +596,47 @@ impl GitHubHttpClient {
         .await
     }
 
+    async fn post_api_json_bytes(
+        &self,
+        token: &str,
+        path_and_query: &str,
+        payload_json: Option<&serde_json::Value>,
+    ) -> Result<(StatusCode, Bytes), ApiError> {
+        let clean_token = token.trim();
+        if clean_token.is_empty() {
+            return Err(ApiError::validation("GitHub token is not configured"));
+        }
+        let base = resolve_api_base()?;
+        let endpoint = parse_api_endpoint(&base)?;
+        let uri = format!("{}{}", endpoint.base_path, path_and_query);
+        let auth_header = format!("Bearer {clean_token}");
+        let body_bytes = match payload_json {
+            Some(v) => Bytes::from(serde_json::to_vec(v).map_err(|err| {
+                ApiError::internal(format!("Failed to serialize GitHub JSON: {err}"))
+            })?),
+            None => Bytes::new(),
+        };
+
+        self.send_with_retry(&endpoint, || {
+            Request::builder()
+                .method(Method::POST)
+                .uri(&uri)
+                .header(header::HOST, &endpoint.host_header)
+                .header(header::ACCEPT, "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header(header::AUTHORIZATION, &auth_header)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::CONTENT_LENGTH, body_bytes.len())
+                .header(header::USER_AGENT, USER_AGENT_VALUE)
+                .header(header::CONNECTION, "close")
+                .body(Full::new(body_bytes.clone()))
+                .map_err(|err| {
+                    ApiError::internal(format!("Failed to build GitHub POST request: {err}"))
+                })
+        })
+        .await
+    }
+
     async fn post_oauth_form(
         &self,
         path: &str,
@@ -1128,6 +1170,192 @@ impl GitHubHttpClient {
             fetch_status: "ok".to_string(),
             fetch_error: None,
             fetched_at: Some(Utc::now().to_rfc3339()),
+        })
+    }
+
+    pub async fn create_runner_registration_token(
+        &self,
+        token: &str,
+        owner_repo: &str,
+    ) -> Result<GitHubRunnerTokenDto, ApiError> {
+        #[derive(Deserialize)]
+        struct RawRunnerToken {
+            token: String,
+            expires_at: String,
+        }
+        let path = format!("/repos/{owner_repo}/actions/runners/registration-token");
+        let (status, body) = self.post_api_json_bytes(token, &path, None).await?;
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(ApiError::validation(
+                "GitHub token lacks repository admin permission for self-hosted runner registration; paste a manual token from GitHub Settings -> Actions -> Runners.",
+            ));
+        }
+        if status == StatusCode::NOT_FOUND {
+            return Err(ApiError::not_found(format!(
+                "Repository '{owner_repo}' not found or admin access unavailable"
+            )));
+        }
+        if !status.is_success() {
+            return Err(ApiError::internal(format!(
+                "GitHub runner token request failed (HTTP {})",
+                status.as_u16()
+            )));
+        }
+        let parsed: RawRunnerToken = serde_json::from_slice(&body).map_err(|err| {
+            ApiError::internal(format!("Invalid GitHub runner token JSON: {err}"))
+        })?;
+        Ok(GitHubRunnerTokenDto {
+            token: parsed.token,
+            expires_at: parsed.expires_at,
+        })
+    }
+
+    pub async fn list_actions_runs(
+        &self,
+        token: &str,
+        owner_repo: &str,
+        branch: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<GitHubActionsRunItemDto>, ApiError> {
+        #[derive(Deserialize)]
+        struct RawActionsRunsResp {
+            #[serde(default)]
+            workflow_runs: Vec<RawActionsRun>,
+        }
+        #[derive(Deserialize)]
+        struct RawActionsRun {
+            id: u64,
+            name: Option<String>,
+            display_title: Option<String>,
+            status: String,
+            conclusion: Option<String>,
+            head_branch: Option<String>,
+            head_sha: Option<String>,
+            html_url: String,
+            created_at: String,
+            updated_at: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct RawArtifactsResp {
+            #[serde(default)]
+            artifacts: Vec<RawArtifact>,
+        }
+        #[derive(Deserialize)]
+        struct RawArtifact {
+            id: u64,
+            name: String,
+            size_in_bytes: Option<u64>,
+            expired: Option<bool>,
+            archive_download_url: String,
+            created_at: Option<String>,
+        }
+
+        let per_page = limit.clamp(1, 20);
+        let mut path = format!("/repos/{owner_repo}/actions/runs?per_page={per_page}");
+        if let Some(b) = branch.map(str::trim).filter(|s| !s.is_empty()) {
+            path.push_str(&format!("&branch={}", form_encode_component(b)));
+        }
+        let resp: RawActionsRunsResp = self.get_json(token, &path).await?;
+        let mut items: Vec<GitHubActionsRunItemDto> = resp
+            .workflow_runs
+            .into_iter()
+            .map(|r| {
+                let updated = r.updated_at.unwrap_or_else(|| r.created_at.clone());
+                GitHubActionsRunItemDto {
+                    id: r.id,
+                    name: r.name.unwrap_or_else(|| "Workflow".to_string()),
+                    display_title: r.display_title,
+                    status: r.status,
+                    conclusion: r.conclusion,
+                    head_branch: r.head_branch,
+                    head_sha: r.head_sha,
+                    html_url: r.html_url,
+                    created_at: r.created_at,
+                    updated_at: updated,
+                    artifacts: Vec::new(),
+                }
+            })
+            .collect();
+
+        // Populate artifact metadata for the top 3 recent runs (0 background polling).
+        for run in items.iter_mut().take(3) {
+            let art_path = format!(
+                "/repos/{owner_repo}/actions/runs/{}/artifacts?per_page=10",
+                run.id
+            );
+            if let Some(arts) = self
+                .get_json_optional::<RawArtifactsResp>(token, &art_path)
+                .await
+            {
+                run.artifacts = arts
+                    .artifacts
+                    .into_iter()
+                    .map(|a| GitHubArtifactItemDto {
+                        id: a.id,
+                        name: a.name,
+                        size_in_bytes: a.size_in_bytes.unwrap_or(0),
+                        expired: a.expired.unwrap_or(false),
+                        archive_download_url: a.archive_download_url,
+                        created_at: a.created_at,
+                    })
+                    .collect();
+            }
+        }
+        Ok(items)
+    }
+
+    pub async fn dispatch_workflow(
+        &self,
+        token: &str,
+        owner_repo: &str,
+        workflow_file: &str,
+        git_ref: &str,
+        inputs: serde_json::Value,
+    ) -> Result<GitHubWorkflowDispatchDto, ApiError> {
+        let clean_wf = workflow_file.trim();
+        let clean_ref = git_ref.trim();
+        if clean_wf.is_empty()
+            || clean_wf.contains("..")
+            || !clean_wf
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        {
+            return Err(ApiError::validation("Invalid workflow file name"));
+        }
+        if clean_ref.is_empty()
+            || clean_ref.len() > 200
+            || clean_ref.chars().any(char::is_whitespace)
+        {
+            return Err(ApiError::validation(
+                "Invalid git ref for workflow dispatch",
+            ));
+        }
+        let path = format!("/repos/{owner_repo}/actions/workflows/{clean_wf}/dispatches");
+        let payload = serde_json::json!({
+            "ref": clean_ref,
+            "inputs": inputs,
+        });
+        let (status, body) = self
+            .post_api_json_bytes(token, &path, Some(&payload))
+            .await?;
+        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
+            return Err(ApiError::validation(
+                "GitHub token lacks Actions write permission to dispatch workflows",
+            ));
+        }
+        if !status.is_success() {
+            let detail = String::from_utf8_lossy(&body);
+            return Err(ApiError::internal(format!(
+                "GitHub workflow dispatch failed (HTTP {}): {}",
+                status.as_u16(),
+                detail.trim()
+            )));
+        }
+        Ok(GitHubWorkflowDispatchDto {
+            dispatched: true,
+            workflow_file: clean_wf.to_string(),
+            git_ref: clean_ref.to_string(),
+            message: format!("Dispatched {clean_wf} on {clean_ref}"),
         })
     }
 }

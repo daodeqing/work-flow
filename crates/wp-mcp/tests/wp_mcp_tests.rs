@@ -241,7 +241,12 @@ fn wp_mcp_stdio_protocol_and_offline_wal_fallback_subsecond() {
             "get_project_context",
             "handoff_update",
             "search_memory",
-            "get_workflow_brief"
+            "get_workflow_brief",
+            "pipeline_get_routing",
+            "pipeline_get_contract",
+            "pipeline_submit_evidence",
+            "pipeline_submit_review",
+            "pipeline_record_decision"
         ]
     );
 
@@ -557,4 +562,142 @@ fn wp_mcp_get_workflow_brief_bounds_default_args_and_readonly_wal() {
     let core_after =
         WpCore::open_with_roots(&data_dir, ClientRootsConfig::isolated_empty()).unwrap();
     assert!(core_after.list_experience_cards(true).unwrap().is_empty());
+}
+
+#[test]
+fn wp_mcp_pipeline_5_tools_stdio_parity_works_end_to_end() {
+    let tmp = TempDir::new().unwrap();
+    let data_dir = tmp.path().join("data");
+    let core = WpCore::open_with_roots(&data_dir, ClientRootsConfig::isolated_empty()).unwrap();
+    let proj = core
+        .create_project(CreateProjectRequest {
+            name: "MCP Pipe Proj".to_string(),
+            slug: Some("mcp-pipe".to_string()),
+            description: None,
+            status: None,
+            next_action: None,
+            local_path: Some(tmp.path().to_string_lossy().into_owned()),
+            quick_commands: vec![],
+        })
+        .unwrap();
+    let run_det = core
+        .create_pipeline_run(wp_core::dto::pipeline::CreatePipelineRunRequest {
+            project_id: proj.id,
+            title: "MCP Run".to_string(),
+            tier: None,
+            base_branch: Some("main".to_string()),
+            audit_cadence: Some(4),
+            plan_doc_path: None,
+        })
+        .unwrap();
+    let slice = core
+        .create_pipeline_slice(
+            &run_det.run.id,
+            wp_core::dto::pipeline::CreatePipelineSliceRequest {
+                title: "Design Slice".to_string(),
+                scope_kind: Some("design_mockup".to_string()),
+                contract_markdown: Some("Build layout".to_string()),
+                allowed_globs: None,
+                forbidden_globs: None,
+                depends_on: None,
+                guardrails: None,
+                acceptance_criteria: None,
+                design_options: Some(vec![wp_core::dto::pipeline::SliceDesignOptionDto {
+                    id: "opt-1".to_string(),
+                    label: "Editorial Grid".to_string(),
+                    preview_path: None,
+                    summary: "Clean layout".to_string(),
+                }]),
+                require_design_review: Some(true),
+            },
+        )
+        .unwrap();
+    drop(core);
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let closed_hub_url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+
+    let requests = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "pipeline_get_routing",
+                "arguments": {}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "pipeline_get_contract",
+                "arguments": { "slice_id": slice.id }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "pipeline_record_decision",
+                "arguments": {
+                    "decision_kind": "design_mockup",
+                    "slice_id": slice.id,
+                    "selected_option": "opt-1",
+                    "decision_note": "Approved via MCP"
+                }
+            }
+        }),
+    ];
+
+    let (resps, _stderr, _) =
+        spawn_wp_mcp_and_communicate(&data_dir, &closed_hub_url, &requests, &[]);
+    assert_eq!(resps.len(), 5);
+
+    let tools = resps[1]["result"]["tools"].as_array().unwrap();
+    for expected in [
+        "pipeline_get_routing",
+        "pipeline_get_contract",
+        "pipeline_submit_evidence",
+        "pipeline_submit_review",
+        "pipeline_record_decision",
+    ] {
+        assert!(
+            tools.iter().any(|t| t["name"] == expected),
+            "missing tool {expected} from tools/list"
+        );
+    }
+
+    assert_eq!(resps[2]["result"]["isError"], false);
+    assert_eq!(
+        resps[2]["result"]["structuredContent"]["roles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    assert_eq!(resps[3]["result"]["isError"], false);
+    assert_eq!(
+        resps[3]["result"]["structuredContent"]["slice"]["title"],
+        "Design Slice"
+    );
+    assert_eq!(resps[4]["result"]["isError"], false);
+    assert_eq!(
+        resps[4]["result"]["structuredContent"]["slice"]["design_selected_option"],
+        "opt-1"
+    );
 }

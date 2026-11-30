@@ -41,6 +41,7 @@ import type {
   WatcherStatusDto,
 } from './types/api';
 import { OverviewView } from './views/OverviewView';
+import type { AdvisorSubTab } from './views/AdvisorView';
 import type { SyncNavigationIntent } from './views/SyncView';
 
 const IS_RELAY_TARGET =
@@ -192,6 +193,7 @@ export default function App() {
 
   const [selectedProject, setSelectedProject] = useState<ProjectDto | null>(null);
   const [syncIntent, setSyncIntent] = useState<SyncNavigationIntent | null>(null);
+  const [advisorSubTabIntent, setAdvisorSubTabIntent] = useState<AdvisorSubTab | null>(null);
   const ideasLoadedRef = useRef(false);
   const skillsLoadedRef = useRef(false);
   const sseRefreshTimerRef = useRef<number | null>(null);
@@ -1024,6 +1026,11 @@ export default function App() {
                     onRefresh={() => void refreshAll()}
                     onOpenDiscovery={openDiscovery}
                     onDiagnoseProject={(p) => openAdvisorDrawer(p)}
+                    onOpenPipeline={(p) => {
+                      setSelectedProject(p);
+                      setAdvisorSubTabIntent('pipeline');
+                      activateTab('advisor');
+                    }}
                     onNotice={showNotice}
                   />
                 </Suspense>
@@ -1036,6 +1043,8 @@ export default function App() {
                   <AdvisorView
                     projects={projects}
                     selectedProject={selectedProject}
+                    initialSubTab={advisorSubTabIntent}
+                    onConsumeInitialSubTab={() => setAdvisorSubTabIntent(null)}
                     onOpenProject={(projectId) => {
                       const target = projects.find((p) => p.id === projectId);
                       if (target) {

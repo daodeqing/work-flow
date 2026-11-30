@@ -4,7 +4,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use wp_core::dto::mcp::{
     CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput, HandoffUpdateInput,
-    SearchMemoryInput,
+    PipelineGetContractInput, PipelineGetRoutingInput, PipelineRecordDecisionInput,
+    PipelineSubmitEvidenceInput, PipelineSubmitReviewInput, SearchMemoryInput,
 };
 use wp_core::WpCore;
 
@@ -64,6 +65,51 @@ impl McpBridge {
     pub fn execute_get_workflow_brief(&mut self, input: GetWorkflowBriefInput) -> ToolCallOutcome {
         self.dispatch_tool("get_workflow_brief", input, |core, req| {
             core.get_workflow_brief(req)
+        })
+    }
+
+    pub fn execute_pipeline_get_routing(
+        &mut self,
+        input: PipelineGetRoutingInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("pipeline_get_routing", input, |core, req| {
+            core.pipeline_get_routing(req)
+        })
+    }
+
+    pub fn execute_pipeline_get_contract(
+        &mut self,
+        input: PipelineGetContractInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("pipeline_get_contract", input, |core, req| {
+            core.pipeline_get_contract(req)
+        })
+    }
+
+    pub fn execute_pipeline_submit_evidence(
+        &mut self,
+        input: PipelineSubmitEvidenceInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("pipeline_submit_evidence", input, |core, req| {
+            core.pipeline_submit_evidence(req)
+        })
+    }
+
+    pub fn execute_pipeline_submit_review(
+        &mut self,
+        input: PipelineSubmitReviewInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("pipeline_submit_review", input, |core, req| {
+            core.pipeline_submit_review(req)
+        })
+    }
+
+    pub fn execute_pipeline_record_decision(
+        &mut self,
+        input: PipelineRecordDecisionInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("pipeline_record_decision", input, |core, req| {
+            core.pipeline_record_decision(req)
         })
     }
 

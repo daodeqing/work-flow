@@ -34,6 +34,7 @@ mod privacy_mode;
 mod progress;
 mod provider_health;
 mod remote_cpa;
+mod remote_servers;
 mod reverse_proxy;
 mod sensitive_words;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -2935,7 +2936,8 @@ fn main() {
         ))
         .manage(AgentConfigStatusCache::default())
         .manage(reverse_proxy::ReverseProxyManagerState::default())
-        .manage(advisor_client::AdvisorClientState::default());
+        .manage(advisor_client::AdvisorClientState::default())
+        .manage(remote_servers::RemoteServersState::default());
 
     let app = app.on_window_event(|window, event| {
         if window.label() != "main" {
@@ -3395,6 +3397,20 @@ fn main() {
         advisor_client::advisor_stream_chat,
         advisor_client::advisor_abort_stream,
         advisor_client::advisor_launch_session_resume,
+        advisor_client::pipeline_run_readonly_review,
+        advisor_client::pipeline_run_shadow_review,
+        advisor_client::pipeline_launch_worktree_cli,
+        remote_servers::remote_servers_list,
+        remote_servers::remote_servers_upsert,
+        remote_servers::remote_servers_delete,
+        remote_servers::remote_servers_import_ssh_config,
+        remote_servers::remote_servers_probe,
+        remote_servers::remote_servers_bootstrap_runner,
+        remote_servers::remote_servers_deploy_relay,
+        remote_servers::remote_servers_run_verify_bundle,
+        remote_servers::remote_servers_disk_gc,
+        remote_servers::remote_servers_abort_job,
+        remote_servers::remote_servers_open_ssh_terminal,
     ];
     let local_handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
         wp_get_hub_url,
@@ -3627,7 +3643,21 @@ fn main() {
         advisor_client::advisor_test_connection,
         advisor_client::advisor_stream_chat,
         advisor_client::advisor_abort_stream,
-        advisor_client::advisor_launch_session_resume
+        advisor_client::advisor_launch_session_resume,
+        advisor_client::pipeline_run_readonly_review,
+        advisor_client::pipeline_run_shadow_review,
+        advisor_client::pipeline_launch_worktree_cli,
+        remote_servers::remote_servers_list,
+        remote_servers::remote_servers_upsert,
+        remote_servers::remote_servers_delete,
+        remote_servers::remote_servers_import_ssh_config,
+        remote_servers::remote_servers_probe,
+        remote_servers::remote_servers_bootstrap_runner,
+        remote_servers::remote_servers_deploy_relay,
+        remote_servers::remote_servers_run_verify_bundle,
+        remote_servers::remote_servers_disk_gc,
+        remote_servers::remote_servers_abort_job,
+        remote_servers::remote_servers_open_ssh_terminal,
     ];
     let app = app.invoke_handler(move |invoke| {
         let remote = invoke
@@ -3653,6 +3683,7 @@ fn main() {
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
             app_handle.state::<advisor_client::AdvisorClientState>().shutdown();
+            app_handle.state::<remote_servers::RemoteServersState>().shutdown();
             usage::stop_usage_collector(app_handle);
             shutdown_wp_hub(app_handle);
         }
@@ -3660,6 +3691,7 @@ fn main() {
             #[cfg(windows)]
             webview_recovery::stop(app_handle);
             app_handle.state::<advisor_client::AdvisorClientState>().shutdown();
+            app_handle.state::<remote_servers::RemoteServersState>().shutdown();
             usage::stop_usage_collector(app_handle);
             shutdown_wp_hub(app_handle);
             app_handle.state::<AppInstanceGuardState>().release();
@@ -3678,6 +3710,7 @@ fn main() {
             process_state.recovery.cancel();
             usage::stop_usage_collector(app_handle);
             app_handle.state::<advisor_client::AdvisorClientState>().shutdown();
+            app_handle.state::<remote_servers::RemoteServersState>().shutdown();
             app_handle.state::<acp::AcpState>().shutdown();
             if is_work_flow_owned_ecpa_dir() && !is_standalone_ecpa_running() {
                 if let Err(error) = persist_main_window_geometry(app_handle) {
@@ -3713,6 +3746,7 @@ fn main() {
         }
         tauri::RunEvent::Exit => {
             app_handle.state::<advisor_client::AdvisorClientState>().shutdown();
+            app_handle.state::<remote_servers::RemoteServersState>().shutdown();
             app_handle.state::<acp::AcpState>().shutdown();
             #[cfg(windows)]
             webview_recovery::stop(app_handle);

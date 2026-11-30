@@ -30,6 +30,10 @@ pub mod instructions;
 #[cfg(feature = "full")]
 pub mod knowledge;
 #[cfg(feature = "full")]
+pub mod pipeline;
+#[cfg(feature = "full")]
+pub mod pipeline_gate;
+#[cfg(feature = "full")]
 pub mod progress;
 #[cfg(feature = "full")]
 pub mod project_advisor;
@@ -1594,6 +1598,373 @@ mod core_facade {
                 cfg.stale_days,
                 window_days.unwrap_or(7),
             )
+        }
+
+        // --- Multi-Client Model-Agnostic Delivery Pipeline ---
+
+        pub fn list_pipeline_roles(
+            &self,
+        ) -> WpResult<Vec<crate::dto::pipeline::PipelineRoleProfileDto>> {
+            let conn = self.conn()?;
+            crate::pipeline::list_role_profiles(&conn)
+        }
+
+        pub fn update_pipeline_role(
+            &self,
+            role_key: &str,
+            req: crate::dto::pipeline::UpdateRoleProfileRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineRoleProfileDto> {
+            let conn = self.conn()?;
+            crate::pipeline::update_role_profile(&conn, role_key, req)
+        }
+
+        pub fn apply_pipeline_role_preset(
+            &self,
+            req: crate::dto::pipeline::ApplyRolePresetRequest,
+        ) -> WpResult<Vec<crate::dto::pipeline::PipelineRoleProfileDto>> {
+            let conn = self.conn()?;
+            crate::pipeline::apply_role_preset(&conn, req)
+        }
+
+        pub fn list_pipeline_runs(
+            &self,
+            project_id: Option<&str>,
+        ) -> WpResult<Vec<crate::dto::pipeline::PipelineRunDto>> {
+            let conn = self.conn()?;
+            crate::pipeline::list_runs(&conn, project_id)
+        }
+
+        pub fn create_pipeline_run(
+            &self,
+            req: crate::dto::pipeline::CreatePipelineRunRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineRunDetailDto> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::pipeline::create_run(&conn, cfg.stale_days, req)
+        }
+
+        pub fn get_pipeline_run(
+            &self,
+            run_id: &str,
+        ) -> WpResult<crate::dto::pipeline::PipelineRunDetailDto> {
+            let conn = self.conn()?;
+            crate::pipeline::get_run_detail(&conn, run_id)
+        }
+
+        pub fn update_pipeline_run(
+            &self,
+            run_id: &str,
+            req: crate::dto::pipeline::UpdatePipelineRunRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineRunDto> {
+            let conn = self.conn()?;
+            crate::pipeline::update_run(&conn, run_id, req)
+        }
+
+        pub fn delete_pipeline_run(&self, run_id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::pipeline::delete_run(&conn, run_id)
+        }
+
+        pub fn create_pipeline_slice(
+            &self,
+            run_id: &str,
+            req: crate::dto::pipeline::CreatePipelineSliceRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::create_slice(&conn, run_id, req)
+        }
+
+        pub fn update_pipeline_slice(
+            &self,
+            slice_id: &str,
+            req: crate::dto::pipeline::UpdatePipelineSliceRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::update_slice(&conn, slice_id, req)
+        }
+
+        pub fn delete_pipeline_slice(&self, slice_id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::pipeline::delete_slice(&conn, slice_id)
+        }
+
+        pub fn commit_pipeline_slice_plan(
+            &self,
+            slice_id: &str,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::commit_plan_to_base(&conn, slice_id)
+        }
+
+        pub fn record_pipeline_design_decision(
+            &self,
+            slice_id: &str,
+            req: crate::dto::pipeline::RecordDesignDecisionRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::record_design_decision(&conn, slice_id, req)
+        }
+
+        pub fn create_pipeline_slice_worktree(
+            &self,
+            slice_id: &str,
+            req: crate::dto::pipeline::CreateSliceWorktreeRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::create_slice_worktree(&conn, slice_id, req)
+        }
+
+        pub fn submit_pipeline_slice_evidence(
+            &self,
+            slice_id: &str,
+            req: crate::dto::pipeline::SubmitSliceEvidenceRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::submit_slice_evidence(&conn, slice_id, req)
+        }
+
+        pub fn submit_pipeline_slice_review(
+            &self,
+            slice_id: &str,
+            req: crate::dto::pipeline::SubmitSliceReviewRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineReviewDto> {
+            let conn = self.conn()?;
+            crate::pipeline::submit_slice_review(&conn, slice_id, req)
+        }
+
+        pub fn request_pipeline_slice_rework(
+            &self,
+            slice_id: &str,
+            req: crate::dto::pipeline::RequestSliceReworkRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::request_slice_rework(&conn, slice_id, req)
+        }
+
+        pub fn preview_pipeline_merge_dry_run(
+            &self,
+            slice_id: &str,
+        ) -> WpResult<crate::dto::pipeline::MergeDryRunDto> {
+            let conn = self.conn()?;
+            crate::pipeline::preview_merge_dry_run(&conn, slice_id)
+        }
+
+        pub fn submit_pipeline_main_verify(
+            &self,
+            slice_id: &str,
+            req: crate::dto::pipeline::SubmitMainVerifyRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::submit_main_verify(&conn, slice_id, req)
+        }
+
+        pub fn merge_and_archive_pipeline_slice(
+            &self,
+            slice_id: &str,
+            req: crate::dto::pipeline::MergeArchiveSliceRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::merge_and_archive_slice(&conn, slice_id, req)
+        }
+
+        pub fn revert_pipeline_merged_slice(
+            &self,
+            slice_id: &str,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::revert_merged_slice(&conn, slice_id)
+        }
+
+        pub fn find_pipeline_worktree_sessions(
+            &self,
+            slice_id: &str,
+        ) -> WpResult<Vec<crate::dto::pipeline::WorktreeSessionCandidateDto>> {
+            let conn = self.conn()?;
+            crate::pipeline::find_candidate_worktree_sessions(&conn, slice_id)
+        }
+
+        pub fn submit_pipeline_run_audit(
+            &self,
+            run_id: &str,
+            req: crate::dto::pipeline::SubmitRunAuditRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineReviewDto> {
+            let conn = self.conn()?;
+            crate::pipeline::submit_run_audit(&conn, run_id, req)
+        }
+
+        pub fn triage_pipeline_review(
+            &self,
+            review_id: &str,
+            req: crate::dto::pipeline::TriageReviewRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineReviewDto> {
+            let conn = self.conn()?;
+            crate::pipeline::triage_audit_review(&conn, review_id, req)
+        }
+
+        pub fn spawn_pipeline_cleanup_slice(
+            &self,
+            review_id: &str,
+            req: crate::dto::pipeline::SpawnCleanupSliceRequest,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::spawn_cleanup_slice(&conn, review_id, req)
+        }
+
+        pub fn get_pipeline_guardrail_template(
+            &self,
+            client: &str,
+        ) -> WpResult<crate::dto::pipeline::GuardrailTemplateDto> {
+            crate::pipeline::get_guardrail_template(client)
+        }
+
+        // --- 5 Cross-Client Pipeline MCP Handlers ---
+
+        pub fn pipeline_get_routing(
+            &self,
+            input: crate::dto::mcp::PipelineGetRoutingInput,
+        ) -> WpResult<crate::dto::mcp::PipelineGetRoutingOutput> {
+            let conn = self.conn()?;
+            let roles = crate::pipeline::list_role_profiles(&conn)?;
+            let runs = crate::pipeline::list_runs(&conn, input.project_id.as_deref())?;
+            Ok(crate::dto::mcp::PipelineGetRoutingOutput { roles, runs })
+        }
+
+        pub fn pipeline_get_contract(
+            &self,
+            input: crate::dto::mcp::PipelineGetContractInput,
+        ) -> WpResult<crate::dto::mcp::PipelineGetContractOutput> {
+            let conn = self.conn()?;
+            let slice = crate::pipeline::get_slice_dto(&conn, &input.slice_id)?;
+            let run = crate::pipeline::get_run_detail(&conn, &slice.run_id)?.run;
+            let roles = crate::pipeline::list_role_profiles(&conn)?;
+            Ok(crate::dto::mcp::PipelineGetContractOutput { run, slice, roles })
+        }
+
+        pub fn pipeline_submit_evidence(
+            &self,
+            input: crate::dto::mcp::PipelineSubmitEvidenceInput,
+        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            let conn = self.conn()?;
+            crate::pipeline::submit_slice_evidence(
+                &conn,
+                &input.slice_id,
+                crate::dto::pipeline::SubmitSliceEvidenceRequest {
+                    command: input.command,
+                    exit_code: input.exit_code,
+                    output_excerpt: input.output_excerpt,
+                    implementer_client: input.implementer_client,
+                    implementer_model: input.implementer_model,
+                    implementer_session_id: input.implementer_session_id,
+                    waive_preflight_reason: input.waive_preflight_reason,
+                },
+            )
+        }
+
+        pub fn pipeline_submit_review(
+            &self,
+            input: crate::dto::mcp::PipelineSubmitReviewInput,
+        ) -> WpResult<crate::dto::pipeline::PipelineReviewDto> {
+            let conn = self.conn()?;
+            crate::pipeline::submit_slice_review(
+                &conn,
+                &input.slice_id,
+                crate::dto::pipeline::SubmitSliceReviewRequest {
+                    review_kind: input.review_kind,
+                    reviewer_role: input.reviewer_role,
+                    reviewer_client: input.reviewer_client,
+                    reviewer_model: input.reviewer_model,
+                    reviewer_reasoning: input.reviewer_reasoning,
+                    reviewer_session_id: input.reviewer_session_id,
+                    reviewed_commit_sha: input.reviewed_commit_sha,
+                    is_shadow: input.is_shadow,
+                    verdict: input.verdict,
+                    summary: input.summary,
+                    findings: input.findings,
+                    raw_report_markdown: input.raw_report_markdown,
+                    duration_ms: None,
+                },
+            )
+        }
+
+        pub fn pipeline_record_decision(
+            &self,
+            input: crate::dto::mcp::PipelineRecordDecisionInput,
+        ) -> WpResult<crate::dto::mcp::PipelineRecordDecisionOutput> {
+            let conn = self.conn()?;
+            let kind = input.decision_kind.trim().to_string();
+            match kind.as_str() {
+                "design_mockup" => {
+                    let slice_id = input.slice_id.as_deref().ok_or_else(|| {
+                        WpError::Validation("design_mockup decision requires slice_id".to_string())
+                    })?;
+                    let selected_option = input.selected_option.ok_or_else(|| {
+                        WpError::Validation("design_mockup decision requires selected_option".to_string())
+                    })?;
+                    let slice = crate::pipeline::record_design_decision(
+                        &conn,
+                        slice_id,
+                        crate::dto::pipeline::RecordDesignDecisionRequest {
+                            selected_option,
+                            decision_note: input.decision_note,
+                        },
+                    )?;
+                    Ok(crate::dto::mcp::PipelineRecordDecisionOutput {
+                        ok: true,
+                        decision_kind: kind,
+                        message: "Design mockup selection recorded".to_string(),
+                        slice: Some(slice),
+                        review: None,
+                    })
+                }
+                "triage" => {
+                    let review_id = input.review_id.as_deref().ok_or_else(|| {
+                        WpError::Validation("triage decision requires review_id".to_string())
+                    })?;
+                    let updates = input.triage_updates.unwrap_or_default();
+                    let rev = crate::pipeline::triage_audit_review(
+                        &conn,
+                        review_id,
+                        crate::dto::pipeline::TriageReviewRequest { updates },
+                    )?;
+                    Ok(crate::dto::mcp::PipelineRecordDecisionOutput {
+                        ok: true,
+                        decision_kind: kind,
+                        message: "Audit finding triage recorded".to_string(),
+                        slice: None,
+                        review: Some(rev),
+                    })
+                }
+                "main_verify" => {
+                    let slice_id = input.slice_id.as_deref().ok_or_else(|| {
+                        WpError::Validation("main_verify decision requires slice_id".to_string())
+                    })?;
+                    let command = input.main_verify_command.ok_or_else(|| {
+                        WpError::Validation("main_verify decision requires main_verify_command".to_string())
+                    })?;
+                    let exit_code = input.main_verify_exit_code.unwrap_or(-1);
+                    let output_excerpt = input.main_verify_excerpt.unwrap_or_default();
+                    let slice = crate::pipeline::submit_main_verify(
+                        &conn,
+                        slice_id,
+                        crate::dto::pipeline::SubmitMainVerifyRequest {
+                            command,
+                            exit_code,
+                            output_excerpt,
+                            ui_verified: input.ui_verified,
+                        },
+                    )?;
+                    Ok(crate::dto::mcp::PipelineRecordDecisionOutput {
+                        ok: true,
+                        decision_kind: kind,
+                        message: "Main branch verification recorded".to_string(),
+                        slice: Some(slice),
+                        review: None,
+                    })
+                }
+                other => Err(WpError::Validation(format!(
+                    "Unsupported decision_kind '{other}' (expected design_mockup, triage, or main_verify)"
+                ))),
+            }
         }
     }
 }

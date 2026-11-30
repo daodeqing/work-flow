@@ -4,6 +4,7 @@ pub mod health;
 pub mod ideas;
 pub mod intelligence;
 pub mod mcp_http;
+pub mod pipeline;
 pub mod projects;
 pub mod sessions;
 pub mod settings;
@@ -69,6 +70,18 @@ pub fn api_v1_router() -> Router<AppState> {
         .route(
             "/github/repos/{owner}/{repo}/pulls/{number}",
             get(github::get_pr_detail),
+        )
+        .route(
+            "/github/repos/{owner}/{repo}/runner-token",
+            post(github::create_runner_token),
+        )
+        .route(
+            "/github/repos/{owner}/{repo}/actions/runs",
+            get(github::list_actions_runs),
+        )
+        .route(
+            "/github/repos/{owner}/{repo}/actions/dispatch",
+            post(github::dispatch_actions_workflow),
         )
         .route(
             "/projects/{id}/milestones",
@@ -192,6 +205,108 @@ pub fn api_v1_router() -> Router<AppState> {
         .route(
             "/internal/mcp/get_workflow_brief",
             post(mcp_http::internal_get_workflow_brief),
+        )
+        .route(
+            "/internal/mcp/pipeline_get_routing",
+            post(mcp_http::internal_pipeline_get_routing),
+        )
+        .route(
+            "/internal/mcp/pipeline_get_contract",
+            post(mcp_http::internal_pipeline_get_contract),
+        )
+        .route(
+            "/internal/mcp/pipeline_submit_evidence",
+            post(mcp_http::internal_pipeline_submit_evidence),
+        )
+        .route(
+            "/internal/mcp/pipeline_submit_review",
+            post(mcp_http::internal_pipeline_submit_review),
+        )
+        .route(
+            "/internal/mcp/pipeline_record_decision",
+            post(mcp_http::internal_pipeline_record_decision),
+        )
+        // Multi-Client Model-Agnostic Delivery Pipeline
+        .route("/pipeline/roles", get(pipeline::list_roles))
+        .route("/pipeline/roles/preset", post(pipeline::apply_role_preset))
+        .route(
+            "/pipeline/roles/{role_key}",
+            axum::routing::put(pipeline::update_role),
+        )
+        .route(
+            "/pipeline/runs",
+            get(pipeline::list_runs).post(pipeline::create_run),
+        )
+        .route(
+            "/pipeline/runs/{id}",
+            get(pipeline::get_run)
+                .patch(pipeline::update_run)
+                .delete(pipeline::delete_run),
+        )
+        .route("/pipeline/runs/{id}/slices", post(pipeline::create_slice))
+        .route(
+            "/pipeline/runs/{id}/audits",
+            post(pipeline::submit_run_audit),
+        )
+        .route(
+            "/pipeline/slices/{id}",
+            axum::routing::patch(pipeline::update_slice).delete(pipeline::delete_slice),
+        )
+        .route(
+            "/pipeline/slices/{id}/commit-plan",
+            post(pipeline::commit_plan),
+        )
+        .route(
+            "/pipeline/slices/{id}/design-decision",
+            post(pipeline::record_design_decision),
+        )
+        .route(
+            "/pipeline/slices/{id}/worktree",
+            post(pipeline::create_worktree),
+        )
+        .route(
+            "/pipeline/slices/{id}/evidence",
+            post(pipeline::submit_evidence),
+        )
+        .route(
+            "/pipeline/slices/{id}/reviews",
+            post(pipeline::submit_slice_review),
+        )
+        .route(
+            "/pipeline/slices/{id}/rework",
+            post(pipeline::request_rework),
+        )
+        .route(
+            "/pipeline/slices/{id}/merge-dry-run",
+            get(pipeline::merge_dry_run),
+        )
+        .route(
+            "/pipeline/slices/{id}/main-verify",
+            post(pipeline::submit_main_verify),
+        )
+        .route(
+            "/pipeline/slices/{id}/merge-archive",
+            post(pipeline::merge_and_archive),
+        )
+        .route(
+            "/pipeline/slices/{id}/revert",
+            post(pipeline::revert_merged),
+        )
+        .route(
+            "/pipeline/slices/{id}/candidate-sessions",
+            get(pipeline::find_candidate_sessions),
+        )
+        .route(
+            "/pipeline/reviews/{id}/triage",
+            axum::routing::patch(pipeline::triage_review),
+        )
+        .route(
+            "/pipeline/reviews/{id}/spawn-cleanup",
+            post(pipeline::spawn_cleanup_slice),
+        )
+        .route(
+            "/pipeline/guardrail-templates",
+            get(pipeline::get_guardrail_template),
         )
         // Workflow Intelligence, Skill Reputation, Instructions Audit & Read-Only Advisor
         .route("/intelligence/habits", get(intelligence::get_habits))

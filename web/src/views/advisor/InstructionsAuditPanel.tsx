@@ -18,6 +18,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { intelligenceApi } from '../../api/intelligence';
+import { pipelineApi } from '../../api/pipeline';
 import { ClientSourceBadge } from '../../components/StatusBadge';
 import { Button } from '../../components/ui/Button';
 import { useI18n } from '../../i18n';
@@ -27,6 +28,7 @@ import type {
   ConfigSnapshotDiffItemDto,
   ConfigSnapshotDto,
   InstructionAuditOverviewDto,
+  PipelineGuardrailClient,
   PrimaryClient,
 } from '../../types/api';
 
@@ -850,6 +852,52 @@ export function InstructionsAuditPanel({
             )}
           </div>
         )}
+      </section>
+
+      {/* Multi-Client Read-Only Pipeline Guardrail Templates */}
+      <section className="surface-card rounded-2xl border border-[#E3E8F0] p-4 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#0F172A]">
+            <ShieldCheck className="h-4 w-4 text-[#059669]" />
+            <span>{tx('多客户端只读流水线护栏', 'Multi-Client Pipeline Guardrails')}</span>
+          </div>
+          <p className="text-[11.5px] text-[#64748B]">
+            {tx(
+              '一键复制各客户端全局只读/交接约束规则到剪贴板，供 Antigravity、Codex、Claude 与 T3 协同生效。',
+              'Copy client-specific pipeline guardrail rules for Antigravity, Codex, Claude, and T3.',
+            )}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {PRIMARY_CLIENTS.map((client) => (
+            <Button
+              key={client}
+              size="xs"
+              variant="secondary"
+              leadingIcon={<Copy className="h-3 w-3" />}
+              onClick={() =>
+                void (async () => {
+                  try {
+                    const tpl = await pipelineApi.getGuardrailTemplate(
+                      client as PipelineGuardrailClient,
+                    );
+                    await copyText(
+                      tpl.markdown,
+                      tx(
+                        `已复制 ${CLIENT_COLUMN_LABELS[client]} 只读护栏 (${tpl.file_name})`,
+                        `Copied ${CLIENT_COLUMN_LABELS[client]} guardrail (${tpl.file_name})`,
+                      ),
+                    );
+                  } catch (err) {
+                    onNotice(err instanceof Error ? err.message : String(err));
+                  }
+                })()
+              }
+            >
+              {CLIENT_COLUMN_LABELS[client]}
+            </Button>
+          ))}
+        </div>
       </section>
     </div>
   );

@@ -11,8 +11,9 @@ use tokio::sync::{oneshot, Semaphore};
 use uuid::Uuid;
 use wp_core::dto::common::HubEvent;
 use wp_core::dto::github::{
-    GitHubAccountStatusDto, GitHubAuthOptionsDto, GitHubAutoMatchResponse,
-    GitHubOAuthFlowStatusDto, GitHubPrDetailDto, GitHubRepoItemDto, SaveGitHubTokenRequest,
+    DispatchWorkflowRequest, GitHubAccountStatusDto, GitHubActionsRunItemDto, GitHubAuthOptionsDto,
+    GitHubAutoMatchResponse, GitHubOAuthFlowStatusDto, GitHubPrDetailDto, GitHubRepoItemDto,
+    GitHubRunnerTokenDto, GitHubWorkflowDispatchDto, SaveGitHubTokenRequest,
     StartGitHubOAuthRequest,
 };
 use wp_core::dto::progress::ProjectProgressDetailDto;
@@ -31,6 +32,12 @@ const DEFAULT_VERIFICATION_URI: &str = "https://github.com/login/device";
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct RefreshQuery {
     pub refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+pub struct ActionsRunsQuery {
+    pub branch: Option<String>,
+    pub limit: Option<usize>,
 }
 
 fn mask_client_id(raw: &str) -> String {
@@ -999,6 +1006,76 @@ pub async fn get_pr_detail(
         .fetch_pr_detail(&token, &slug, number)
         .await?;
     Ok(Json(detail))
+}
+
+pub async fn create_runner_token(
+    State(state): State<AppState>,
+    Path((owner, repo)): Path<(String, String)>,
+) -> Result<Json<GitHubRunnerTokenDto>, ApiError> {
+    let slug = validate_github_repo_slug(&format!("{owner}/{repo}"))?;
+    let token = state
+        .run_core(|core| core.get_github_token_internal())
+        .await?
+        .ok_or_else(|| ApiError::validation("GitHub account is not connected in Settings"))?;
+    let res = state
+        .github_client
+        .create_runner_registration_token(&token, &slug)
+        .await?;
+    Ok(Json(res))
+}
+
+pub async fn list_actions_runs(
+    State(state): State<AppState>,
+    Path((owner, repo)): Path<(String, String)>,
+    AppQuery(q): AppQuery<ActionsRunsQuery>,
+) -> Result<Json<Vec<GitHubActionsRunItemDto>>, ApiError> {
+    let slug = validate_github_repo_slug(&format!("{owner}/{repo}"))?;
+    let token = state
+        .run_core(|core| core.get_github_token_internal())
+        .await?
+        .ok_or_else(|| ApiError::validation("GitHub account is not connected in Settings"))?;
+    let runs = state
+        .github_client
+        .list_actions_runs(&token, &slug, q.branch.as_deref(), q.limit.unwrap_or(8))
+        .await?;
+    Ok(Json(runs))
+}
+
+pub async fn dispatch_actions_workflow(
+    State(state): State<AppState>,
+    Path((owner, repo)): Path<(String, String)>,
+    AppJson(req): AppJson<DispatchWorkflowRequest>,
+) -> Result<Json<GitHubWorkflowDispatchDto>, ApiError> {
+    let slug = validate_github_repo_slug(&format!("{owner}/{repo}"))?;
+    let token = state
+        .run_core(|core| core.get_github_token_internal())
+        .await?
+        .ok_or_else(|| ApiError::validation("GitHub account is not connected in Settings"))?;
+    let wf = req
+        .workflow_file
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("release-build.yml");
+    let git_ref = req
+        .git_ref
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    let inputs = if wf == "release-build.yml" {
+        serde_json::json!({
+            "try_xwin": req.try_xwin.unwrap_or(true),
+            "build_relay": req.build_relay.unwrap_or(true),
+        })
+    } else {
+        serde_json::json!({})
+    };
+    let out = state
+        .github_client
+        .dispatch_workflow(&token, &slug, wf, git_ref, inputs)
+        .await?;
+    Ok(Json(out))
 }
 
 #[cfg(test)]

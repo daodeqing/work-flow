@@ -3345,43 +3345,224 @@ pub(crate) fn advisor_abort_stream(
     advisor_state.abort_stream(stream_id.trim())
 }
 
-#[tauri::command]
-pub(crate) fn advisor_launch_session_resume(
-    client: String,
-    session_id: String,
-    workspace_path: Option<String>,
-) -> Result<(), String> {
-    let clean_id = session_id.trim();
-    if clean_id.is_empty()
-        || clean_id.len() > 128
-        || !clean_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-    {
-        return Err("Invalid session ID for native terminal resume".to_string());
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PipelineReadonlyReviewRequest {
+    pub(crate) backend_id: String,
+    pub(crate) model_id: String,
+    #[serde(default)]
+    pub(crate) reasoning_effort: Option<String>,
+    pub(crate) worktree_path: String,
+    #[serde(default)]
+    pub(crate) base_branch: Option<String>,
+    pub(crate) review_kind: String,
+    pub(crate) contract_markdown: String,
+    #[serde(default)]
+    pub(crate) preflight_summary: Option<String>,
+    #[serde(default)]
+    pub(crate) diff_summary: Option<String>,
+    #[serde(default)]
+    pub(crate) custom_guardrails: Option<String>,
+    #[serde(default)]
+    pub(crate) is_shadow: Option<bool>,
+}
+
+fn validate_worktree_dir(raw: &str) -> Result<PathBuf, String> {
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return Err("worktreePath cannot be empty".to_string());
     }
-    let resume_cmd = match client.trim().to_ascii_lowercase().as_str() {
-        "codex" => format!("codex resume {clean_id}"),
-        "claude" => format!("claude --resume {clean_id}"),
-        other => return Err(format!("Native resume not supported for client '{other}'")),
+    let path = PathBuf::from(clean);
+    if !path.is_dir() {
+        return Err(format!("Worktree directory does not exist: {}", path.display()));
+    }
+    if !path.join(".git").exists() {
+        return Err(format!("Directory is not a Git worktree/repository: {}", path.display()));
+    }
+    Ok(fs::canonicalize(&path).unwrap_or(path))
+}
+
+fn validate_safe_cli_token(raw: &str, label: &str) -> Result<String, String> {
+    let clean = raw.trim();
+    if clean.is_empty()
+        || clean.len() > 128
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
+    {
+        return Err(format!("Invalid {label} token"));
+    }
+    Ok(clean.to_string())
+}
+
+pub(crate) fn build_readonly_review_prompt(req: &PipelineReadonlyReviewRequest) -> (String, String) {
+    let shadow_tag = if req.is_shadow.unwrap_or(false) {
+        " [SHADOW A/B REVIEW]"
+    } else {
+        ""
+    };
+    let system_prompt = format!(
+        "You are an independent strictly READ-ONLY {} code reviewer{shadow_tag}.\n\
+         RULES:\n\
+         1. NEVER modify any file, stage commits, or run destructive commands.\n\
+         2. Inspect git diff against `{}` inside `{}` and check architecture, edge cases, hardcoded values, dead code, and test quality.\n\
+         3. Return a crisp summary PLUS one fenced ```json block matching:\n\
+         {{\"verdict\":\"approved\"|\"changes_requested\",\"summary\":\"...\",\"findings\":[{{\"severity\":\"critical|high|medium|low\",\"category\":\"logic|architecture|security|testing|redundancy|style\",\"file\":\"rel/path\",\"line\":12,\"line_end\":15,\"summary\":\"...\",\"detail\":\"...\",\"evidence_snippet\":\"...\",\"suggestion\":\"...\"}}]}}\n\
+         4. Every finding MUST reference a real `file` and positive `line` number.",
+        req.review_kind,
+        req.base_branch.as_deref().unwrap_or("main"),
+        req.worktree_path,
+    );
+    let mut user_msg = format!("Review Kind: {}\n\nContract:\n{}", req.review_kind, req.contract_markdown);
+    if let Some(ref pf) = req.preflight_summary {
+        if !pf.trim().is_empty() {
+            user_msg.push_str("\n\nLayer 1 Zero-Token Pre-Flight Report:\n");
+            user_msg.push_str(pf.trim());
+        }
+    }
+    if let Some(ref ds) = req.diff_summary {
+        if !ds.trim().is_empty() {
+            user_msg.push_str("\n\nChanged Files & Diff Context:\n");
+            user_msg.push_str(ds.trim());
+        }
+    }
+    if let Some(ref cg) = req.custom_guardrails {
+        if !cg.trim().is_empty() {
+            user_msg.push_str("\n\nAdditional Role Guardrails:\n");
+            user_msg.push_str(cg.trim());
+        }
+    }
+    (system_prompt, user_msg)
+}
+
+#[tauri::command]
+pub(crate) async fn pipeline_run_readonly_review(
+    app: tauri::AppHandle,
+    gui_config_state: tauri::State<'_, GuiConfigState>,
+    advisor_state: tauri::State<'_, AdvisorClientState>,
+    request: PipelineReadonlyReviewRequest,
+) -> Result<String, String> {
+    let wt_dir = validate_worktree_dir(&request.worktree_path)?;
+    let wt_str = clean_display_path(&wt_dir);
+    let (system_prompt, user_content) = build_readonly_review_prompt(&PipelineReadonlyReviewRequest {
+        worktree_path: wt_str.clone(),
+        ..request.clone()
+    });
+    let stream_req = AdvisorStreamRequest {
+        backend_id: request.backend_id,
+        model_id: request.model_id,
+        system_prompt,
+        messages: vec![AdvisorChatMessageInput {
+            role: "user".to_string(),
+            content: user_content,
+        }],
+        max_tokens: Some(4096),
+        reasoning_effort: request.reasoning_effort,
+        cwd: Some(wt_str.clone()),
+        scope_paths: vec![wt_str],
+    };
+    advisor_stream_chat(app, gui_config_state, advisor_state, stream_req).await
+}
+
+#[tauri::command]
+pub(crate) async fn pipeline_run_shadow_review(
+    app: tauri::AppHandle,
+    gui_config_state: tauri::State<'_, GuiConfigState>,
+    advisor_state: tauri::State<'_, AdvisorClientState>,
+    mut request: PipelineReadonlyReviewRequest,
+) -> Result<String, String> {
+    request.is_shadow = Some(true);
+    pipeline_run_readonly_review(app, gui_config_state, advisor_state, request).await
+}
+
+pub(crate) fn build_worktree_cli_launch_spec(
+    client: &str,
+    session_id: Option<&str>,
+    model_id: Option<&str>,
+    reasoning_effort: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let clean_client = client.trim().to_ascii_lowercase();
+    let sess_opt = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => Some(validate_safe_cli_token(s, "session_id")?),
+        None => None,
+    };
+    let model_opt = match model_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => Some(validate_safe_cli_token(m, "model_id")?),
+        None => None,
+    };
+    let effort_opt = match reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(e) => Some(validate_safe_cli_token(e, "reasoning_effort")?),
+        None => None,
     };
 
-    let valid_dir = workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .filter(|p| p.is_dir());
+    let mut argv = Vec::new();
+    match clean_client.as_str() {
+        "codex" => {
+            argv.push("codex".to_string());
+            if let Some(sid) = sess_opt {
+                argv.push("resume".to_string());
+                argv.push(sid);
+            } else {
+                if let Some(m) = model_opt {
+                    argv.push("-m".to_string());
+                    argv.push(m);
+                }
+                if let Some(eff) = effort_opt {
+                    argv.push("-c".to_string());
+                    argv.push(format!("model_reasoning_effort=\"{eff}\""));
+                }
+            }
+        }
+        "claude" => {
+            argv.push("claude".to_string());
+            if let Some(sid) = sess_opt {
+                argv.push("--resume".to_string());
+                argv.push(sid);
+            } else if let Some(m) = model_opt {
+                argv.push("--model".to_string());
+                argv.push(m);
+            }
+        }
+        "gemini" => {
+            argv.push("gemini".to_string());
+            if let Some(m) = model_opt {
+                argv.push("-m".to_string());
+                argv.push(m);
+            }
+        }
+        "terminal" | "shell" => {}
+        other => {
+            return Err(format!("Unsupported CLI client '{other}' for worktree launch"));
+        }
+    }
+    Ok(argv)
+}
 
+fn spawn_terminal_in_directory(dir: Option<&Path>, argv: &[String]) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         let mut cmd = Command::new("cmd");
         configure_background_command(&mut cmd);
         cmd.arg("/C").arg("start").arg("");
-        if let Some(ref dir) = valid_dir {
-            cmd.arg("/D").arg(dir);
+        if let Some(d) = dir {
+            cmd.arg("/D").arg(d);
         }
-        cmd.arg("cmd").arg("/K").arg(&resume_cmd);
+        if argv.is_empty() {
+            cmd.arg("powershell").arg("-NoExit");
+        } else {
+            let joined = argv
+                .iter()
+                .map(|a| {
+                    if a.contains(' ') || a.contains('"') {
+                        format!("\"{}\"", a.replace('"', "\\\""))
+                    } else {
+                        a.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            cmd.arg("cmd").arg("/K").arg(joined);
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -3391,11 +3572,19 @@ pub(crate) fn advisor_launch_session_resume(
     }
     #[cfg(target_os = "macos")]
     {
-        let full = if let Some(ref dir) = valid_dir {
-            let escaped = dir.to_string_lossy().replace('\'', "'\\''");
-            format!("cd '{escaped}' && {resume_cmd}")
+        let cmd_str = if argv.is_empty() {
+            "exec $SHELL".to_string()
         } else {
-            resume_cmd
+            argv.iter()
+                .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let full = if let Some(d) = dir {
+            let escaped = d.to_string_lossy().replace('\'', "'\\''");
+            format!("cd '{escaped}' && {cmd_str}")
+        } else {
+            cmd_str
         };
         let script = format!(
             "tell application \"Terminal\" to do script \"{}\"",
@@ -3409,15 +3598,63 @@ pub(crate) fn advisor_launch_session_resume(
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let cmd_str = if argv.is_empty() {
+            "exec ${SHELL:-sh}".to_string()
+        } else {
+            argv.iter()
+                .map(|a| format!("'{}'", a.replace('\'', "'\\''")))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
         let mut cmd = Command::new("x-terminal-emulator");
-        if let Some(ref dir) = valid_dir {
-            cmd.current_dir(dir);
+        if let Some(d) = dir {
+            cmd.current_dir(d);
         }
-        cmd.args(["-e", "sh", "-lc", &format!("{resume_cmd}; exec sh")]);
+        cmd.args(["-e", "sh", "-lc", &format!("{cmd_str}; exec sh")]);
         cmd.spawn()
             .map_err(|e| format!("Failed to open terminal emulator: {e}"))?;
         Ok(())
     }
+}
+
+#[tauri::command]
+pub(crate) fn pipeline_launch_worktree_cli(
+    client: String,
+    worktree_path: String,
+    session_id: Option<String>,
+    model_id: Option<String>,
+    reasoning_effort: Option<String>,
+) -> Result<String, String> {
+    let dir = validate_worktree_dir(&worktree_path)?;
+    let argv = build_worktree_cli_launch_spec(
+        &client,
+        session_id.as_deref(),
+        model_id.as_deref(),
+        reasoning_effort.as_deref(),
+    )?;
+    spawn_terminal_in_directory(Some(&dir), &argv)?;
+    Ok(clean_display_path(&dir))
+}
+
+#[tauri::command]
+pub(crate) fn advisor_launch_session_resume(
+    client: String,
+    session_id: String,
+    workspace_path: Option<String>,
+) -> Result<(), String> {
+    let clean_id = validate_safe_cli_token(&session_id, "session_id")?;
+    let argv = match client.trim().to_ascii_lowercase().as_str() {
+        "codex" => vec!["codex".into(), "resume".into(), clean_id],
+        "claude" => vec!["claude".into(), "--resume".into(), clean_id],
+        other => return Err(format!("Native resume not supported for client '{other}'")),
+    };
+    let valid_dir = workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir());
+    spawn_terminal_in_directory(valid_dir.as_deref(), &argv)
 }
 
 #[cfg(test)]
@@ -3935,5 +4172,38 @@ experimental_bearer_token = "synthetic-codex-token-value"
         assert!(claude_models.contains(&"claude-sonnet-4-6".to_string()));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validates_worktree_launch_and_builds_readonly_review_prompts() {
+        assert!(validate_worktree_dir("").is_err());
+        let non_git = crate::unique_test_temp_path("not-a-git-wt");
+        fs::create_dir_all(&non_git).unwrap();
+        assert!(validate_worktree_dir(&non_git.to_string_lossy()).is_err());
+        let _ = fs::remove_dir_all(&non_git);
+
+        assert!(build_worktree_cli_launch_spec("codex", Some("bad;id"), None, None).is_err());
+        assert!(build_worktree_cli_launch_spec("evil", None, None, None).is_err());
+        let codex_resume = build_worktree_cli_launch_spec("codex", Some("thr-123"), None, None).unwrap();
+        assert_eq!(codex_resume, vec!["codex", "resume", "thr-123"]);
+        let claude_new = build_worktree_cli_launch_spec("claude", None, Some("claude-next"), None).unwrap();
+        assert_eq!(claude_new, vec!["claude", "--model", "claude-next"]);
+
+        let (sys, usr) = build_readonly_review_prompt(&PipelineReadonlyReviewRequest {
+            backend_id: "cli:codex".into(),
+            model_id: "gpt-next".into(),
+            reasoning_effort: Some("max".into()),
+            worktree_path: "/tmp/wt".into(),
+            base_branch: Some("main".into()),
+            review_kind: "backend".into(),
+            contract_markdown: "Contract".into(),
+            preflight_summary: Some("0 blocking".into()),
+            diff_summary: Some("crates/wp-core/src/pipeline.rs".into()),
+            custom_guardrails: Some("No unwrap".into()),
+            is_shadow: Some(true),
+        });
+        assert!(sys.contains("READ-ONLY"));
+        assert!(sys.contains("SHADOW A/B REVIEW"));
+        assert!(usr.contains("Layer 1 Zero-Token Pre-Flight Report"));
     }
 }

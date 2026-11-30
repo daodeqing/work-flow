@@ -6,6 +6,7 @@ pub mod github;
 pub mod ideas;
 pub mod intelligence;
 pub mod mcp;
+pub mod pipeline;
 pub mod progress;
 pub mod projects;
 pub mod relay;

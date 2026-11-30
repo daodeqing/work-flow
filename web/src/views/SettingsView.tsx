@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { ApiClientError, hubApi, openExternalUrl } from '../api/client';
 import { OssCryptoKeyIcon } from '../assets/oss-icons';
+import { RemoteServersCard } from '../components/settings/RemoteServersCard';
 import { Button, MorphButton, StretchToggle } from '../components/ui/Button';
 import { LottieSyncBeacon } from '../components/ui/LottieMicro';
 import { useCardStagger } from '../components/ui/motion';
@@ -840,6 +841,12 @@ export function SettingsView({
           )}
         </div>
       </section>
+
+      {/* 1.5 Remote Build & Relay Servers Card (DPAPI Encrypted) */}
+      <RemoteServersCard
+        defaultRepoSlug={ghMatchRes?.matched[0]?.github_repo ?? ''}
+        onNotice={onNotice}
+      />
 
       {/* 2. Main Card: Auto-Sync & Preferences + MCP Registration */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">

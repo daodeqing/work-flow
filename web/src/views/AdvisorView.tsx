@@ -84,16 +84,26 @@ import type {
 } from '../types/api';
 import { HabitsPanel } from './advisor/HabitsPanel';
 import { InstructionsAuditPanel } from './advisor/InstructionsAuditPanel';
+import { PipelinePanel } from './advisor/PipelinePanel';
 import { PortfolioPanel } from './advisor/PortfolioPanel';
 import { SkillAuditPanel } from './advisor/SkillAuditPanel';
 import { ToolsRetroPanel } from './advisor/ToolsRetroPanel';
 
-type AdvisorSubTab = 'chat' | 'portfolio' | 'habits' | 'skills' | 'instructions' | 'tools';
+export type AdvisorSubTab =
+  | 'chat'
+  | 'pipeline'
+  | 'portfolio'
+  | 'habits'
+  | 'skills'
+  | 'instructions'
+  | 'tools';
 type LeftHistoryTab = 'chats' | 'reports';
 
 interface AdvisorViewProps {
   projects: ProjectDto[];
   selectedProject: ProjectDto | null;
+  initialSubTab?: AdvisorSubTab | null;
+  onConsumeInitialSubTab?: () => void;
   onOpenProject?: (projectId: string) => void;
   onDiagnoseProject?: (projectId: string) => void;
   onRefreshApp?: () => void;
@@ -191,13 +201,22 @@ function extractCompactSummary(markdown: string): string {
 export function AdvisorView({
   projects,
   selectedProject,
+  initialSubTab,
+  onConsumeInitialSubTab,
   onOpenProject,
   onDiagnoseProject,
   onRefreshApp,
   onNotice,
 }: AdvisorViewProps) {
   const { tx } = useI18n();
-  const [subTab, setSubTab] = useState<AdvisorSubTab>('chat');
+  const [subTab, setSubTab] = useState<AdvisorSubTab>(() => initialSubTab ?? 'chat');
+
+  useEffect(() => {
+    if (initialSubTab) {
+      setSubTab(initialSubTab);
+      onConsumeInitialSubTab?.();
+    }
+  }, [initialSubTab, onConsumeInitialSubTab]);
 
   // Shared persisted preferences (synced with AdvisorDrawer)
   const [prefs, setPrefs] = useState<AdvisorPreferences>(() => loadAdvisorPrefs());
@@ -1178,6 +1197,7 @@ export function AdvisorView({
           {(
             [
               ['chat', tx('参谋对话', 'Chat')],
+              ['pipeline', tx('流水线', 'Pipeline')],
               ['portfolio', tx('作战态势', 'Portfolio')],
               ['habits', tx('习惯与模型', 'Habits')],
               ['skills', tx('技能口碑', 'Skills')],
@@ -2251,6 +2271,15 @@ export function AdvisorView({
             </form>
           </section>
         </div>
+      )}
+
+      {subTab === 'pipeline' && (
+        <PipelinePanel
+          projects={projects}
+          selectedProject={selectedProject}
+          backends={backends}
+          onNotice={onNotice}
+        />
       )}
 
       {subTab === 'portfolio' && (

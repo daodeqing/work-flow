@@ -17,6 +17,7 @@ const MIGRATION_0009_SQL: &str = include_str!("../migrations/0009_project_milest
 const MIGRATION_0010_SQL: &str = include_str!("../migrations/0010_github_integration.sql");
 const MIGRATION_0011_SQL: &str = include_str!("../migrations/0011_workflow_intelligence.sql");
 const MIGRATION_0012_SQL: &str = include_str!("../migrations/0012_sessions_perf_indexes.sql");
+const MIGRATION_0013_SQL: &str = include_str!("../migrations/0013_pipeline_orchestration.sql");
 
 pub fn open_connection(db_path: &Path) -> WpResult<Connection> {
     if let Some(parent) = db_path.parent() {
@@ -230,6 +231,19 @@ pub fn run_migrations(conn: &Connection) -> WpResult<()> {
             let now = Utc::now().to_rfc3339();
             conn.execute(
                 "INSERT INTO schema_migrations(version, name, applied_at) VALUES (12, '0012_sessions_perf_indexes', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m15: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 13",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m15 == 0 {
+            conn.execute_batch(MIGRATION_0013_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (13, '0013_pipeline_orchestration', ?1)",
                 [now],
             )?;
         }

@@ -1,7 +1,8 @@
 use serde_json::{json, Map, Value};
 use wp_core::dto::mcp::{
     CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput, HandoffUpdateInput,
-    SearchMemoryInput,
+    PipelineGetContractInput, PipelineGetRoutingInput, PipelineRecordDecisionInput,
+    PipelineSubmitEvidenceInput, PipelineSubmitReviewInput, SearchMemoryInput,
 };
 
 use crate::bridge::{format_tool_outcome, McpBridge};
@@ -196,6 +197,45 @@ impl McpServer {
                     return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
                 }
             },
+            "pipeline_get_routing" => match serde_json::from_value::<PipelineGetRoutingInput>(args)
+            {
+                Ok(input) => self.bridge.execute_pipeline_get_routing(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
+            "pipeline_get_contract" => {
+                match serde_json::from_value::<PipelineGetContractInput>(args) {
+                    Ok(input) => self.bridge.execute_pipeline_get_contract(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
+            "pipeline_submit_evidence" => {
+                match serde_json::from_value::<PipelineSubmitEvidenceInput>(args) {
+                    Ok(input) => self.bridge.execute_pipeline_submit_evidence(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
+            "pipeline_submit_review" => {
+                match serde_json::from_value::<PipelineSubmitReviewInput>(args) {
+                    Ok(input) => self.bridge.execute_pipeline_submit_review(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
+            "pipeline_record_decision" => {
+                match serde_json::from_value::<PipelineRecordDecisionInput>(args) {
+                    Ok(input) => self.bridge.execute_pipeline_record_decision(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
             unknown => {
                 return jsonrpc_error(req_id, -32602, format!("unknown tool: {unknown}"));
             }
@@ -317,6 +357,93 @@ pub fn mcp_tools_schema() -> Vec<Value> {
                     "project_slug_or_path": { "type": "string" },
                     "include_experiences": { "type": "boolean", "default": true },
                     "include_skill_hints": { "type": "boolean", "default": true }
+                }
+            }
+        }),
+        json!({
+            "name": "pipeline_get_routing",
+            "description": "Read model-agnostic pipeline role routing matrix and active pipeline runs.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "project_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "pipeline_get_contract",
+            "description": "Fetch self-contained slice contract, allowed file globs, design approval, rework checklist, and role profiles.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["slice_id"],
+                "properties": {
+                    "slice_id": { "type": "string", "minLength": 1 }
+                }
+            }
+        }),
+        json!({
+            "name": "pipeline_submit_evidence",
+            "description": "Submit real execution verification command output (exit_code=0 required) and trigger Layer 1 zero-token preflight gate.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["slice_id", "command", "exit_code", "output_excerpt"],
+                "properties": {
+                    "slice_id": { "type": "string", "minLength": 1 },
+                    "command": { "type": "string", "minLength": 1 },
+                    "exit_code": { "type": "integer" },
+                    "output_excerpt": { "type": "string" },
+                    "implementer_client": { "type": "string" },
+                    "implementer_model": { "type": "string" },
+                    "implementer_session_id": { "type": "string" },
+                    "waive_preflight_reason": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "pipeline_submit_review",
+            "description": "Submit structured read-only independent review (anti-self-review + grounding enforced; supports shadow A/B mode).",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["slice_id", "review_kind", "reviewer_client", "reviewer_model", "verdict"],
+                "properties": {
+                    "slice_id": { "type": "string", "minLength": 1 },
+                    "review_kind": { "type": "string", "minLength": 1 },
+                    "reviewer_role": { "type": "string" },
+                    "reviewer_client": { "type": "string", "minLength": 1 },
+                    "reviewer_model": { "type": "string", "minLength": 1 },
+                    "reviewer_reasoning": { "type": "string" },
+                    "reviewer_session_id": { "type": "string" },
+                    "reviewed_commit_sha": { "type": "string" },
+                    "is_shadow": { "type": "boolean" },
+                    "verdict": { "type": "string", "enum": ["approved", "changes_requested", "audit_recorded"] },
+                    "summary": { "type": "string" },
+                    "findings": { "type": "array", "items": { "type": "object" } },
+                    "raw_report_markdown": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "pipeline_record_decision",
+            "description": "Record design_mockup selection, verifier triage verdicts, or final main_verify evidence.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["decision_kind"],
+                "properties": {
+                    "decision_kind": { "type": "string", "enum": ["design_mockup", "triage", "main_verify"] },
+                    "slice_id": { "type": "string" },
+                    "review_id": { "type": "string" },
+                    "selected_option": { "type": "string" },
+                    "decision_note": { "type": "string" },
+                    "triage_updates": { "type": "array", "items": { "type": "object" } },
+                    "main_verify_command": { "type": "string" },
+                    "main_verify_exit_code": { "type": "integer" },
+                    "main_verify_excerpt": { "type": "string" },
+                    "ui_verified": { "type": "boolean" }
                 }
             }
         }),
