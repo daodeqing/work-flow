@@ -1,4 +1,6 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(target_os = "windows")]
+use std::collections::HashMap;
+use std::collections::{BTreeMap, HashSet};
 use std::process::Command;
 
 use axum::extract::{Path, State};
@@ -838,7 +840,7 @@ fn probe_listening_ports_sync(projects: &[ProjectDto]) -> Vec<DevPortItemDto> {
         items.push(DevPortItemDto {
             port,
             pid,
-            process_name,
+            process_name: proc_name,
             url: format!("http://127.0.0.1:{port}"),
             command_line: cwd,
             project_id: matched.map(|p| p.id.clone()),
