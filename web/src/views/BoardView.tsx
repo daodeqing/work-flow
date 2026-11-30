@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { toast } from 'sonner';
 import {
   Archive,
   ArrowUpDown,
@@ -48,18 +49,15 @@ import {
   StalledBadge,
   StatusAnimatedIcon,
 } from '../components/StatusBadge';
-import {
-  Button,
-  MorphButton,
-  OdometerNumber,
-  StretchToggle,
-} from '../components/ui/Button';
+import { Button, MorphButton, OdometerNumber, StretchToggle } from '../components/ui/Button';
 import { LottieEmptyOrbit } from '../components/ui/LottieMicro';
+import { Skeleton, SkeletonCard } from '../components/ui/Skeleton';
 import {
   SPRING_CARD_LAYOUT,
   SPRING_DRAWER_TRANSITION,
   SPRING_PILL_TRANSITION,
 } from '../components/ui/motion';
+import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import type {
   AchievementKind,
@@ -145,9 +143,14 @@ export function BoardView({
   const [nextActionDraft, setNextActionDraft] = useState('');
   const [nextActionDirty, setNextActionDirty] = useState(false);
   const [detailBurst, setDetailBurst] = useState(false);
-  const [banner, setBanner] = useState<{ kind: 'info' | 'warn'; text: string } | null>(
-    null,
-  );
+
+  const newNameInputRef = useRef<HTMLInputElement>(null);
+  const milestoneInputRef = useRef<HTMLInputElement>(null);
+  const quickIdeaInputRef = useRef<HTMLInputElement>(null);
+  const handoffInputRef = useRef<HTMLInputElement>(null);
+  const { triggerError, clearError, clearAll, fieldClass } = useFieldShake<
+    'newName' | 'milestone' | 'quickIdea' | 'handoff'
+  >();
 
   // Loaded per-project detail data
   const [detailAnalytics, setDetailAnalytics] =
@@ -162,6 +165,7 @@ export function BoardView({
   const [breakdownOpen, setBreakdownOpen] = useState(false);
   const [ghPickerOpen, setGhPickerOpen] = useState(false);
   const [ghRepos, setGhRepos] = useState<GitHubRepoItemDto[]>([]);
+  const [ghReposLoading, setGhReposLoading] = useState(false);
   const [ghRepoSearch, setGhRepoSearch] = useState('');
   const [ghManualInput, setGhManualInput] = useState('');
   const [ghBindingBusy, setGhBindingBusy] = useState(false);
@@ -185,6 +189,10 @@ export function BoardView({
     setNextActionDraft(selectedProject?.next_action ?? '');
     setNextActionDirty(false);
   }, [selectedProject?.id, selectedProject?.next_action]);
+
+  useEffect(() => {
+    clearAll();
+  }, [selectedProject?.id, clearAll]);
 
   // Fetch project detail data when selectedProject changes (only 2 parallel requests)
   useEffect(() => {
@@ -217,13 +225,11 @@ export function BoardView({
       })
       .catch((err) => {
         if (!active) return;
-        setBanner({
-          kind: 'warn',
-          text:
-            err instanceof Error
-              ? err.message
-              : tx('加载项目详情失败', 'Failed to load project details'),
-        });
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : tx('加载项目详情失败', 'Failed to load project details'),
+        );
       })
       .finally(() => {
         if (active) setProgressLoading(false);
@@ -250,10 +256,17 @@ export function BoardView({
 
   const handleCreateProject = async (e: FormEvent) => {
     e.preventDefault();
+    if (creating) return;
     const trimmed = newName.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      const msg = tx('请输入项目名称', 'Project name is required');
+      triggerError('newName', msg);
+      toast.error(msg);
+      newNameInputRef.current?.focus();
+      return;
+    }
     setCreating(true);
-    setBanner(null);
+    clearError('newName');
     try {
       const created = await hubApi.createProject({
         name: trimmed,
@@ -272,17 +285,15 @@ export function BoardView({
       onSelectProject(created);
       setDrawerCollapsed(false);
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('创建项目失败', 'Failed to create project'),
-      });
+      const msg = err instanceof Error ? err.message : tx('创建项目失败', 'Failed to create project');
+      triggerError('newName', msg);
+      toast.error(msg);
     } finally {
       setCreating(false);
     }
   };
 
   const handleStatusChange = async (project: ProjectDto, status: ProjectStatus) => {
-    setBanner(null);
     if (selectedProject?.id === project.id) {
       setDetailBurst(true);
       window.setTimeout(() => setDetailBurst(false), 450);
@@ -295,16 +306,12 @@ export function BoardView({
       }
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('更新状态失败', 'Failed to update status'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('更新状态失败', 'Failed to update status'));
     }
   };
 
   const handleSaveNextAction = async (): Promise<boolean> => {
     if (!selectedProject) return false;
-    setBanner(null);
     try {
       const val = nextActionDraft.trim();
       const updated = await hubApi.updateProject(selectedProject.id, {
@@ -316,20 +323,24 @@ export function BoardView({
       onRefresh();
       return true;
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('更新下一步失败', 'Failed to update next action'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('更新下一步失败', 'Failed to update next action'));
       return false;
     }
   };
 
   const handleQuickAddIdea = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedProject) return;
+    if (!selectedProject || addingIdea) return;
     const trimmed = quickIdeaTitle.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      const msg = tx('请输入灵感内容', 'Idea content is required');
+      triggerError('quickIdea', msg);
+      toast.error(msg);
+      quickIdeaInputRef.current?.focus();
+      return;
+    }
     setAddingIdea(true);
+    clearError('quickIdea');
     try {
       await hubApi.createIdea({
         content: trimmed,
@@ -340,10 +351,9 @@ export function BoardView({
       onNotice(tx(`已为「${selectedProject.name}」记录灵感`, `Idea added to "${selectedProject.name}"`));
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('记录灵感失败', 'Failed to add idea'),
-      });
+      const msg = err instanceof Error ? err.message : tx('记录灵感失败', 'Failed to add idea');
+      triggerError('quickIdea', msg);
+      toast.error(msg);
     } finally {
       setAddingIdea(false);
     }
@@ -355,12 +365,11 @@ export function BoardView({
       await hubApi.updateIdea(idea.id, { status: nextStatus });
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('更新灵感失败', 'Idea update failed'));
+      toast.error(err instanceof Error ? err.message : tx('更新灵感失败', 'Idea update failed'));
     }
   };
 
   const handleOpenDir = async (project: ProjectDto) => {
-    setBanner(null);
     try {
       const res = await hubApi.openProjectDir(project.id);
       onNotice(
@@ -369,10 +378,7 @@ export function BoardView({
           : `${tx('目录已校验：', 'Verified: ')}${res.local_path}`,
       );
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('无法打开目录', 'Cannot open directory'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('无法打开目录', 'Cannot open directory'));
     }
   };
 
@@ -381,6 +387,8 @@ export function BoardView({
     try {
       const next = await hubApi.getProjectProgress(projectId, { refresh });
       setDetailProgress(next);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tx('加载进度失败', 'Failed to load progress'));
     } finally {
       setProgressLoading(false);
     }
@@ -390,11 +398,14 @@ export function BoardView({
     const nextOpen = !ghPickerOpen;
     setGhPickerOpen(nextOpen);
     if (nextOpen && ghRepos.length === 0) {
+      setGhReposLoading(true);
       try {
         const repos = await hubApi.listGitHubRepos(false);
         setGhRepos(repos);
       } catch {
         // user can still type owner/repo manually
+      } finally {
+        setGhReposLoading(false);
       }
     }
   };
@@ -415,10 +426,7 @@ export function BoardView({
       setGhManualInput('');
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('绑定仓库失败', 'Bind repository failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('绑定仓库失败', 'Bind repository failed'));
     } finally {
       setGhBindingBusy(false);
     }
@@ -432,10 +440,7 @@ export function BoardView({
       onNotice(tx('已同步 GitHub 数据', 'Synced GitHub'));
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('同步 GitHub 失败', 'GitHub sync failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('同步 GitHub 失败', 'GitHub sync failed'));
     } finally {
       setGhSyncing(false);
     }
@@ -453,10 +458,7 @@ export function BoardView({
       const detail = await hubApi.getGitHubPrDetail(repoFullName, prNumber);
       setPrDetailCache((prev) => ({ ...prev, [prNumber]: detail }));
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('加载 PR 详情失败', 'Failed to load PR'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('加载 PR 详情失败', 'Failed to load PR'));
     } finally {
       setLoadingPrNum(null);
     }
@@ -464,16 +466,26 @@ export function BoardView({
 
   const handleAddMilestone = async (e: FormEvent) => {
     e.preventDefault();
+    if (!selectedProject || savingMilestone) return;
     const title = milestoneTitleDraft.trim();
-    if (!selectedProject || !title) return;
+    if (!title) {
+      const msg = tx('请输入里程碑标题', 'Milestone title is required');
+      triggerError('milestone', msg);
+      toast.error(msg);
+      milestoneInputRef.current?.focus();
+      return;
+    }
     setSavingMilestone(true);
+    clearError('milestone');
     try {
       await hubApi.createProjectMilestone(selectedProject.id, { title });
       setMilestoneTitleDraft('');
       await reloadDetailProgress(selectedProject.id);
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('添加阶段失败', 'Failed to add stage'));
+      const msg = err instanceof Error ? err.message : tx('添加阶段失败', 'Failed to add stage');
+      triggerError('milestone', msg);
+      toast.error(msg);
     } finally {
       setSavingMilestone(false);
     }
@@ -487,7 +499,7 @@ export function BoardView({
       await reloadDetailProgress(selectedProject.id);
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('更新阶段失败', 'Failed to update stage'));
+      toast.error(err instanceof Error ? err.message : tx('更新阶段失败', 'Failed to update stage'));
     }
   };
 
@@ -498,7 +510,7 @@ export function BoardView({
       await reloadDetailProgress(selectedProject.id);
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('删除阶段失败', 'Failed to delete stage'));
+      toast.error(err instanceof Error ? err.message : tx('删除阶段失败', 'Failed to delete stage'));
     }
   };
 
@@ -511,7 +523,7 @@ export function BoardView({
       onNotice(tx('已应用阶段模板', 'Template applied'));
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('应用模板失败', 'Template failed'));
+      toast.error(err instanceof Error ? err.message : tx('应用模板失败', 'Template failed'));
     } finally {
       setSavingMilestone(false);
     }
@@ -519,13 +531,20 @@ export function BoardView({
 
   const handleQuickHandoff = async (e: FormEvent) => {
     e.preventDefault();
-    if (!selectedProject) return;
+    if (!selectedProject || savingHandoff) return;
     const lines = handoffNote
       .split('\n')
       .map((s) => s.trim())
       .filter(Boolean);
-    if (lines.length === 0) return;
+    if (lines.length === 0) {
+      const msg = tx('请输入进展要点', 'Progress note is required');
+      triggerError('handoff', msg);
+      toast.error(msg);
+      handoffInputRef.current?.focus();
+      return;
+    }
     setSavingHandoff(true);
+    clearError('handoff');
     try {
       await hubApi.createHandoff({
         project_slug_or_path: selectedProject.slug,
@@ -537,10 +556,9 @@ export function BoardView({
       onNotice(tx('阶段进展已记录', 'Progress note recorded'));
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('记录进展失败', 'Failed to save note'),
-      });
+      const msg = err instanceof Error ? err.message : tx('记录进展失败', 'Failed to save note');
+      triggerError('handoff', msg);
+      toast.error(msg);
     } finally {
       setSavingHandoff(false);
     }
@@ -587,7 +605,7 @@ export function BoardView({
       setBatchMode(false);
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('批量归档失败', 'Batch archive failed'));
+      toast.error(err instanceof Error ? err.message : tx('批量归档失败', 'Batch archive failed'));
     } finally {
       setBatchBusy(false);
     }
@@ -612,7 +630,7 @@ export function BoardView({
       setBatchMode(false);
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('批量移除失败', 'Batch remove failed'));
+      toast.error(err instanceof Error ? err.message : tx('批量移除失败', 'Batch remove failed'));
     } finally {
       setBatchBusy(false);
     }
@@ -632,7 +650,7 @@ export function BoardView({
       );
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('移除失败', 'Failed to untrack'));
+      toast.error(err instanceof Error ? err.message : tx('移除失败', 'Failed to untrack'));
     }
   };
 
@@ -915,7 +933,17 @@ export function BoardView({
                         )}
                       </div>
 
-                      {filteredRepos.length > 0 && (
+                      {ghReposLoading ? (
+                        <div
+                          role="status"
+                          aria-label={tx('正在加载仓库列表…', 'Loading repositories...')}
+                          className="space-y-1.5 rounded-lg border border-[#E3E8F0] bg-white p-2"
+                        >
+                          {[0, 1, 2].map((i) => (
+                            <Skeleton key={i} className="h-6 w-full" rounded="md" />
+                          ))}
+                        </div>
+                      ) : filteredRepos.length > 0 && (
                         <div className="max-h-36 overflow-y-auto divide-y divide-[#EEF2F7] rounded-lg border border-[#E3E8F0] bg-white">
                           {filteredRepos.map((repo) => (
                             <button
@@ -1006,143 +1034,172 @@ export function BoardView({
               </div>
             </div>
 
-            {detailProgress?.summary.percent !== null &&
-              detailProgress?.summary.percent !== undefined && (
-                <div className="h-[6px] w-full overflow-hidden rounded-full bg-[#EEF2F7]">
-                  <div
-                    className="h-full rounded-full transition-[width] duration-300"
-                    style={{
-                      width: `${Math.max(
-                        detailProgress.summary.percent,
-                        detailProgress.summary.percent > 0 ? 6 : 0,
-                      )}%`,
-                      backgroundColor:
-                        (PROJECT_STATUS_THEMES[project.status] ?? PROJECT_STATUS_THEMES.in_progress)
-                          .hex,
-                    }}
-                  />
-                </div>
-              )}
-
-            {breakdownOpen && detailProgress?.summary.progress_breakdown && (
+            {progressLoading && !detailProgress ? (
               <div
-                data-testid="detail-progress-breakdown"
-                className="rounded-xl border border-[#E3E8F0] bg-[#FAFBFD] p-3 space-y-2 text-[12px]"
+                role="status"
+                aria-live="polite"
+                aria-busy="true"
+                aria-label={tx('正在加载阶段进度…', 'Loading progress...')}
+                data-testid="detail-progress-skeleton"
+                className="space-y-2.5"
               >
-                <div className="flex items-center justify-between gap-2 font-semibold text-[#0F172A]">
-                  <span>{detailProgress.summary.rule_label || detailProgress.summary.source}</span>
-                  <span className="tabular-nums">{detailProgress.summary.percent ?? 0}%</span>
-                </div>
-                <div className="divide-y divide-[#EEF2F7]">
-                  {detailProgress.summary.progress_breakdown.map((f, idx) => (
-                    <div key={idx} className="flex items-center justify-between gap-2 py-1.5">
-                      <div className="min-w-0">
-                        <div className="font-medium text-[#334155]">{f.label}</div>
-                        <div className="text-[11px] text-[#526074] truncate">{f.detail}</div>
-                      </div>
-                      <span className="shrink-0 font-mono font-semibold text-[#0F172A] tabular-nums">
-                        +{f.earned}/{f.weight}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                <span className="sr-only">{tx('正在加载阶段进度…', 'Loading progress...')}</span>
+                <Skeleton className="h-2 w-full" rounded="full" />
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="flex items-center gap-2 py-1">
+                    <Skeleton className="h-4 w-4 shrink-0" rounded="full" />
+                    <Skeleton className="h-3.5 flex-1" rounded="sm" />
+                  </div>
+                ))}
               </div>
-            )}
-
-            {(detailProgress?.milestones.length ?? 0) > 0 ? (
-              <ul className="divide-y divide-[#F1F4F9]">
-                {detailProgress!.milestones.map((ms) => {
-                  const isDone = ms.status === 'done';
-                  return (
-                    <li key={ms.id} className="group flex items-center gap-2 py-2 text-[13px]">
-                      <button
-                        type="button"
-                        aria-label={isDone ? tx('取消完成', 'Mark todo') : tx('标记完成', 'Mark done')}
-                        onClick={() => void handleToggleMilestone(ms)}
-                        className={`tactile-press flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border transition-colors ${
-                          isDone
-                            ? 'border-[#059669] bg-[#059669] text-white'
-                            : 'border-[#CBD5E1] bg-white text-transparent hover:border-[#059669]'
-                        }`}
-                      >
-                        <Check className="h-2.5 w-2.5" />
-                      </button>
-                      <span
-                        className={`min-w-0 flex-1 break-words ${
-                          isDone ? 'line-through text-[#64748B]' : 'font-medium text-[#0F172A]'
-                        }`}
-                      >
-                        {ms.title}
-                      </span>
-                      {ms.completed_at && (
-                        <span className="text-[11.5px] text-[#64748B] tabular-nums shrink-0">
-                          {formatAchievementShortDate(ms.completed_at)}
-                        </span>
-                      )}
-                      <button
-                        type="button"
-                        aria-label={tx('删除', 'Delete')}
-                        onClick={() => void handleDeleteMilestone(ms)}
-                        className="opacity-0 group-hover:opacity-100 focus:opacity-100 rounded p-1 text-[#94A3B8] hover:text-[#E11D48] transition-opacity"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
             ) : (
-              <div className="space-y-2">
-                {detailProgress?.summary.checklist && (
-                  <div className="rounded-lg border border-[#E3E8F0] bg-[#FAFBFD] px-3 py-2 text-[12px] text-[#475569] flex items-center justify-between gap-2">
-                    <span className="font-mono truncate">
-                      {detailProgress.summary.checklist.file_name}
-                    </span>
-                    <span className="tabular-nums shrink-0 font-semibold text-[#0F172A]">
-                      {detailProgress.summary.checklist.done}/{detailProgress.summary.checklist.total}
-                    </span>
+              <>
+                {detailProgress?.summary.percent !== null &&
+                  detailProgress?.summary.percent !== undefined && (
+                    <div className="h-[6px] w-full overflow-hidden rounded-full bg-[#EEF2F7]">
+                      <div
+                        className="h-full rounded-full transition-[width] duration-300"
+                        style={{
+                          width: `${Math.max(
+                            detailProgress.summary.percent,
+                            detailProgress.summary.percent > 0 ? 6 : 0,
+                          )}%`,
+                          backgroundColor:
+                            (PROJECT_STATUS_THEMES[project.status] ?? PROJECT_STATUS_THEMES.in_progress)
+                              .hex,
+                        }}
+                      />
+                    </div>
+                  )}
+
+                {breakdownOpen && detailProgress?.summary.progress_breakdown && (
+                  <div
+                    data-testid="detail-progress-breakdown"
+                    className="rounded-xl border border-[#E3E8F0] bg-[#FAFBFD] p-3 space-y-2 text-[12px]"
+                  >
+                    <div className="flex items-center justify-between gap-2 font-semibold text-[#0F172A]">
+                      <span>{detailProgress.summary.rule_label || detailProgress.summary.source}</span>
+                      <span className="tabular-nums">{detailProgress.summary.percent ?? 0}%</span>
+                    </div>
+                    <div className="divide-y divide-[#EEF2F7]">
+                      {detailProgress.summary.progress_breakdown.map((f, idx) => (
+                        <div key={idx} className="flex items-center justify-between gap-2 py-1.5">
+                          <div className="min-w-0">
+                            <div className="font-medium text-[#334155]">{f.label}</div>
+                            <div className="text-[11px] text-[#526074] truncate">{f.detail}</div>
+                          </div>
+                          <span className="shrink-0 font-mono font-semibold text-[#0F172A] tabular-nums">
+                            +{f.earned}/{f.weight}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    disabled={savingMilestone}
-                    onClick={() => void handleApplyTemplate('engineering')}
-                  >
-                    {tx('研发模板', 'Dev')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    disabled={savingMilestone}
-                    onClick={() => void handleApplyTemplate('research')}
-                  >
-                    {tx('论文模板', 'Paper')}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="xs"
-                    disabled={savingMilestone}
-                    onClick={() => void handleApplyTemplate('content')}
-                  >
-                    {tx('创作模板', 'Content')}
-                  </Button>
-                </div>
-              </div>
+
+                {(detailProgress?.milestones.length ?? 0) > 0 ? (
+                  <ul className="divide-y divide-[#F1F4F9]">
+                    {detailProgress!.milestones.map((ms) => {
+                      const isDone = ms.status === 'done';
+                      return (
+                        <li key={ms.id} className="group flex items-center gap-2 py-2 text-[13px]">
+                          <button
+                            type="button"
+                            aria-label={isDone ? tx('取消完成', 'Mark todo') : tx('标记完成', 'Mark done')}
+                            onClick={() => void handleToggleMilestone(ms)}
+                            className={`tactile-press flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border transition-colors ${
+                              isDone
+                                ? 'border-[#059669] bg-[#059669] text-white'
+                                : 'border-[#CBD5E1] bg-white text-transparent hover:border-[#059669]'
+                            }`}
+                          >
+                            <Check className="h-2.5 w-2.5" />
+                          </button>
+                          <span
+                            className={`min-w-0 flex-1 break-words ${
+                              isDone ? 'line-through text-[#64748B]' : 'font-medium text-[#0F172A]'
+                            }`}
+                          >
+                            {ms.title}
+                          </span>
+                          {ms.completed_at && (
+                            <span className="text-[11.5px] text-[#64748B] tabular-nums shrink-0">
+                              {formatAchievementShortDate(ms.completed_at)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            aria-label={tx('删除', 'Delete')}
+                            onClick={() => void handleDeleteMilestone(ms)}
+                            className="opacity-0 group-hover:opacity-100 focus:opacity-100 rounded p-1 text-[#94A3B8] hover:text-[#E11D48] transition-opacity"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <div className="space-y-2">
+                    {detailProgress?.summary.checklist && (
+                      <div className="rounded-lg border border-[#E3E8F0] bg-[#FAFBFD] px-3 py-2 text-[12px] text-[#475569] flex items-center justify-between gap-2">
+                        <span className="font-mono truncate">
+                          {detailProgress.summary.checklist.file_name}
+                        </span>
+                        <span className="tabular-nums shrink-0 font-semibold text-[#0F172A]">
+                          {detailProgress.summary.checklist.done}/{detailProgress.summary.checklist.total}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={savingMilestone}
+                        onClick={() => void handleApplyTemplate('engineering')}
+                      >
+                        {tx('研发模板', 'Dev')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={savingMilestone}
+                        onClick={() => void handleApplyTemplate('research')}
+                      >
+                        {tx('论文模板', 'Paper')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        disabled={savingMilestone}
+                        onClick={() => void handleApplyTemplate('content')}
+                      >
+                        {tx('创作模板', 'Content')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </>
             )}
 
-            <form onSubmit={handleAddMilestone} className="flex items-center gap-2 pt-0.5">
+            <form noValidate onSubmit={handleAddMilestone} className="flex items-center gap-2 pt-0.5">
               <input
+                ref={milestoneInputRef}
                 type="text"
                 data-testid="detail-milestone-input"
                 value={milestoneTitleDraft}
-                onChange={(e) => setMilestoneTitleDraft(e.target.value)}
+                onChange={(e) => {
+                  setMilestoneTitleDraft(e.target.value);
+                  clearError('milestone');
+                }}
                 placeholder={tx('添加阶段里程碑…', 'Add milestone...')}
-                className="rubber-input min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] text-[#0F172A] focus:outline-none"
+                className={fieldClass(
+                  'milestone',
+                  'rubber-input min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] text-[#0F172A] focus:outline-none',
+                )}
               />
               <Button
                 type="submit"
@@ -1150,7 +1207,6 @@ export function BoardView({
                 variant="secondary"
                 size="xs"
                 loading={savingMilestone}
-                disabled={!milestoneTitleDraft.trim()}
               >
                 {tx('添加', 'Add')}
               </Button>
@@ -1222,7 +1278,27 @@ export function BoardView({
               })}
             </div>
 
-            {(() => {
+            {progressLoading && !detailProgress ? (
+              <div
+                role="status"
+                aria-live="polite"
+                aria-busy="true"
+                aria-label={tx('正在加载阶段成果…', 'Loading timeline...')}
+                data-testid="detail-timeline-skeleton"
+                className="space-y-2.5 pl-2 pr-1 py-1"
+              >
+                <span className="sr-only">{tx('正在加载阶段成果…', 'Loading timeline...')}</span>
+                {[0, 1, 2].map((idx) => (
+                  <div key={idx} className="space-y-1.5 border-l-2 border-[#E3E8F0] pl-4">
+                    <div className="flex items-center gap-2">
+                      <Skeleton className="h-4 w-16" rounded="full" />
+                      <Skeleton className="h-3.5 w-14" rounded="sm" />
+                    </div>
+                    <Skeleton className="h-3.5 w-5/6" rounded="sm" />
+                  </div>
+                ))}
+              </div>
+            ) : (() => {
               const items = (detailProgress?.achievements ?? [])
                 .filter((a) => achievementFilter === 'all' || a.kind === achievementFilter)
                 .slice(0, 14);
@@ -1385,6 +1461,14 @@ export function BoardView({
                                 {isExpanded ? tx('收起', 'Hide') : tx('详情', 'Info')}
                               </Button>
                             </div>
+
+                            {isExpanded && loadingPrNum === pr.number && !prDetail && (
+                              <SkeletonCard
+                                lines={2}
+                                showHeader={false}
+                                className="!rounded-lg !p-2.5"
+                              />
+                            )}
 
                             {isExpanded && prDetail && (
                               <div
@@ -1582,10 +1666,20 @@ export function BoardView({
                 {tx('条进展', 'notes')}
               </span>
             </div>
-            <ProjectActivityChart
-              series={detailAnalytics?.activity_series ?? []}
-              clients={detailAnalytics?.client_distribution ?? []}
-            />
+            {progressLoading && !detailAnalytics ? (
+              <div
+                role="status"
+                aria-label={tx('正在加载活跃趋势…', 'Loading activity...')}
+                className="space-y-2 py-1"
+              >
+                <Skeleton className="h-28 w-full" rounded="xl" />
+              </div>
+            ) : (
+              <ProjectActivityChart
+                series={detailAnalytics?.activity_series ?? []}
+                clients={detailAnalytics?.client_distribution ?? []}
+              />
+            )}
           </div>
         </div>
 
@@ -1603,21 +1697,28 @@ export function BoardView({
               </div>
             </div>
 
-            <form onSubmit={handleQuickAddIdea} className="flex items-center gap-2">
+            <form noValidate onSubmit={handleQuickAddIdea} className="flex items-center gap-2">
               <input
+                ref={quickIdeaInputRef}
                 type="text"
                 data-testid="detail-quick-idea-input"
                 value={quickIdeaTitle}
-                onChange={(e) => setQuickIdeaTitle(e.target.value)}
+                onChange={(e) => {
+                  setQuickIdeaTitle(e.target.value);
+                  clearError('quickIdea');
+                }}
                 placeholder={tx('添加灵感…', 'Add idea...')}
-                className="rubber-input min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] text-[#0F172A] focus:outline-none"
+                className={fieldClass(
+                  'quickIdea',
+                  'rubber-input min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] text-[#0F172A] focus:outline-none',
+                )}
               />
               <Button
                 type="submit"
+                data-testid="detail-quick-idea-submit"
                 variant="accent"
                 size="xs"
                 loading={addingIdea}
-                disabled={!quickIdeaTitle.trim()}
               >
                 {tx('添加', 'Add')}
               </Button>
@@ -1662,6 +1763,7 @@ export function BoardView({
 
           {/* Quick Progress / Handoff Note */}
           <form
+            noValidate
             onSubmit={handleQuickHandoff}
             className="py-4 space-y-2.5"
           >
@@ -1683,18 +1785,26 @@ export function BoardView({
             </div>
             <div className="flex items-center gap-2">
               <input
+                ref={handoffInputRef}
                 type="text"
+                data-testid="detail-handoff-input"
                 value={handoffNote}
-                onChange={(e) => setHandoffNote(e.target.value)}
+                onChange={(e) => {
+                  setHandoffNote(e.target.value);
+                  clearError('handoff');
+                }}
                 placeholder={tx('进展要点…', 'Progress note...')}
-                className="rubber-input min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] focus:outline-none"
+                className={fieldClass(
+                  'handoff',
+                  'rubber-input min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] focus:outline-none',
+                )}
               />
               <Button
                 type="submit"
+                data-testid="detail-handoff-submit"
                 variant="secondary"
                 size="xs"
                 loading={savingHandoff}
-                disabled={!handoffNote.trim()}
                 leadingIcon={<Send className="h-3 w-3" />}
               >
                 {tx('记录', 'Log')}
@@ -1824,48 +1934,42 @@ export function BoardView({
             {tx('扫描项目', 'Discover')}
           </Button>
           <Button
+            data-testid="board-new-project-btn"
             variant="primary"
             size="sm"
             leadingIcon={<Plus className="h-3.5 w-3.5" />}
-            onClick={() => setShowCreate((v) => !v)}
+            onClick={() => {
+              clearError('newName');
+              setShowCreate((v) => !v);
+            }}
           >
             {tx('新建', 'New')}
           </Button>
         </div>
       </div>
 
-      {banner && (
-        <div
-          className={`panel-enter flex items-center justify-between gap-2 rounded-xl border px-4 py-2.5 text-[13px] ${
-            banner.kind === 'warn'
-              ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
-              : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
-          }`}
-        >
-          <span className="min-w-0 break-words">{banner.text}</span>
-          <button
-            type="button"
-            onClick={() => setBanner(null)}
-            aria-label={tx('关闭提示', 'Dismiss')}
-            className="tactile-press shrink-0 p-0.5 rounded"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
       {showCreate && (
         <form
+          noValidate
+          data-testid="board-create-project-form"
           onSubmit={handleCreateProject}
           className="panel-enter surface-card rounded-2xl p-5 space-y-3.5"
         >
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
             <input
+              ref={newNameInputRef}
               type="text"
+              data-testid="board-create-project-name"
               value={newName}
-              onChange={(e) => setNewName(e.target.value)}
+              onChange={(e) => {
+                setNewName(e.target.value);
+                clearError('newName');
+              }}
               placeholder={tx('项目名称', 'Project name')}
-              className="rubber-input rounded-lg border border-[#D6DCE6] bg-white px-3 py-2 text-[13.5px] focus:outline-none"
+              className={fieldClass(
+                'newName',
+                'rubber-input rounded-lg border border-[#D6DCE6] bg-white px-3 py-2 text-[13.5px] focus:outline-none',
+              )}
             />
             <select
               aria-label={tx('初始状态', 'Initial status')}
@@ -1904,14 +2008,21 @@ export function BoardView({
           <div className="flex items-center gap-2">
             <Button
               type="submit"
+              data-testid="board-create-project-submit"
               variant="primary"
               size="sm"
               loading={creating}
-              disabled={!newName.trim()}
             >
               {creating ? tx('创建中…', 'Creating...') : tx('创建', 'Create')}
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => setShowCreate(false)}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => {
+                clearError('newName');
+                setShowCreate(false);
+              }}
+            >
               {tx('取消', 'Cancel')}
             </Button>
           </div>

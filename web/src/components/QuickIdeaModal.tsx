@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FolderKanban, Lightbulb, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { toast } from 'sonner';
 import { hubApi } from '../api/client';
+import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import type { ProjectDto } from '../types/api';
 import { Button } from './ui/Button';
@@ -48,8 +50,8 @@ function QuickIdeaDialog({
   const [content, setContent] = useState('');
   const [projectId, setProjectId] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { triggerError, clearError, fieldClass } = useFieldShake<'content'>();
 
   useEffect(() => {
     textareaRef.current?.focus();
@@ -64,10 +66,17 @@ function QuickIdeaDialog({
   }, [projects, projectId]);
 
   const submitIdea = async () => {
+    if (submitting) return;
     const trimmed = content.trim();
-    if (!trimmed || submitting) return;
+    if (!trimmed) {
+      const msg = tx('请先写下灵感内容', 'Please enter your idea');
+      triggerError('content', msg);
+      toast.error(msg);
+      textareaRef.current?.focus();
+      return;
+    }
     setSubmitting(true);
-    setErrorMsg(null);
+    clearError('content');
     try {
       const linked = projectId ? projects.find((p) => p.id === projectId) : undefined;
       await hubApi.createIdea({
@@ -84,7 +93,9 @@ function QuickIdeaDialog({
       );
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('保存失败', 'Save failed'));
+      const msg = err instanceof Error ? err.message : tx('保存失败', 'Save failed');
+      triggerError('content', msg);
+      toast.error(msg);
     } finally {
       setSubmitting(false);
     }
@@ -132,21 +143,27 @@ function QuickIdeaDialog({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form noValidate onSubmit={handleSubmit} className="p-5 space-y-4">
           <textarea
             ref={textareaRef}
             data-testid="quick-idea-content"
             rows={3}
             value={content}
-            onChange={(e) => setContent(e.target.value)}
+            onChange={(e) => {
+              setContent(e.target.value);
+              clearError('content');
+            }}
             onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && content.trim() && !submitting) {
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && !submitting) {
                 e.preventDefault();
                 void submitIdea();
               }
             }}
             placeholder={tx('写下你的灵感…', 'Write your idea...')}
-            className="w-full resize-y rounded-xl border border-[#D6DCE6] bg-[#FAFBFD] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-[#0F172A] placeholder:text-[#526074] transition-colors focus:border-[#93C5FD] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/12 focus:outline-none"
+            className={fieldClass(
+              'content',
+              'w-full resize-y rounded-xl border border-[#D6DCE6] bg-[#FAFBFD] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-[#0F172A] placeholder:text-[#526074] transition-colors focus:border-[#93C5FD] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/12 focus:outline-none',
+            )}
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -178,14 +195,12 @@ function QuickIdeaDialog({
                 variant="primary"
                 size="md"
                 loading={submitting}
-                disabled={!content.trim() || submitting}
+                disabled={submitting}
               >
                 {tx('保存', 'Save')}
               </Button>
             </div>
           </div>
-
-          {errorMsg && <div className="text-[13px] text-[#BE123C]">{errorMsg}</div>}
         </form>
       </motion.div>
     </motion.div>

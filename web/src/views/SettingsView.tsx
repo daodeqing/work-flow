@@ -16,14 +16,16 @@ import {
   Smartphone,
   Sparkles,
   Unlink,
-  X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { ApiClientError, hubApi, openExternalUrl } from '../api/client';
 import { OssCryptoKeyIcon } from '../assets/oss-icons';
 import { RemoteServersCard } from '../components/settings/RemoteServersCard';
 import { Button, MorphButton, StretchToggle } from '../components/ui/Button';
 import { LottieSyncBeacon } from '../components/ui/LottieMicro';
+import { ViewSkeleton } from '../components/ui/Skeleton';
 import { useCardStagger } from '../components/ui/motion';
+import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import type {
   AppSettingsDto,
@@ -88,7 +90,7 @@ export function SettingsView({
   );
   const [saveStatus, setSaveStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [advSaveStatus, setAdvSaveStatus] = useState<'idle' | 'loading' | 'success'>('idle');
-  const [banner, setBanner] = useState<{ kind: 'info' | 'warn'; text: string } | null>(null);
+  const [initialLoading, setInitialLoading] = useState(() => !initialSettings || !initialHealth);
 
   // Collapsible low-frequency sections (default collapsed for visual calm)
   const [ghAdvancedOpen, setGhAdvancedOpen] = useState(false);
@@ -114,6 +116,11 @@ export function SettingsView({
   const [ghCliConnecting, setGhCliConnecting] = useState(false);
   const [ghMatching, setGhMatching] = useState(false);
   const [ghMatchRes, setGhMatchRes] = useState<GitHubAutoMatchResponse | null>(null);
+  const [relayTokenMissingWarn, setRelayTokenMissingWarn] = useState(false);
+
+  const { fieldClass, triggerError, clearError } = useFieldShake<
+    'ghToken' | 'staleDays' | 'relayUrl'
+  >();
 
   useEffect(() => {
     if (initialWatcherStatus) {
@@ -159,10 +166,10 @@ export function SettingsView({
       })
       .catch((err) => {
         if (!active) return;
-        setBanner({
-          kind: 'warn',
-          text: err instanceof Error ? err.message : tx('加载设置失败', 'Failed to load settings'),
-        });
+        toast.error(err instanceof Error ? err.message : tx('加载设置失败', 'Failed to load settings'));
+      })
+      .finally(() => {
+        if (active) setInitialLoading(false);
       });
     return () => {
       active = false;
@@ -198,12 +205,10 @@ export function SettingsView({
               if (active) setGhFlow(null);
             }, 900);
           } else if (next.status === 'failed' || next.status === 'expired') {
-            setBanner({
-              kind: 'warn',
-              text:
-                next.error ||
+            toast.error(
+              next.error ||
                 tx('GitHub 浏览器登录未完成，请重试', 'GitHub browser login did not complete'),
-            });
+            );
           }
         })
         .catch(() => {
@@ -219,7 +224,6 @@ export function SettingsView({
 
   const handleStartBrowserOAuth = async () => {
     setGhStartingOAuth(true);
-    setBanner(null);
     try {
       const flow = await hubApi.startGitHubOAuth({ open_browser: true });
       setGhFlow(flow);
@@ -233,13 +237,11 @@ export function SettingsView({
         );
       }
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text:
-          err instanceof Error
-            ? err.message
-            : tx('启动浏览器登录失败', 'Failed to start browser login'),
-      });
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : tx('启动浏览器登录失败', 'Failed to start browser login'),
+      );
     } finally {
       setGhStartingOAuth(false);
     }
@@ -257,7 +259,6 @@ export function SettingsView({
 
   const handleConnectGhCli = async () => {
     setGhCliConnecting(true);
-    setBanner(null);
     try {
       const next = await hubApi.connectGitHubCli();
       setGhStatus(next);
@@ -271,13 +272,11 @@ export function SettingsView({
       );
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text:
-          err instanceof Error
-            ? err.message
-            : tx('关联本机 GitHub 失败', 'Failed to import gh CLI session'),
-      });
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : tx('关联本机 GitHub 失败', 'Failed to import gh CLI session'),
+      );
     } finally {
       setGhCliConnecting(false);
     }
@@ -286,13 +285,18 @@ export function SettingsView({
   const handleSaveGitHubToken = async (e: FormEvent) => {
     e.preventDefault();
     const tok = ghTokenInput.trim();
-    if (!tok) return;
+    if (!tok) {
+      const msg = tx('请输入 GitHub PAT 令牌', 'Enter GitHub PAT token');
+      triggerError('ghToken', msg);
+      toast.error(msg);
+      return;
+    }
     setGhBusy(true);
-    setBanner(null);
     try {
       const next = await hubApi.saveGitHubToken(tok);
       setGhStatus(next);
       setGhTokenInput('');
+      clearError('ghToken');
       setGhMatchRes(null);
       onNotice(
         tx(
@@ -302,10 +306,9 @@ export function SettingsView({
       );
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('连接 GitHub 失败', 'GitHub connect failed'),
-      });
+      const msg = err instanceof Error ? err.message : tx('连接 GitHub 失败', 'GitHub connect failed');
+      triggerError('ghToken', msg);
+      toast.error(msg);
     } finally {
       setGhBusy(false);
     }
@@ -313,7 +316,6 @@ export function SettingsView({
 
   const handleSaveOAuthClientId = async () => {
     setGhBusy(true);
-    setBanner(null);
     try {
       const updated = await hubApi.updateSettings({
         github_oauth_client_id: oauthClientIdInput.trim(),
@@ -323,10 +325,7 @@ export function SettingsView({
       if (opts) setGhAuthOpts(opts);
       onNotice(tx('OAuth Client ID 已保存', 'OAuth Client ID saved'));
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('保存失败', 'Save failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('保存失败', 'Save failed'));
     } finally {
       setGhBusy(false);
     }
@@ -334,7 +333,6 @@ export function SettingsView({
 
   const handleDisconnectGitHub = async () => {
     setGhBusy(true);
-    setBanner(null);
     try {
       const next = await hubApi.clearGitHubToken();
       setGhStatus(next);
@@ -342,10 +340,7 @@ export function SettingsView({
       setGhFlow(null);
       onNotice(tx('已断开 GitHub', 'GitHub disconnected'));
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('断开失败', 'Disconnect failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('断开失败', 'Disconnect failed'));
     } finally {
       setGhBusy(false);
     }
@@ -353,7 +348,6 @@ export function SettingsView({
 
   const handleAutoMatchGitHub = async () => {
     setGhMatching(true);
-    setBanner(null);
     try {
       const res = await hubApi.autoMatchGitHub();
       setGhMatchRes(res);
@@ -367,10 +361,7 @@ export function SettingsView({
       );
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('匹配项目失败', 'Auto-match failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('匹配项目失败', 'Auto-match failed'));
     } finally {
       setGhMatching(false);
     }
@@ -378,7 +369,6 @@ export function SettingsView({
 
   const handleTriggerSync = async () => {
     setSyncingWatcher(true);
-    setBanner(null);
     try {
       const next = await hubApi.triggerAutoSync();
       setWatcher(next);
@@ -391,10 +381,7 @@ export function SettingsView({
       );
       onRefresh();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('手动同步失败', 'Manual sync failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('手动同步失败', 'Manual sync failed'));
     } finally {
       setSyncingWatcher(false);
     }
@@ -402,7 +389,6 @@ export function SettingsView({
 
   const handleToggleWatcher = async () => {
     setTogglingWatcher(true);
-    setBanner(null);
     try {
       const nextPaused = !(watcher?.paused ?? false);
       const next = await hubApi.toggleAutoSyncWatcher(nextPaused);
@@ -414,10 +400,7 @@ export function SettingsView({
           : tx('已恢复实时监听', 'Auto-sync resumed'),
       );
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('切换监听失败', 'Failed to toggle watcher'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('切换监听失败', 'Failed to toggle watcher'));
     } finally {
       setTogglingWatcher(false);
     }
@@ -425,87 +408,122 @@ export function SettingsView({
 
   const handleSavePrefs = async (e: FormEvent) => {
     e.preventDefault();
+    const rawDays = staleDays.trim();
+    const parsedDays = Number.parseInt(rawDays, 10);
+    if (!rawDays || !/^\d+$/.test(rawDays) || !Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+      const msg = tx('停滞预警天数需为 1–365 的整数', 'Stalled days must be 1–365');
+      triggerError('staleDays', msg);
+      toast.error(msg);
+      return;
+    }
     setSaveStatus('loading');
-    setBanner(null);
     try {
-      const parsedDays = Math.max(1, Number.parseInt(staleDays, 10) || 7);
       const updated = await hubApi.updateSettings({ stale_days: parsedDays });
       setSettings(updated);
+      clearError('staleDays');
       setSaveStatus('success');
       onNotice(tx('偏好已保存', 'Preferences saved'));
       onRefresh();
     } catch (err) {
       setSaveStatus('idle');
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('保存失败', 'Save failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('保存失败', 'Save failed'));
+    }
+  };
+
+  const validateRelayUrlValue = (raw: string): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return tx('请输入中继地址 (Relay URL)', 'Relay URL is required');
+    }
+    try {
+      const u = new URL(trimmed);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') {
+        return tx('中继地址须以 http:// 或 https:// 开头', 'Relay URL must start with http:// or https://');
+      }
+      return null;
+    } catch {
+      return tx('请输入有效的中继 URL', 'Enter a valid Relay URL');
     }
   };
 
   const handleSaveAdvanced = async (e: FormEvent) => {
     e.preventDefault();
+    const trimmedRelay = relayUrl.trim();
+    const trimmedExport = t3ExportDir.trim();
+    const prevExport = (settings?.t3_export_dir ?? '').trim();
+    const updatingOnlyExport = Boolean(trimmedExport) && trimmedExport !== prevExport && !trimmedRelay;
+    if (!updatingOnlyExport) {
+      const urlErr = validateRelayUrlValue(trimmedRelay);
+      if (urlErr) {
+        triggerError('relayUrl', urlErr);
+        toast.error(urlErr);
+        return;
+      }
+    }
     setAdvSaveStatus('loading');
-    setBanner(null);
     try {
       const updated = await hubApi.updateSettings({
-        relay_url: relayUrl.trim(),
-        t3_export_dir: t3ExportDir.trim(),
+        relay_url: trimmedRelay,
+        t3_export_dir: trimmedExport,
       });
       setSettings(updated);
+      clearError('relayUrl');
+      setRelayTokenMissingWarn(false);
       setAdvSaveStatus('success');
       onNotice(tx('高级设置已保存', 'Advanced settings saved'));
       onRefresh();
     } catch (err) {
       setAdvSaveStatus('idle');
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('保存设置失败', 'Failed to save settings'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('保存设置失败', 'Failed to save settings'));
     }
   };
 
   const handleRelaySync = async (): Promise<boolean> => {
-    setBanner(null);
+    const effectiveRelay = relayUrl.trim() || (settings?.relay_url ?? '').trim();
+    const urlErr = validateRelayUrlValue(effectiveRelay);
+    if (urlErr) {
+      setAdvancedOpen(true);
+      triggerError('relayUrl', urlErr);
+      toast.error(urlErr);
+      return false;
+    }
+    if (settings && !settings.relay_token_configured) {
+      setAdvancedOpen(true);
+      setRelayTokenMissingWarn(true);
+      toast.error(tx('请先在环境或服务配置中设置中继口令 (WP_RELAY_TOKEN)', 'Relay token is required (WP_RELAY_TOKEN)'));
+      return false;
+    }
+    setRelayTokenMissingWarn(false);
     try {
       const res = await hubApi.relaySyncNow();
-      setBanner({
-        kind: 'info',
-        text: tx(
-          `同步完成（${res.synced_at}）：拉取 ${res.pulled_ideas} 条灵感，推送 ${res.pushed_projects} 个项目。`,
-          `Synced at ${res.synced_at}: pulled ${res.pulled_ideas} ideas, pushed ${res.pushed_projects} projects.`,
+      onNotice(
+        tx(
+          `同步完成：拉取 ${res.pulled_ideas} 条灵感，推送 ${res.pushed_projects} 个项目`,
+          `Relay synced: ${res.pulled_ideas} ideas, ${res.pushed_projects} projects`,
         ),
-      });
-      onNotice(tx('中继同步完成', 'Relay sync complete'));
+      );
       onRefresh();
       return true;
     } catch (err) {
+      const msg = err instanceof Error ? err.message : tx('中继同步失败', 'Relay sync failed');
       if (err instanceof ApiClientError && (err.status === 400 || err.status === 501)) {
-        setBanner({ kind: 'info', text: err.message });
-      } else {
-        setBanner({
-          kind: 'warn',
-          text: err instanceof Error ? err.message : tx('中继同步失败', 'Relay sync failed'),
-        });
+        if (/url/i.test(msg)) triggerError('relayUrl', msg);
+        if (/token|口令/i.test(msg)) setRelayTokenMissingWarn(true);
       }
+      toast.error(msg);
       return false;
     }
   };
 
   const handleMcpRegister = async (): Promise<boolean> => {
     const list = Array.from(mcpClients);
-    if (list.length === 0) return false;
-    setBanner(null);
+    if (list.length === 0) {
+      toast.error(tx('请至少选择一个目标客户端', 'Select at least one client'));
+      return false;
+    }
     try {
       const res = await hubApi.registerMcp(list);
       setMcpBackupId(res.backup_id);
-      setBanner({
-        kind: 'info',
-        text: tx(
-          `MCP 已安全写入 ${res.modified_files.length} 份客户端配置`,
-          `MCP registered in ${res.modified_files.length} config files`,
-        ),
-      });
       onNotice(
         tx(
           `MCP 注册完成（${res.modified_files.length} 文件）`,
@@ -514,30 +532,22 @@ export function SettingsView({
       );
       return true;
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('MCP 注册失败', 'MCP registration failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('MCP 注册失败', 'MCP registration failed'));
       return false;
     }
   };
 
   const handleMcpRollback = async () => {
-    setBanner(null);
     try {
       const res = await hubApi.rollbackMcp(mcpBackupId);
-      setBanner({
-        kind: 'info',
-        text: tx(
+      onNotice(
+        tx(
           `MCP 回滚已恢复 ${res.restored_files.length} 个配置文件`,
           `MCP rollback restored ${res.restored_files.length} files`,
         ),
-      });
+      );
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('MCP 回滚失败', 'MCP rollback failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('MCP 回滚失败', 'MCP rollback failed'));
     }
   };
 
@@ -548,7 +558,16 @@ export function SettingsView({
 
   const watcherPaused = Boolean(watcher?.paused || watcher?.enabled === false);
   const rootRef = useRef<HTMLDivElement>(null);
-  useCardStagger(rootRef, '.stagger-card', 'settings');
+  useCardStagger(rootRef, '.stagger-card', initialLoading ? 'loading' : 'ready');
+
+  if (initialLoading && !settings) {
+    return (
+      <ViewSkeleton
+        variant="settings"
+        label={tx('正在加载设置…', 'Loading settings...')}
+      />
+    );
+  }
 
   return (
     <div ref={rootRef} className="space-y-5">
@@ -557,26 +576,6 @@ export function SettingsView({
           {tx('设置', 'Settings')}
         </h1>
       </div>
-
-      {banner && (
-        <div
-          className={`panel-enter flex items-center justify-between gap-2 rounded-xl border px-4 py-3 text-[13px] ${
-            banner.kind === 'warn'
-              ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
-              : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
-          }`}
-        >
-          <span className="min-w-0 break-words">{banner.text}</span>
-          <button
-            type="button"
-            onClick={() => setBanner(null)}
-            aria-label={tx('关闭', 'Dismiss')}
-            className="tactile-press shrink-0 rounded p-0.5"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* 1. Primary Top Card: GitHub Account Connection */}
       <section
@@ -781,7 +780,7 @@ export function SettingsView({
 
           {ghAdvancedOpen && (
             <div className="panel-enter mt-3 space-y-3 rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] p-4">
-              <form onSubmit={handleSaveGitHubToken} className="space-y-1.5">
+              <form noValidate onSubmit={handleSaveGitHubToken} className="space-y-1.5">
                 <label className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#334155]">
                   <OssCryptoKeyIcon size={13} className="text-[#64748B]" />
                   <span>{tx('手动 PAT 令牌', 'Personal Access Token')}</span>
@@ -791,13 +790,19 @@ export function SettingsView({
                     type="password"
                     data-testid="github-token-input"
                     value={ghTokenInput}
-                    onChange={(e) => setGhTokenInput(e.target.value)}
+                    onChange={(e) => {
+                      setGhTokenInput(e.target.value);
+                      clearError('ghToken');
+                    }}
                     placeholder={
                       ghStatus?.token_masked
                         ? tx(`已保存 (${ghStatus.token_masked})`, `Saved (${ghStatus.token_masked})`)
                         : 'ghp_... / github_pat_...'
                     }
-                    className="rubber-input min-w-[220px] flex-1 rounded-lg border border-[#D8DEE8] bg-white px-3 py-1.5 font-mono text-[13px] text-[#0F172A] focus:outline-none"
+                    className={fieldClass(
+                      'ghToken',
+                      'rubber-input min-w-[220px] flex-1 rounded-lg border border-[#D8DEE8] bg-white px-3 py-1.5 font-mono text-[13px] text-[#0F172A] focus:outline-none',
+                    )}
                   />
                   <Button
                     type="submit"
@@ -805,7 +810,7 @@ export function SettingsView({
                     variant="secondary"
                     size="sm"
                     loading={ghBusy}
-                    disabled={!ghTokenInput.trim() || ghBusy}
+                    disabled={ghBusy}
                     leadingIcon={<Link2 className="h-3.5 w-3.5" />}
                   >
                     {ghStatus?.connected ? tx('更新令牌', 'Update') : tx('连接', 'Connect')}
@@ -914,7 +919,7 @@ export function SettingsView({
             </div>
           </div>
 
-          <form onSubmit={handleSavePrefs} className="flex flex-wrap items-end gap-3">
+          <form noValidate onSubmit={handleSavePrefs} className="flex flex-wrap items-end gap-3">
             <label className="space-y-1.5 flex-1 min-w-[160px]">
               <span className="text-[13px] font-semibold text-[#334155]">
                 {tx('停滞预警（天）', 'Stalled (days)')}
@@ -924,8 +929,14 @@ export function SettingsView({
                 min={1}
                 max={365}
                 value={staleDays}
-                onChange={(e) => setStaleDays(e.target.value)}
-                className="rubber-input w-full rounded-lg border border-[#D8DEE8] bg-white px-3 py-1.5 text-[14px] text-[#0F172A] tabular-nums focus:outline-none"
+                onChange={(e) => {
+                  setStaleDays(e.target.value);
+                  clearError('staleDays');
+                }}
+                className={fieldClass(
+                  'staleDays',
+                  'rubber-input w-full rounded-lg border border-[#D8DEE8] bg-white px-3 py-1.5 text-[14px] text-[#0F172A] tabular-nums focus:outline-none',
+                )}
               />
             </label>
             <MorphButton
@@ -1025,7 +1036,7 @@ export function SettingsView({
 
         {advancedOpen && (
           <div className="panel-enter border-t border-[#E5E9F0] p-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
-            <form onSubmit={handleSaveAdvanced} className="lg:col-span-2 space-y-4">
+            <form noValidate onSubmit={handleSaveAdvanced} className="lg:col-span-2 space-y-4">
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <label className="space-y-1.5 block">
                   <span className="text-[13px] font-semibold text-[#334155]">
@@ -1033,10 +1044,17 @@ export function SettingsView({
                   </span>
                   <input
                     type="text"
+                    data-testid="settings-relay-url-input"
                     value={relayUrl}
-                    onChange={(e) => setRelayUrl(e.target.value)}
+                    onChange={(e) => {
+                      setRelayUrl(e.target.value);
+                      clearError('relayUrl');
+                    }}
                     placeholder="https://relay.example.com"
-                    className="rubber-input w-full rounded-lg border border-[#D8DEE8] bg-white px-3 py-2 text-[13.5px] text-[#0F172A] focus:outline-none"
+                    className={fieldClass(
+                      'relayUrl',
+                      'rubber-input w-full rounded-lg border border-[#D8DEE8] bg-white px-3 py-2 text-[13.5px] text-[#0F172A] focus:outline-none',
+                    )}
                   />
                 </label>
 
@@ -1118,7 +1136,13 @@ export function SettingsView({
                 </div>
                 <div className="flex items-center justify-between gap-2 py-2 last:pb-0">
                   <dt className="text-[#64748B]">{tx('中继口令', 'Relay Token')}</dt>
-                  <dd className="font-semibold text-[#0F172A]">
+                  <dd
+                    className={`font-semibold ${
+                      relayTokenMissingWarn && !settings?.relay_token_configured
+                        ? 'text-[#BE123C]'
+                        : 'text-[#0F172A]'
+                    }`}
+                  >
                     {settings?.relay_token_configured
                       ? tx('已配置', 'Configured')
                       : tx('未配置', 'Not set')}

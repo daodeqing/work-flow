@@ -21,6 +21,7 @@ import { toast } from 'sonner';
 import { hubApi, isNativeTauriRuntime, resolveHubBaseUrl } from './api/client';
 import type { DesktopTab } from './components/CommandPalette';
 import { LottieSyncBeacon } from './components/ui/LottieMicro';
+import { ViewSkeleton } from './components/ui/Skeleton';
 import { hasOpenModalLayer } from './components/ui/modalStack';
 import { SPRING_PILL_TRANSITION } from './components/ui/motion';
 import type {
@@ -145,17 +146,6 @@ function formatSyncAgo(iso: string | null | undefined, lang: 'zh' | 'en'): strin
   return lang === 'zh' ? `${hrs} 小时前同步` : `Synced ${hrs}h ago`;
 }
 
-function InlineViewLoader({ label }: { label: string }) {
-  return (
-    <div className="flex min-h-[240px] w-full items-center justify-center rounded-2xl border border-[#E5E9F0] bg-white/85 px-6 py-12 text-[13px] font-medium text-[#475569]">
-      <span className="inline-flex items-center gap-2">
-        <LottieSyncBeacon status="new" size={16} />
-        <span>{label}</span>
-      </span>
-    </div>
-  );
-}
-
 const SSE_CORE_DEBOUNCE_MS = 1200;
 const SSE_INDEX_DEBOUNCE_MS = 1500;
 const BEACON_PULSE_MIN_INTERVAL_MS = 4000;
@@ -164,6 +154,10 @@ export default function App() {
   const { lang, setLang, tx } = useI18n();
   const [mobileMode, setMobileMode] = useState(() => IS_RELAY_TARGET || isMobilePath());
   const [tab, setTab] = useState<DesktopTab>('analytics');
+  const [initialLoading, setInitialLoading] = useState(
+    () => !IS_RELAY_TARGET && !isMobilePath(),
+  );
+  const [headerScrolled, setHeaderScrolled] = useState(false);
   const [ecpaEverOpened, setEcpaEverOpened] = useState(false);
   const [ecpaIntent, setEcpaIntent] = useState<EcpaNavigationIntent | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -196,6 +190,7 @@ export default function App() {
   const [advisorSubTabIntent, setAdvisorSubTabIntent] = useState<AdvisorSubTab | null>(null);
   const ideasLoadedRef = useRef(false);
   const skillsLoadedRef = useRef(false);
+  const initialLoadDoneRef = useRef(false);
   const sseRefreshTimerRef = useRef<number | null>(null);
   const sseSkillsRefreshRef = useRef(false);
   const pendingRefreshRef = useRef(false);
@@ -329,6 +324,10 @@ export default function App() {
         // keep UI clean without console errors
       } finally {
         refreshInFlightRef.current = false;
+        if (!initialLoadDoneRef.current) {
+          initialLoadDoneRef.current = true;
+          setInitialLoading(false);
+        }
         if (queuedRefreshAfterFlightRef.current) {
           queuedRefreshAfterFlightRef.current = false;
           if (document.hidden) {
@@ -384,8 +383,26 @@ export default function App() {
   // Fetch only what initial OverviewView requires on startup; defer inactive views/tabs
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode) return;
+    if (!initialLoadDoneRef.current) {
+      setInitialLoading(true);
+    }
     void refreshAll();
   }, [mobileMode, refreshAll]);
+
+  // Passive scroll listener for crisp sticky header bottom elevation
+  useEffect(() => {
+    if (IS_RELAY_TARGET || mobileMode) {
+      setHeaderScrolled(false);
+      return;
+    }
+    const onScroll = () => {
+      const next = window.scrollY > 8;
+      setHeaderScrolled((prev) => (prev === next ? prev : next));
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, [mobileMode]);
 
   // Preload Work Flow lazy tabs & modals on idle (only when visible) so switches feel instant
   useEffect(() => {
@@ -733,7 +750,7 @@ export default function App() {
 
   const renderEmbeddedSkillsWorkbenchView = useCallback(
     ({ isDark }: { isDark: boolean }) => (
-      <Suspense fallback={<InlineViewLoader label={tx('正在加载技能与指令…', 'Loading Skills...')} />}>
+      <Suspense fallback={<ViewSkeleton variant="list" label={tx('正在加载技能与指令…', 'Loading Skills...')} />}>
         <SyncView
           embeddedInEcpa
           embeddedDark={isDark}
@@ -761,7 +778,16 @@ export default function App() {
   if (mobileMode) {
     return (
       <MotionConfig reducedMotion="user">
-        <Suspense fallback={<InlineViewLoader label={tx('正在加载移动端视图…', 'Loading Mobile View...')} />}>
+        <Suspense
+          fallback={
+            <div className="min-h-screen bg-[#F7F8FA] p-4">
+              <ViewSkeleton
+                variant="mobile"
+                label={tx('正在加载移动端视图…', 'Loading Mobile View...')}
+              />
+            </div>
+          }
+        >
           <MobileView
             onGoDesktop={
               IS_RELAY_TARGET
@@ -811,7 +837,13 @@ export default function App() {
             : 'workbench-canvas min-h-screen text-[#0F172A]'
         }
       >
-        <header className="sticky top-0 z-30 shrink-0 border-b border-[#E2E8F0]/80 bg-white/95 shadow-[0_1px_0_rgb(15_23_42/0.03),0_8px_24px_-18px_rgb(15_23_42/0.14)]">
+        <header
+          className={`sticky top-0 z-40 shrink-0 border-b bg-white transition-shadow duration-200 ${
+            !isEcpaTab && headerScrolled
+              ? 'border-[#CBD5E1]/80 wp-sticky-header-scrolled'
+              : 'border-[#E2E8F0]'
+          }`}
+        >
           <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-8">
             {/* Sculpted Brand Masthead */}
             <div className="flex items-center gap-2.5 shrink-0">
@@ -967,7 +999,8 @@ export default function App() {
             <Suspense
               fallback={
                 <div className="mx-auto max-w-[1680px] px-4 py-6 sm:px-8 sm:py-7">
-                  <InlineViewLoader
+                  <ViewSkeleton
+                    variant="advisor"
                     label={tx('正在加载 EasyCLIProxyAPI…', 'Loading EasyCLIProxyAPI...')}
                   />
                 </div>
@@ -995,27 +1028,33 @@ export default function App() {
             }
           >
             <div key={tab} className="tab-fade">
-              {tab === 'analytics' && (
-                <OverviewView
-                  analytics={analytics}
-                  projects={projects}
-                  shippedPulse={shippedPulse}
-                  lastSyncAt={watcherStatus?.last_sync_at}
-                  onOpenProject={(p) => {
-                    setSelectedProject(p);
-                    activateTab('board');
-                  }}
-                  onGoBoard={() => activateTab('board')}
-                  onGoIdeas={() => activateTab('ideas')}
-                  onOpenDiscovery={openDiscovery}
-                  onRefresh={(opts) => refreshAll(opts)}
-                  onNotice={showNotice}
-                />
-              )}
+              {tab === 'analytics' &&
+                (initialLoading ? (
+                  <ViewSkeleton
+                    variant="overview"
+                    label={tx('正在加载工作台总览…', 'Loading Overview...')}
+                  />
+                ) : (
+                  <OverviewView
+                    analytics={analytics}
+                    projects={projects}
+                    shippedPulse={shippedPulse}
+                    lastSyncAt={watcherStatus?.last_sync_at}
+                    onOpenProject={(p) => {
+                      setSelectedProject(p);
+                      activateTab('board');
+                    }}
+                    onGoBoard={() => activateTab('board')}
+                    onGoIdeas={() => activateTab('ideas')}
+                    onOpenDiscovery={openDiscovery}
+                    onRefresh={(opts) => refreshAll(opts)}
+                    onNotice={showNotice}
+                  />
+                ))}
 
               {tab === 'board' && (
                 <Suspense
-                  fallback={<InlineViewLoader label={tx('正在加载项目…', 'Loading Projects...')} />}
+                  fallback={<ViewSkeleton variant="board" label={tx('正在加载项目…', 'Loading Projects...')} />}
                 >
                   <BoardView
                     projects={projects}
@@ -1038,7 +1077,7 @@ export default function App() {
 
               {tab === 'advisor' && (
                 <Suspense
-                  fallback={<InlineViewLoader label={tx('正在加载 AI 参谋…', 'Loading AI Advisor...')} />}
+                  fallback={<ViewSkeleton variant="advisor" label={tx('正在加载 AI 参谋…', 'Loading AI Advisor...')} />}
                 >
                   <AdvisorView
                     projects={projects}
@@ -1064,7 +1103,7 @@ export default function App() {
 
               {tab === 'ideas' && (
                 <Suspense
-                  fallback={<InlineViewLoader label={tx('正在加载灵感…', 'Loading Ideas...')} />}
+                  fallback={<ViewSkeleton variant="ideas" label={tx('正在加载灵感…', 'Loading Ideas...')} />}
                 >
                   <IdeasView
                     ideas={ideas}
@@ -1085,7 +1124,7 @@ export default function App() {
 
               {tab === 'settings' && (
                 <Suspense
-                  fallback={<InlineViewLoader label={tx('正在加载设置…', 'Loading Settings...')} />}
+                  fallback={<ViewSkeleton variant="settings" label={tx('正在加载设置…', 'Loading Settings...')} />}
                 >
                   <SettingsView
                     initialWatcherStatus={watcherStatus}

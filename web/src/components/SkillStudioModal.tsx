@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
@@ -18,7 +18,9 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { toast } from 'sonner';
 import { hubApi, openExternalUrl } from '../api/client';
+import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import type {
   ExtraSkillFileInput,
@@ -29,6 +31,7 @@ import type {
 import { PRIMARY_CLIENT_IDS } from '../utils/projects';
 import { CLIENT_BRAND_THEMES } from './StatusBadge';
 import { Button, MorphButton } from './ui/Button';
+import { Skeleton } from './ui/Skeleton';
 import { useModalLayer } from './ui/modalStack';
 import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
@@ -294,7 +297,12 @@ function SkillStudioDialog({
   const [extraContent, setExtraContent] = useState('');
   const [previewRaw, setPreviewRaw] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const slugInputRef = useRef<HTMLInputElement>(null);
+  const descInputRef = useRef<HTMLTextAreaElement>(null);
+  const { triggerError, clearError, clearAll, fieldClass } = useFieldShake<
+    'slug' | 'description' | 'targets'
+  >();
 
   // Delete confirmation state
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
@@ -307,7 +315,7 @@ function SkillStudioDialog({
     if (mode !== 'inspect' || !skill) return;
     let active = true;
     setLoadingDetail(true);
-    setErrorMsg(null);
+    clearAll();
     hubApi
       .getSkillDetail(skill.slug, defaultClient ?? undefined)
       .then((d) => {
@@ -334,7 +342,7 @@ function SkillStudioDialog({
       })
       .catch((err) => {
         if (!active) return;
-        setErrorMsg(
+        toast.error(
           err instanceof Error ? err.message : tx('读取技能详情失败', 'Failed to load skill detail'),
         );
       })
@@ -345,7 +353,7 @@ function SkillStudioDialog({
     return () => {
       active = false;
     };
-  }, [defaultClient, mode, skill, tx]);
+  }, [clearAll, defaultClient, mode, skill, tx]);
 
   const applyTemplate = (tpl: SkillTemplatePreset) => {
     setSlug(tpl.slug);
@@ -359,10 +367,11 @@ function SkillStudioDialog({
       setIncludeExtraFile(false);
       setExtraContent('');
     }
-    setErrorMsg(null);
+    clearAll();
   };
 
   const toggleTargetClient = (client: PrimaryClient) => {
+    clearError('targets');
     setTargetClients((prev) =>
       prev.includes(client) ? prev.filter((c) => c !== client) : [...prev, client],
     );
@@ -398,29 +407,41 @@ function SkillStudioDialog({
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     const cleanSlug = mode === 'inspect' ? slug.trim() : sanitizeSkillSlug(slug);
-    if (!cleanSlug) {
-      setErrorMsg(
-        tx(
+    const missingSlug = !cleanSlug;
+    const missingDesc = !description.trim();
+    const missingTargets = targetClients.length === 0;
+
+    if (missingSlug || missingDesc || missingTargets) {
+      if (previewRaw) setPreviewRaw(false);
+      let firstMsg = '';
+      if (missingSlug) {
+        const msg = tx(
           '请填写有效的英文短横线技能标识（如 api-test-runner）',
           'Enter a valid lowercase hyphenated skill slug',
-        ),
-      );
-      return;
-    }
-    if (!description.trim()) {
-      setErrorMsg(
-        tx('请填写触发条件与功能描述（description）', 'Skill description is required'),
-      );
-      return;
-    }
-    if (targetClients.length === 0) {
-      setErrorMsg(tx('请至少选择一个目标客户端', 'Select at least one target client'));
+        );
+        triggerError('slug', msg);
+        if (!firstMsg) firstMsg = msg;
+      }
+      if (missingDesc) {
+        const msg = tx('请填写触发条件与功能描述（description）', 'Skill description is required');
+        triggerError('description', msg);
+        if (!firstMsg) firstMsg = msg;
+      }
+      if (missingTargets) {
+        const msg = tx('请至少选择一个目标客户端', 'Select at least one target client');
+        triggerError('targets', msg);
+        if (!firstMsg) firstMsg = msg;
+      }
+      toast.error(firstMsg);
+      if (missingSlug) slugInputRef.current?.focus();
+      else if (missingDesc) descInputRef.current?.focus();
       return;
     }
 
     setSaving(true);
-    setErrorMsg(null);
+    clearAll();
     try {
       const extra_files: ExtraSkillFileInput[] =
         includeExtraFile && extraRelPath.trim() && extraContent.trim()
@@ -444,7 +465,7 @@ function SkillStudioDialog({
       await onSaved();
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('保存技能失败', 'Failed to save skill'));
+      toast.error(err instanceof Error ? err.message : tx('保存技能失败', 'Failed to save skill'));
     } finally {
       setSaving(false);
     }
@@ -453,7 +474,6 @@ function SkillStudioDialog({
   const handleQuickSyncTo = async (targets: PrimaryClient[]): Promise<boolean> => {
     const activeSlug = detail?.slug ?? skill?.slug;
     if (!activeSlug || targets.length === 0) return false;
-    setErrorMsg(null);
     try {
       const sourceClient = (detail?.installed_clients ?? skill?.installed_clients ?? [])[0];
       await hubApi.syncSkill(activeSlug, {
@@ -475,7 +495,7 @@ function SkillStudioDialog({
       setTargetClients(nextInstalled);
       return true;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('同步技能失败', 'Failed to sync skill'));
+      toast.error(err instanceof Error ? err.message : tx('同步技能失败', 'Failed to sync skill'));
       return false;
     }
   };
@@ -485,11 +505,10 @@ function SkillStudioDialog({
     if (!activeSlug) return;
     const targets = deleteAll ? editableInstalledClients : deleteClients;
     if (targets.length === 0) {
-      setErrorMsg(tx('请选择要移除的可编辑客户端', 'Select at least one removable client'));
+      toast.error(tx('请选择要移除的可编辑客户端', 'Select at least one removable client'));
       return;
     }
     setDeleting(true);
-    setErrorMsg(null);
     try {
       await hubApi.deleteSkill(
         activeSlug,
@@ -506,7 +525,7 @@ function SkillStudioDialog({
       await onSaved();
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('删除技能失败', 'Failed to delete skill'));
+      toast.error(err instanceof Error ? err.message : tx('删除技能失败', 'Failed to delete skill'));
     } finally {
       setDeleting(false);
     }
@@ -521,6 +540,7 @@ function SkillStudioDialog({
     setTargetClients(defaultClient ? [defaultClient] : ['antigravity', 'codex', 'claude']);
     setPreviewRaw(false);
     setShowDeleteConfirm(false);
+    clearAll();
   };
 
   return (
@@ -605,7 +625,7 @@ function SkillStudioDialog({
         </div>
 
         {/* Flex Form: Scrollable Body + Pinned Footer */}
-        <form onSubmit={handleSave} className="flex flex-1 min-h-0 flex-col overflow-hidden">
+        <form noValidate onSubmit={handleSave} className="flex flex-1 min-h-0 flex-col overflow-hidden">
           <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
             {/* Starter Templates (Create Mode - single compact row) */}
             {mode === 'create' && (
@@ -689,8 +709,38 @@ function SkillStudioDialog({
             })()}
 
           {loadingDetail ? (
-            <div className="py-12 text-center text-[13px] text-[#64748B]">
-              {tx('加载中…', 'Loading...')}
+            <div
+              role="status"
+              aria-live="polite"
+              aria-busy="true"
+              aria-label={tx('正在加载技能详情…', 'Loading skill details...')}
+              data-testid="skill-detail-skeleton"
+              className="space-y-3.5 py-1"
+            >
+              <span className="sr-only">{tx('正在加载技能详情…', 'Loading skill details...')}</span>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
+                <div className="sm:col-span-5 space-y-1.5">
+                  <Skeleton className="h-3.5 w-20" rounded="sm" />
+                  <Skeleton className="h-9 w-full" rounded="lg" />
+                </div>
+                <div className="sm:col-span-7 space-y-1.5">
+                  <Skeleton className="h-3.5 w-24" rounded="sm" />
+                  <div className="flex flex-wrap gap-1.5 pt-0.5">
+                    <Skeleton className="h-7 w-24" rounded="lg" />
+                    <Skeleton className="h-7 w-20" rounded="lg" />
+                    <Skeleton className="h-7 w-20" rounded="lg" />
+                    <Skeleton className="h-7 w-16" rounded="lg" />
+                  </div>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <Skeleton className="h-3.5 w-28" rounded="sm" />
+                <Skeleton className="h-16 w-full" rounded="lg" />
+              </div>
+              <div className="space-y-1.5">
+                <Skeleton className="h-3.5 w-28" rounded="sm" />
+                <Skeleton className="h-32 w-full" rounded="xl" />
+              </div>
             </div>
           ) : previewRaw ? (
             <div className="space-y-2">
@@ -723,18 +773,25 @@ function SkillStudioDialog({
                     {tx('标识 (slug)', 'Slug')}
                   </span>
                   <input
+                    ref={slugInputRef}
                     type="text"
                     data-testid="skill-slug-input"
                     value={slug}
                     disabled={mode === 'inspect'}
-                    onChange={(e) => setSlug(e.target.value)}
+                    onChange={(e) => {
+                      setSlug(e.target.value);
+                      clearError('slug');
+                    }}
                     onBlur={() => {
                       if (mode === 'create' && slug) {
                         setSlug(sanitizeSkillSlug(slug));
                       }
                     }}
                     placeholder="api-test-runner"
-                    className="rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 font-mono text-[13px] text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#475569] focus:outline-none"
+                    className={fieldClass(
+                      'slug',
+                      'rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 font-mono text-[13px] text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#475569] focus:outline-none',
+                    )}
                   />
                 </label>
 
@@ -742,7 +799,12 @@ function SkillStudioDialog({
                   <span className="text-[12.5px] font-semibold text-[#0F172A] block">
                     {tx('目标客户端', 'Targets')}
                   </span>
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                  <div
+                    className={fieldClass(
+                      'targets',
+                      'flex flex-wrap items-center gap-1.5 rounded-lg border border-transparent p-1 -m-1 pt-0.5',
+                    )}
+                  >
                     {PRIMARY_CLIENT_IDS.map((client) => {
                       const checked = targetClients.includes(client);
                       const brand = CLIENT_BRAND_THEMES[client];
@@ -782,13 +844,20 @@ function SkillStudioDialog({
                   </span>
                 </div>
                 <textarea
+                  ref={descInputRef}
                   rows={2}
                   data-testid="skill-desc-input"
                   value={description}
                   readOnly={isReadonlyInspect}
-                  onChange={(e) => setDescription(e.target.value)}
+                  onChange={(e) => {
+                    setDescription(e.target.value);
+                    clearError('description');
+                  }}
                   placeholder={tx('触发条件与用途…', 'When to use this skill...')}
-                  className="rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[13px] text-[#0F172A] read-only:bg-[#F8FAFC] focus:outline-none"
+                  className={fieldClass(
+                    'description',
+                    'rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[13px] text-[#0F172A] read-only:bg-[#F8FAFC] focus:outline-none',
+                  )}
                 />
               </label>
 
@@ -1001,12 +1070,6 @@ function SkillStudioDialog({
               )}
             </>
           )}
-
-            {errorMsg && (
-              <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-[12.5px] text-[#BE123C]">
-                {errorMsg}
-              </div>
-            )}
           </div>
 
           {/* Pinned Footer Action Bar */}

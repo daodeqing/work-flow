@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
+import { toast } from 'sonner';
 import { hubApi } from '../api/client';
 import { useI18n } from '../i18n';
 import type {
@@ -30,6 +31,7 @@ import {
 } from './StatusBadge';
 import { Button, MorphButton, OdometerNumber } from './ui/Button';
 import { LottieEmptyOrbit } from './ui/LottieMicro';
+import { Skeleton } from './ui/Skeleton';
 import { useModalLayer } from './ui/modalStack';
 import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
@@ -96,7 +98,6 @@ function ProjectDiscoveryDialog({
 
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [result, setResult] = useState<ProjectDiscoveryResult | null>(null);
   const [clientFilter, setClientFilter] = useState<'all' | ClientSource>('all');
   const [search, setSearch] = useState('');
@@ -107,7 +108,6 @@ function ProjectDiscoveryDialog({
 
   const runDiscovery = useCallback(async () => {
     setLoading(true);
-    setErrorMsg(null);
     try {
       const data = await hubApi.discoverProjects();
       setResult(data);
@@ -122,7 +122,7 @@ function ProjectDiscoveryDialog({
       setSelectedPaths(nextSelected);
       setStatusOverrides(nextStatus);
     } catch (err) {
-      setErrorMsg(
+      toast.error(
         err instanceof Error
           ? err.message
           : tx('扫描本地客户端项目失败', 'Failed to scan local client projects'),
@@ -199,8 +199,10 @@ function ProjectDiscoveryDialog({
     const picked = allProjects.filter(
       (p) => !p.already_tracked && selectedPaths.has(p.root_path),
     );
-    if (picked.length === 0) return false;
-    setErrorMsg(null);
+    if (picked.length === 0) {
+      toast.error(tx('请先选择要导入的项目', 'Select at least one project'));
+      return false;
+    }
     try {
       const res = await hubApi.importProjects({
         import_all_new: false,
@@ -216,7 +218,7 @@ function ProjectDiscoveryDialog({
       await runDiscovery();
       return true;
     } catch (err) {
-      setErrorMsg(
+      toast.error(
         err instanceof Error
           ? err.message
           : tx('导入项目失败', 'Failed to import projects'),
@@ -227,7 +229,6 @@ function ProjectDiscoveryDialog({
 
   const handleImportAllNew = async (): Promise<boolean> => {
     if (newProjects.length === 0) return false;
-    setErrorMsg(null);
     try {
       const res = await hubApi.importProjects({
         import_all_new: true,
@@ -243,7 +244,7 @@ function ProjectDiscoveryDialog({
       await runDiscovery();
       return true;
     } catch (err) {
-      setErrorMsg(
+      toast.error(
         err instanceof Error
           ? err.message
           : tx('导入失败', 'Import failed'),
@@ -320,6 +321,11 @@ function ProjectDiscoveryDialog({
                   setSyncing(true);
                   void onSyncNow()
                     .then(() => runDiscovery())
+                    .catch((err) => {
+                      toast.error(
+                        err instanceof Error ? err.message : tx('增量同步失败', 'Sync failed'),
+                      );
+                    })
                     .finally(() => setSyncing(false));
                 }}
               >
@@ -439,21 +445,41 @@ function ProjectDiscoveryDialog({
           </div>
         </div>
 
-        {errorMsg && (
-          <div className="mx-5 mt-3 rounded-xl border border-[#FECDD3] bg-[#FFF1F2] px-3.5 py-2 text-[13px] text-[#BE123C]">
-            {errorMsg}
-          </div>
-        )}
-
         {/* Discovered list */}
         <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-2.5 bg-[#F6F9FE]/70">
           {loading ? (
-            <div className="space-y-2.5">
+            <div
+              role="status"
+              aria-live="polite"
+              aria-busy="true"
+              aria-label={tx('正在扫描本地项目…', 'Scanning projects...')}
+              data-testid="discovery-loading-skeleton"
+              className="space-y-2.5"
+            >
+              <span className="sr-only">{tx('正在扫描本地项目…', 'Scanning projects...')}</span>
               {[0, 1, 2, 3].map((i) => (
                 <div
                   key={i}
-                  className="scan-shimmer relative overflow-hidden h-20 rounded-xl border border-[#DCE4F0] bg-white/90"
-                />
+                  className="rounded-xl border border-[#DCE4F0] bg-white p-3.5"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <Skeleton className="mt-0.5 h-4 w-4 shrink-0" rounded="sm" />
+                      <div className="min-w-0 flex-1 space-y-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Skeleton className="h-4 w-36 max-w-[60%]" rounded="md" />
+                          <Skeleton className="h-4 w-16" rounded="full" />
+                        </div>
+                        <Skeleton className="h-3 w-64 max-w-[85%]" rounded="sm" />
+                        <Skeleton className="h-3 w-28" rounded="sm" />
+                      </div>
+                    </div>
+                    <div className="flex flex-col items-end gap-2 shrink-0">
+                      <Skeleton className="h-6 w-20" rounded="md" />
+                      <Skeleton className="h-6 w-20" rounded="lg" />
+                    </div>
+                  </div>
+                </div>
               ))}
             </div>
           ) : filteredProjects.length === 0 ? (

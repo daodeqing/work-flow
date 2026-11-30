@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -9,9 +9,11 @@ import {
   Sparkles,
   XCircle,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { advisorApi } from '../../api/advisor';
 import { pipelineApi } from '../../api/pipeline';
 import { Button } from '../../components/ui/Button';
+import { useFieldShake } from '../../hooks/useFieldShake';
 import { useI18n } from '../../i18n';
 import type {
   AdvisorBackendDto,
@@ -90,6 +92,8 @@ export function PipelineTriageBoard({
   const [savingTriageId, setSavingTriageId] = useState<string | null>(null);
   const [spawningId, setSpawningId] = useState<string | null>(null);
 
+  const { fieldClass, triggerError, clearError } = useFieldShake<'rawReport'>();
+
   const resolvedAuditorBackend = useMemo(() => {
     return (
       backends.find(
@@ -129,23 +133,27 @@ export function PipelineTriageBoard({
           } else if (ev.kind === 'done') {
             setStreaming(false);
             setRawReport(acc);
+            clearError('rawReport');
             dispose();
           } else if (ev.kind === 'error') {
             setStreaming(false);
-            onNotice(ev.text);
+            toast.error(ev.text);
             dispose();
           }
         },
       );
     } catch (err) {
       setStreaming(false);
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleSubmitAudit = async () => {
+  const handleSubmitAudit = async (e?: FormEvent) => {
+    e?.preventDefault();
     if (!rawReport.trim()) {
-      onNotice(tx('请先运行只读审计或粘贴审计报告内容。', 'Run audit or paste report first.'));
+      const msg = tx('请先运行只读审计或粘贴审计报告内容', 'Run audit or paste report first');
+      triggerError('rawReport', msg);
+      toast.error(msg);
       return;
     }
     setSubmittingAudit(true);
@@ -175,11 +183,12 @@ export function PipelineTriageBoard({
         raw_report_markdown: rawReport,
       });
       setRawReport('');
+      clearError('rawReport');
       setStreamingText('');
       onNotice(tx('周期性只读体检已记录，请逐条核实去伪存真。', 'Periodic audit saved for triage.'));
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSubmittingAudit(false);
     }
@@ -201,7 +210,7 @@ export function PipelineTriageBoard({
       onNotice(tx('核实结果已写入台账并更新模型准确率统计。', 'Triage saved and precision updated.'));
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingTriageId(null);
     }
@@ -218,7 +227,7 @@ export function PipelineTriageBoard({
       })
       .map((f) => f.id);
     if (pickedIds.length === 0) {
-      onNotice(tx('请先勾选至少一条「已核实为真」的发现。', 'Select verified_true findings first.'));
+      toast.error(tx('请先勾选至少一条「已核实为真」的发现。', 'Select verified_true findings first.'));
       return;
     }
     setSpawningId(rev.id);
@@ -230,7 +239,7 @@ export function PipelineTriageBoard({
       onNotice(tx('已创建清理修复切片并重置审计周期计数。', 'Spawned hygiene cleanup slice.'));
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setSpawningId(null);
     }
@@ -239,7 +248,11 @@ export function PipelineTriageBoard({
   return (
     <div className="space-y-3 min-w-0">
       {/* Audit launcher card */}
-      <div className="surface-card rounded-2xl border border-[#E3E8F0] p-3.5 space-y-2.5">
+      <form
+        noValidate
+        onSubmit={(e) => void handleSubmitAudit(e)}
+        className="surface-card rounded-2xl border border-[#E3E8F0] p-3.5 space-y-2.5"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <SearchCheck className="h-4 w-4 text-[#2563EB]" />
@@ -259,6 +272,7 @@ export function PipelineTriageBoard({
           <div className="flex flex-wrap items-center gap-1.5">
             {advisorApi.isSupported() && (
               <Button
+                type="button"
                 size="xs"
                 variant="primary"
                 loading={streaming}
@@ -269,11 +283,11 @@ export function PipelineTriageBoard({
               </Button>
             )}
             <Button
+              type="submit"
               size="xs"
               variant="secondary"
               loading={submittingAudit}
               leadingIcon={<CheckCircle2 className="h-3 w-3 text-[#059669]" />}
-              onClick={() => void handleSubmitAudit()}
             >
               {tx('入库待核实', 'Record Audit')}
             </Button>
@@ -321,14 +335,20 @@ export function PipelineTriageBoard({
         <textarea
           rows={3}
           value={rawReport}
-          onChange={(e) => setRawReport(e.target.value)}
+          onChange={(e) => {
+            setRawReport(e.target.value);
+            clearError('rawReport');
+          }}
           placeholder={tx(
             '粘贴只读审计员返回的报告或 JSON 代码块（含 findings: [{severity, category, file, line, summary, suggestion}]）...',
             'Paste read-only audit markdown or JSON block...',
           )}
-          className="w-full rounded-xl border border-[#D8E1EB] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#0F172A]"
+          className={fieldClass(
+            'rawReport',
+            'w-full rounded-xl border border-[#D8E1EB] bg-white px-2.5 py-1.5 font-mono text-[11px] text-[#0F172A] focus:outline-none',
+          )}
         />
-      </div>
+      </form>
 
       {/* Verifier Triage Cards */}
       <div className="surface-card rounded-2xl border border-[#E3E8F0] p-3.5 space-y-2.5">

@@ -34,6 +34,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { advisorApi } from '../api/advisor';
 import { intelligenceApi } from '../api/intelligence';
 import { AdvisorMarkdown } from '../components/AdvisorMarkdown';
@@ -45,6 +46,8 @@ import { AdvisorThinkingTrace } from '../components/AdvisorThinkingTrace';
 import { EvidenceCapsules } from '../components/EvidenceCapsules';
 import { PROJECT_STATUS_THEMES } from '../components/StatusBadge';
 import { Button } from '../components/ui/Button';
+import { ViewSkeleton } from '../components/ui/Skeleton';
+import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import {
   ALL_INCLUDE_SECTIONS,
@@ -302,6 +305,30 @@ export function AdvisorView({
   const [ideaRadar, setIdeaRadar] = useState<IdeaRadarResponseDto | null>(null);
   const [resumeGroups, setResumeGroups] = useState<SessionResumeGroupDto[]>([]);
   const [loadingSubTab, setLoadingSubTab] = useState(false);
+  const [stickyTopOffset, setStickyTopOffset] = useState(0);
+  const [pageScrolled, setPageScrolled] = useState(false);
+
+  const { fieldClass, triggerError, clearError } = useFieldShake<'composer'>();
+
+  useEffect(() => {
+    const updateOffset = () => {
+      const hdr = document.querySelector('header');
+      setStickyTopOffset(hdr ? Math.round(hdr.getBoundingClientRect().height) : 0);
+    };
+    const onScroll = () => setPageScrolled(window.scrollY > 8);
+    updateOffset();
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', updateOffset, { passive: true });
+    const hdr = document.querySelector('header');
+    const ro = hdr && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateOffset) : null;
+    if (hdr && ro) ro.observe(hdr);
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', updateOffset);
+      ro?.disconnect();
+    };
+  }, []);
 
   // Resolve active mode / backend / model / effort cleanly from backends + persisted prefs
   const resolved = useMemo(() => resolveBackendSelection(backends, prefs), [backends, prefs]);
@@ -1045,13 +1072,27 @@ export function AdvisorView({
 
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (!inputText.trim()) {
+      const msg = tx('请输入参谋提问内容', 'Enter a question first');
+      triggerError('composer', msg);
+      toast.error(msg);
+      return;
+    }
+    clearError('composer');
     void runAdvisorPrompt(inputText);
   };
 
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      if (inputText.trim() && !isStreaming) {
+      if (!isStreaming) {
+        if (!inputText.trim()) {
+          const msg = tx('请输入参谋提问内容', 'Enter a question first');
+          triggerError('composer', msg);
+          toast.error(msg);
+          return;
+        }
+        clearError('composer');
         void runAdvisorPrompt(inputText);
       }
     }
@@ -1183,7 +1224,18 @@ export function AdvisorView({
       }
     >
       {/* Header matching Overview/Board masthead alignment */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
+      <div
+        style={{ top: stickyTopOffset }}
+        className={`shrink-0 sticky z-20 flex flex-wrap items-center justify-between gap-3 transition-shadow duration-150 ${
+          subTab === 'chat'
+            ? 'lg:static bg-[#F7F8FA] lg:bg-transparent py-1.5 lg:py-0'
+            : `py-2 px-2 rounded-b-xl ${
+                pageScrolled
+                  ? 'bg-white border-b border-[#CBD5E1] wp-sticky-header-scrolled'
+                  : 'bg-[#F7F8FA]'
+              }`
+        }`}
+      >
         <div className="flex items-center gap-3 min-h-[40px]">
           <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#0F172A]">
             {tx('AI 参谋与工作流洞察', 'AI Advisor & Intelligence')}
@@ -2167,6 +2219,7 @@ export function AdvisorView({
 
             {/* Multi-Line Auto-Resizing Composer with Cursor/Claude Bottom Pill Toolbar */}
             <form
+              noValidate
               onSubmit={handleSubmit}
               className="shrink-0 border-t border-[#E3E8F0] bg-[#FAFBFD] p-3 space-y-2"
             >
@@ -2199,13 +2252,19 @@ export function AdvisorView({
                 </div>
               )}
 
-              <div className="rounded-xl border border-[#CBD5E1] bg-white transition-[border-color,box-shadow] duration-150 focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/12">
+              <div
+                className={fieldClass(
+                  'composer',
+                  'rounded-xl border border-[#CBD5E1] bg-white transition-[border-color,box-shadow] duration-150 focus-within:border-[#2563EB] focus-within:ring-2 focus-within:ring-[#2563EB]/12',
+                )}
+              >
                 <textarea
                   ref={textareaRef}
                   rows={2}
                   value={inputText}
                   onChange={(e) => {
                     setInputText(e.target.value);
+                    clearError('composer');
                     if (dismissedStackBanner && !looksLikeErrorStack(e.target.value)) {
                       setDismissedStackBanner(false);
                     }
@@ -2259,7 +2318,6 @@ export function AdvisorView({
                         type="submit"
                         size="xs"
                         variant="primary"
-                        disabled={!inputText.trim()}
                         leadingIcon={<Send className="h-3.5 w-3.5" />}
                       >
                         {tx('发送', 'Send')}
@@ -2282,72 +2340,81 @@ export function AdvisorView({
         />
       )}
 
-      {subTab === 'portfolio' && (
-        <PortfolioPanel
-          portfolio={portfolio}
-          projects={projects}
-          selectedProject={selectedProject}
-          loading={loadingSubTab}
-          onRefresh={() => void loadSubTabData('portfolio')}
-          onRefreshApp={onRefreshApp}
-          onOpenProject={onOpenProject}
-          onDiagnoseProject={(projectId) => {
-            if (onDiagnoseProject) {
-              onDiagnoseProject(projectId);
-            } else {
-              setTargetId(projectId);
-              setScenario('project_brief');
-              setSubTab('chat');
-            }
-          }}
-          onNotice={onNotice}
+      {subTab !== 'chat' && subTab !== 'pipeline' && loadingSubTab ? (
+        <ViewSkeleton
+          variant="advisor"
+          label={tx('正在加载参谋子面板…', 'Loading advisor panel...')}
         />
-      )}
+      ) : (
+        <>
+          {subTab === 'portfolio' && (
+            <PortfolioPanel
+              portfolio={portfolio}
+              projects={projects}
+              selectedProject={selectedProject}
+              loading={loadingSubTab}
+              onRefresh={() => void loadSubTabData('portfolio')}
+              onRefreshApp={onRefreshApp}
+              onOpenProject={onOpenProject}
+              onDiagnoseProject={(projectId) => {
+                if (onDiagnoseProject) {
+                  onDiagnoseProject(projectId);
+                } else {
+                  setTargetId(projectId);
+                  setScenario('project_brief');
+                  setSubTab('chat');
+                }
+              }}
+              onNotice={onNotice}
+            />
+          )}
 
-      {subTab === 'habits' && (
-        <HabitsPanel
-          habits={habits}
-          workModes={workModes}
-          loading={loadingSubTab}
-          onRefresh={() => void loadSubTabData('habits')}
-          onNotice={onNotice}
-        />
-      )}
+          {subTab === 'habits' && (
+            <HabitsPanel
+              habits={habits}
+              workModes={workModes}
+              loading={loadingSubTab}
+              onRefresh={() => void loadSubTabData('habits')}
+              onNotice={onNotice}
+            />
+          )}
 
-      {subTab === 'skills' && (
-        <SkillAuditPanel
-          audit={skillsAudit}
-          loading={loadingSubTab}
-          onRefresh={() => void loadSubTabData('skills')}
-          onNotice={onNotice}
-        />
-      )}
+          {subTab === 'skills' && (
+            <SkillAuditPanel
+              audit={skillsAudit}
+              loading={loadingSubTab}
+              onRefresh={() => void loadSubTabData('skills')}
+              onNotice={onNotice}
+            />
+          )}
 
-      {subTab === 'instructions' && (
-        <InstructionsAuditPanel
-          audit={instrAudit}
-          snapshots={snapshots}
-          loading={loadingSubTab}
-          onRefresh={() => void loadSubTabData('instructions')}
-          onNotice={onNotice}
-        />
-      )}
+          {subTab === 'instructions' && (
+            <InstructionsAuditPanel
+              audit={instrAudit}
+              snapshots={snapshots}
+              loading={loadingSubTab}
+              onRefresh={() => void loadSubTabData('instructions')}
+              onNotice={onNotice}
+            />
+          )}
 
-      {subTab === 'tools' && (
-        <ToolsRetroPanel
-          projects={projects}
-          retro={retro}
-          retroDays={retroDays}
-          onChangeRetroDays={setRetroDays}
-          friction={friction}
-          ideaRadar={ideaRadar}
-          resumeGroups={resumeGroups}
-          onRefresh={() => {
-            void loadSubTabData('tools');
-            onRefreshApp?.();
-          }}
-          onNotice={onNotice}
-        />
+          {subTab === 'tools' && (
+            <ToolsRetroPanel
+              projects={projects}
+              retro={retro}
+              retroDays={retroDays}
+              onChangeRetroDays={setRetroDays}
+              friction={friction}
+              ideaRadar={ideaRadar}
+              resumeGroups={resumeGroups}
+              onRefresh={() => {
+                void loadSubTabData('tools');
+                onRefreshApp?.();
+              }}
+              onNotice={onNotice}
+            />
+          )}
+        </>
       )}
     </div>
   );

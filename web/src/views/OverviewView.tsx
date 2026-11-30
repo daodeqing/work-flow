@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
 import {
   Activity,
   AlertTriangle,
@@ -37,6 +38,7 @@ import {
 import { Button, OdometerNumber } from '../components/ui/Button';
 import { LottieEmptyOrbit, LottieSuccessBurst } from '../components/ui/LottieMicro';
 import { OlaSpotlightSurface } from '../components/ui/OlaSpotlight';
+import { ViewSkeleton } from '../components/ui/Skeleton';
 import { WorkflowFlowMap } from '../components/visuals/WorkflowFlowMap';
 import {
   FAST_EXIT_TRANSITION,
@@ -280,7 +282,7 @@ export function OverviewView({
           : tx('总览数据已刷新', 'Overview refreshed'),
       );
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
+      toast.error(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
     } finally {
       setRefreshing(false);
     }
@@ -297,7 +299,7 @@ export function OverviewView({
       );
       await onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('更新状态失败', 'Status update failed'));
+      toast.error(err instanceof Error ? err.message : tx('更新状态失败', 'Status update failed'));
     }
   };
 
@@ -305,6 +307,15 @@ export function OverviewView({
     totalProjects > 0 ? `${Math.round((count / totalProjects) * 100)}%` : '0%';
 
   const syncLabel = formatLastSynced(lastSyncAt ?? shippedPulse?.generated_at, lang);
+
+  if (!analytics) {
+    return (
+      <ViewSkeleton
+        variant="overview"
+        label={tx('正在加载工作台总览…', 'Loading Overview...')}
+      />
+    );
+  }
 
   return (
     <div ref={rootRef} className="space-y-6">

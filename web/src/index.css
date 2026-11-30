@@ -842,7 +842,76 @@
   .chat-line-draw,
   .chat-node-dot,
   .status-switch-burst,
-  .scan-shimmer::after {
+  .scan-shimmer::after,
+  .wp-input-shake {
     animation: none !important;
   }
+}
+
+/* ============================================================================
+   UI POLISH PRIMITIVES: SKELETON SILHOUETTES, INPUT SHAKE/ERROR, STICKY HEADER
+   Zero infinite animations at rest (E07 compliant).
+   ============================================================================ */
+
+.wp-skeleton {
+  background-color: #E2E8F0;
+  background-image: linear-gradient(110deg, #E2E8F0 0%, #EEF2F6 48%, #E2E8F0 96%);
+}
+
+.wf-embedded-dark .wp-skeleton {
+  background-color: rgb(51 65 85 / 0.65);
+  background-image: linear-gradient(
+    110deg,
+    rgb(51 65 85 / 0.65) 0%,
+    rgb(71 85 105 / 0.72) 48%,
+    rgb(51 65 85 / 0.65) 96%
+  );
+}
+
+@keyframes wpInputShake {
+  0% {
+    transform: translateX(0);
+  }
+  16% {
+    transform: translateX(-6px);
+  }
+  33% {
+    transform: translateX(6px);
+  }
+  50% {
+    transform: translateX(-4px);
+  }
+  68% {
+    transform: translateX(4px);
+  }
+  84% {
+    transform: translateX(-2px);
+  }
+  100% {
+    transform: translateX(0);
+  }
+}
+
+.wp-input-shake {
+  animation-name: wpInputShake;
+  animation-duration: 360ms;
+  animation-timing-function: var(--ease-out);
+  animation-iteration-count: 1;
+  animation-fill-mode: both;
+}
+
+.wp-input-error {
+  border-color: #E11D48 !important;
+  box-shadow: 0 0 0 3px rgb(225 29 72 / 0.14) !important;
+}
+
+.wp-input-error:focus {
+  border-color: #E11D48 !important;
+  box-shadow: 0 0 0 3px rgb(225 29 72 / 0.22) !important;
+}
+
+.wp-sticky-header-scrolled {
+  box-shadow:
+    0 4px 16px -6px rgb(15 23 42 / 0.10),
+    0 1px 0 rgb(203 213 225 / 0.7);
 }

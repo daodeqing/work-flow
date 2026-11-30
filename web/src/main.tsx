@@ -113,7 +113,10 @@ createRoot(document.getElementById('root')!).render(
     <I18nProvider>
       <Toaster
         position="bottom-right"
+        offset={16}
         mobileOffset={16}
+        visibleToasts={4}
+        gap={8}
         richColors
         closeButton
         duration={2600}

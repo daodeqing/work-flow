@@ -12,12 +12,14 @@ import {
   Trash2,
 } from 'lucide-react';
 import { motion } from 'motion/react';
+import { toast } from 'sonner';
 import { hubApi } from '../api/client';
 import { ProjectPortrait } from '../components/ProjectPortrait';
 import { IdeaStatusBadge } from '../components/StatusBadge';
 import { Button, MorphButton } from '../components/ui/Button';
 import { useSlidingPill } from '../components/ui/SlidingPill';
 import { SPRING_PILL_TRANSITION, useCardStagger } from '../components/ui/motion';
+import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import type { IdeaDto, IdeaStatus, ProjectDto } from '../types/api';
 
@@ -54,14 +56,17 @@ export function IdeasView({
   const [statusFilter, setStatusFilter] = useState<'all' | IdeaStatus>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all'); // 'all' | 'general' | projectId
   const [incubatingId, setIncubatingId] = useState<string | null>(null);
+  const [incubateBusyId, setIncubateBusyId] = useState<string | null>(null);
   const [incName, setIncName] = useState('');
   const [incPath, setIncPath] = useState('');
   const [incNext, setIncNext] = useState('');
   const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
   const [tagsDraft, setTagsDraft] = useState('');
   const [savingTags, setSavingTags] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const captureInputRef = useRef<HTMLTextAreaElement>(null);
+  const incNameInputRef = useRef<HTMLInputElement>(null);
+  const { triggerError, clearError, fieldClass } = useFieldShake<'content' | 'incName'>();
   const filterNavRef = useRef<HTMLDivElement>(null);
   const filterPill = useSlidingPill(filterNavRef, `${statusFilter}-${lang}`);
   const listRef = useRef<HTMLDivElement>(null);
@@ -113,10 +118,17 @@ export function IdeasView({
 
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
+    if (addStatus === 'loading') return;
     const trimmed = content.trim();
-    if (!trimmed || addStatus === 'loading') return;
+    if (!trimmed) {
+      const msg = tx('请先写下你的灵感内容', 'Please enter your idea');
+      triggerError('content', msg);
+      toast.error(msg);
+      captureInputRef.current?.focus();
+      return;
+    }
     setAddStatus('loading');
-    setErrorMsg(null);
+    clearError('content');
     try {
       const linkedProject = selectedProjectId ? projectById.get(selectedProjectId) : null;
       await hubApi.createIdea({
@@ -135,7 +147,7 @@ export function IdeasView({
       onRefresh();
     } catch (err) {
       setAddStatus('idle');
-      setErrorMsg(err instanceof Error ? err.message : tx('创建灵感失败', 'Failed to create idea'));
+      toast.error(err instanceof Error ? err.message : tx('创建灵感失败', 'Failed to create idea'));
     }
   };
 
@@ -143,7 +155,6 @@ export function IdeasView({
     e.preventDefault();
     if (savingTags) return;
     setSavingTags(true);
-    setErrorMsg(null);
     try {
       const tags = tagsDraft
         .split(/[,\s]+/)
@@ -155,14 +166,13 @@ export function IdeasView({
       onNotice(tx('标签已更新', 'Tags updated'));
       onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('更新标签失败', 'Failed to update tags'));
+      toast.error(err instanceof Error ? err.message : tx('更新标签失败', 'Failed to update tags'));
     } finally {
       setSavingTags(false);
     }
   };
 
   const handleRebindProject = async (idea: IdeaDto, nextProjectId: string) => {
-    setErrorMsg(null);
     try {
       await hubApi.updateIdea(idea.id, {
         project_id: nextProjectId ? nextProjectId : null,
@@ -175,15 +185,26 @@ export function IdeasView({
       );
       onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('关联项目失败', 'Failed to link project'));
+      toast.error(err instanceof Error ? err.message : tx('关联项目失败', 'Failed to link project'));
     }
   };
 
-  const handleIncubate = async (idea: IdeaDto): Promise<boolean> => {
-    setErrorMsg(null);
+  const handleIncubate = async (idea: IdeaDto, e?: FormEvent): Promise<boolean> => {
+    e?.preventDefault();
+    if (incubateBusyId === idea.id) return false;
+    const trimmedName = incName.trim();
+    if (!trimmedName) {
+      const msg = tx('请输入孵化项目名称', 'Project name is required');
+      triggerError('incName', msg);
+      toast.error(msg);
+      incNameInputRef.current?.focus();
+      return false;
+    }
+    setIncubateBusyId(idea.id);
+    clearError('incName');
     try {
       const res = await hubApi.incubateIdea(idea.id, {
-        name: incName.trim() || idea.title,
+        name: trimmedName,
         local_path: incPath.trim() || undefined,
         next_action: incNext.trim() || undefined,
         initial_status: 'in_progress',
@@ -197,13 +218,16 @@ export function IdeasView({
       onIncubated(res.project);
       return true;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('孵化失败', 'Incubation failed'));
+      const msg = err instanceof Error ? err.message : tx('孵化失败', 'Incubation failed');
+      triggerError('incName', msg);
+      toast.error(msg);
       return false;
+    } finally {
+      setIncubateBusyId(null);
     }
   };
 
   const handleArchive = async (idea: IdeaDto) => {
-    setErrorMsg(null);
     try {
       const nextStatus: IdeaStatus =
         idea.status === 'archived' ? 'inbox' : 'archived';
@@ -215,18 +239,17 @@ export function IdeasView({
       );
       onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('更新失败', 'Update failed'));
+      toast.error(err instanceof Error ? err.message : tx('更新失败', 'Update failed'));
     }
   };
 
   const handleDelete = async (idea: IdeaDto) => {
-    setErrorMsg(null);
     try {
       await hubApi.deleteIdea(idea.id);
       onNotice(tx('灵感已删除', 'Idea deleted'));
       onRefresh();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('删除失败', 'Delete failed'));
+      toast.error(err instanceof Error ? err.message : tx('删除失败', 'Delete failed'));
     }
   };
 
@@ -277,23 +300,31 @@ export function IdeasView({
 
       {/* Two-Step Quick Capture */}
       <form
+        noValidate
         data-testid="ideas-quick-capture"
         onSubmit={handleCreate}
         className="surface-card relative overflow-hidden rounded-2xl p-5 space-y-3 transition-[border-color,box-shadow] duration-150 focus-within:border-[#93C5FD] focus-within:ring-2 focus-within:ring-[#2563EB]/10"
       >
         <textarea
+          ref={captureInputRef}
           data-testid="idea-content-input"
           rows={2}
           value={content}
-          onChange={(e) => setContent(e.target.value)}
+          onChange={(e) => {
+            setContent(e.target.value);
+            clearError('content');
+          }}
           onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && content.trim() && addStatus !== 'loading') {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && addStatus !== 'loading') {
               e.preventDefault();
               e.currentTarget.form?.requestSubmit();
             }
           }}
           placeholder={tx('写下你的灵感…', 'Write your idea...')}
-          className="w-full resize-y border-0 bg-transparent px-1 py-1 text-[15px] leading-relaxed text-[#0F172A] placeholder:text-[#526074] focus:outline-none"
+          className={fieldClass(
+            'content',
+            'w-full resize-y rounded-xl border border-transparent bg-transparent px-2 py-1 text-[15px] leading-relaxed text-[#0F172A] placeholder:text-[#526074] focus:outline-none',
+          )}
         />
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EEF2F7] pt-3">
@@ -320,14 +351,13 @@ export function IdeasView({
             variant="accent"
             size="md"
             status={addStatus}
-            disabled={!content.trim() || addStatus === 'loading'}
+            disabled={addStatus === 'loading'}
             idleLabel={tx('记灵感', 'Add Idea')}
             loadingLabel={tx('保存中…', 'Saving...')}
             successLabel={tx('已记录', 'Saved')}
             idleIcon={<Plus className="h-3.5 w-3.5" />}
           />
         </div>
-        {errorMsg && <div className="text-[13px] text-[#BE123C]">{errorMsg}</div>}
       </form>
 
       {/* Project Filter Pill Bar */}
@@ -567,6 +597,7 @@ export function IdeasView({
                         ))}
                         {isEditingTags ? (
                           <form
+                            noValidate
                             onSubmit={(e) => void handleSaveTags(idea, e)}
                             className="panel-enter inline-flex flex-wrap items-center gap-1.5"
                           >
@@ -633,6 +664,7 @@ export function IdeasView({
                         size="xs"
                         leadingIcon={<ArrowUpRight className="h-3 w-3" />}
                         onClick={() => {
+                          clearError('incName');
                           if (isIncOpen) {
                             setIncubatingId(null);
                           } else {
@@ -670,13 +702,25 @@ export function IdeasView({
                 </div>
 
                 {isIncOpen && (
-                  <div className="panel-enter border-t border-[#EEF2F7] pt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                  <form
+                    noValidate
+                    onSubmit={(e) => void handleIncubate(idea, e)}
+                    className="panel-enter border-t border-[#EEF2F7] pt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12"
+                  >
                     <input
+                      ref={incNameInputRef}
                       type="text"
+                      data-testid={`incubate-name-input-${idea.id}`}
                       value={incName}
-                      onChange={(e) => setIncName(e.target.value)}
+                      onChange={(e) => {
+                        setIncName(e.target.value);
+                        clearError('incName');
+                      }}
                       placeholder={tx('项目名称', 'Project name')}
-                      className="rubber-input sm:col-span-4 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] focus:outline-none"
+                      className={fieldClass(
+                        'incName',
+                        'rubber-input sm:col-span-4 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] focus:outline-none',
+                      )}
                     />
                     <input
                       type="text"
@@ -693,15 +737,18 @@ export function IdeasView({
                       className="rubber-input sm:col-span-2 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] focus:outline-none"
                     />
                     <MorphButton
+                      type="submit"
+                      data-testid={`incubate-submit-btn-${idea.id}`}
                       variant="primary"
                       size="sm"
                       className="sm:col-span-2"
+                      status={incubateBusyId === idea.id ? 'loading' : 'idle'}
+                      disabled={incubateBusyId === idea.id}
                       idleLabel={tx('孵化', 'Confirm')}
                       loadingLabel={tx('孵化中…', 'Working...')}
                       successLabel={tx('已孵化', 'Done')}
-                      onAction={() => handleIncubate(idea)}
                     />
-                  </div>
+                  </form>
                 )}
               </article>
             );

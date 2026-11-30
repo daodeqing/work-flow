@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -18,9 +18,11 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import { advisorApi } from '../../api/advisor';
 import { pipelineApi } from '../../api/pipeline';
 import { Button } from '../../components/ui/Button';
+import { useFieldShake } from '../../hooks/useFieldShake';
 import { useI18n } from '../../i18n';
 import type {
   AdvisorBackendDto,
@@ -118,6 +120,10 @@ export function PipelineSliceDrawer({
   const [customArchiveTag, setCustomArchiveTag] = useState('');
   const [cleanupWorktree, setCleanupWorktree] = useState(true);
 
+  const { fieldClass, triggerError, clearError, clearAll } = useFieldShake<
+    'evCommand' | 'revMarkdown' | 'mvCommand'
+  >();
+
   useEffect(() => {
     setContractText(slice.contract_markdown);
     setAllowedText(slice.allowed_globs.join(', '));
@@ -129,7 +135,8 @@ export function PipelineSliceDrawer({
     setCliSessionId(slice.implementer_session_id || '');
     setUiVerified(slice.runtime_smoke_confirmed);
     setDryRunResult(null);
-  }, [slice]);
+    clearAll();
+  }, [clearAll, slice]);
 
   useEffect(() => {
     if (!targetReviewRole) return;
@@ -294,8 +301,14 @@ export function PipelineSliceDrawer({
     }
   };
 
-  const handleSubmitEvidence = async () => {
-    if (!evCommand.trim()) return;
+  const handleSubmitEvidence = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!evCommand.trim()) {
+      const msg = tx('请输入实跑验证命令', 'Enter verification command');
+      triggerError('evCommand', msg);
+      toast.error(msg);
+      return;
+    }
     setBusyAction('evidence');
     try {
       await pipelineApi.submitEvidence(slice.id, {
@@ -307,10 +320,11 @@ export function PipelineSliceDrawer({
         implementer_session_id: cliSessionId.trim() || undefined,
         waive_preflight_reason: waiveReason.trim() || undefined,
       });
+      clearError('evCommand');
       onNotice(tx('实跑证据与 Layer 1 预检门禁已记录。', 'Evidence & pre-flight recorded.'));
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
@@ -318,14 +332,14 @@ export function PipelineSliceDrawer({
 
   const handleRunReadonlyStream = async () => {
     if (!slice.worktree_path) {
-      onNotice(tx('请先创建并绑定隔离 Worktree。', 'Worktree path required.'));
+      toast.error(tx('请先创建并绑定隔离 Worktree。', 'Worktree path required.'));
       return;
     }
     const backend =
       backends.find((b) => b.id === revBackendId && b.available) ??
       backends.find((b) => b.available);
     if (!backend) {
-      onNotice(tx('未检测到可用的本地参谋或只读 CLI 后端。', 'No local advisor backend found.'));
+      toast.error(tx('未检测到可用的本地参谋或只读 CLI 后端。', 'No local advisor backend found.'));
       return;
     }
     setStreamingReview(true);
@@ -357,6 +371,7 @@ export function PipelineSliceDrawer({
           } else if (ev.kind === 'done') {
             setStreamingReview(false);
             setRevMarkdown(mainAcc);
+            clearError('revMarkdown');
             const parsed = extractReviewJsonPayload(mainAcc);
             if (parsed?.verdict === 'approved' || parsed?.verdict === 'changes_requested') {
               setRevVerdict(parsed.verdict);
@@ -364,7 +379,7 @@ export function PipelineSliceDrawer({
             dispose();
           } else if (ev.kind === 'error') {
             setStreamingReview(false);
-            onNotice(ev.text);
+            toast.error(ev.text);
             dispose();
           }
         },
@@ -428,13 +443,16 @@ export function PipelineSliceDrawer({
       }
     } catch (err) {
       setStreamingReview(false);
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     }
   };
 
-  const handleSubmitReview = async () => {
+  const handleSubmitReview = async (e?: FormEvent) => {
+    e?.preventDefault();
     if (!revMarkdown.trim()) {
-      onNotice(tx('请先启动只读复核或粘贴复核报告。', 'Run review or paste report first.'));
+      const msg = tx('请先启动只读复核或粘贴复核报告', 'Run review or paste report first');
+      triggerError('revMarkdown', msg);
+      toast.error(msg);
       return;
     }
     setBusyAction('submit_review');
@@ -471,10 +489,11 @@ export function PipelineSliceDrawer({
         raw_report_markdown: revMarkdown,
       });
       setRevMarkdown('');
+      clearError('revMarkdown');
       onNotice(tx('只读复核结论已写入切片门禁。', 'Review verdict recorded.'));
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
@@ -489,7 +508,7 @@ export function PipelineSliceDrawer({
       onNotice(tx('已打回原实施线程执行定向返工。', 'Sent back for surgical rework.'));
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
@@ -501,14 +520,20 @@ export function PipelineSliceDrawer({
       const res = await pipelineApi.mergeDryRun(slice.id);
       setDryRunResult(res);
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
   };
 
-  const handleMainVerify = async () => {
-    if (!mvCommand.trim()) return;
+  const handleMainVerify = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!mvCommand.trim()) {
+      const msg = tx('请输入主干全量验收命令', 'Enter main-branch verify command');
+      triggerError('mvCommand', msg);
+      toast.error(msg);
+      return;
+    }
     setBusyAction('main_verify');
     try {
       await pipelineApi.submitMainVerify(slice.id, {
@@ -517,10 +542,11 @@ export function PipelineSliceDrawer({
         output_excerpt: mvExcerpt.trim() || 'exit 0',
         ui_verified: uiVerified,
       });
+      clearError('mvCommand');
       onNotice(tx('主干全量验收记录已保存。', 'Main-branch verification saved.'));
       onRefresh();
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : String(err));
+      toast.error(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyAction(null);
     }
@@ -862,7 +888,11 @@ export function PipelineSliceDrawer({
           )}
 
           {/* Evidence Submission */}
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2">
+          <form
+            noValidate
+            onSubmit={(e) => void handleSubmitEvidence(e)}
+            className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2"
+          >
             <div className="flex items-center justify-between">
               <span className="text-[11.5px] font-semibold text-[#0F172A]">
                 {tx('交付实跑证据 (触发 Layer 1 零 Token 预检)', 'Submit Evidence + Layer 1 Gate')}
@@ -871,9 +901,15 @@ export function PipelineSliceDrawer({
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
               <input
                 value={evCommand}
-                onChange={(e) => setEvCommand(e.target.value)}
+                onChange={(e) => {
+                  setEvCommand(e.target.value);
+                  clearError('evCommand');
+                }}
                 placeholder="pnpm build && cargo test"
-                className="sm:col-span-3 rounded-lg border border-[#D8E1EB] bg-white px-2.5 py-1 font-mono text-[11px]"
+                className={fieldClass(
+                  'evCommand',
+                  'sm:col-span-3 rounded-lg border border-[#D8E1EB] bg-white px-2.5 py-1 font-mono text-[11px] focus:outline-none',
+                )}
               />
               <input
                 value={evExitCode}
@@ -897,15 +933,15 @@ export function PipelineSliceDrawer({
                 className="flex-1 min-w-[180px] rounded-lg border border-[#D8E1EB] bg-white px-2 py-1 text-[11px]"
               />
               <Button
+                type="submit"
                 size="xs"
                 variant="primary"
                 loading={busyAction === 'evidence'}
-                onClick={() => void handleSubmitEvidence()}
               >
                 {tx('提交证据', 'Submit Evidence')}
               </Button>
             </div>
-          </div>
+          </form>
 
           {/* Layer 1 Preflight Report */}
           {slice.preflight_report && (
@@ -969,7 +1005,11 @@ export function PipelineSliceDrawer({
             })}
           </div>
 
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2">
+          <form
+            noValidate
+            onSubmit={(e) => void handleSubmitReview(e)}
+            className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2"
+          >
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <select
                 value={reviewKind}
@@ -1031,6 +1071,7 @@ export function PipelineSliceDrawer({
               <div className="flex flex-wrap items-center gap-1.5">
                 {advisorApi.isSupported() && (
                   <Button
+                    type="button"
                     size="xs"
                     variant="primary"
                     loading={streamingReview}
@@ -1049,10 +1090,10 @@ export function PipelineSliceDrawer({
                   <option value="changes_requested">changes_requested</option>
                 </select>
                 <Button
+                  type="submit"
                   size="xs"
                   variant="secondary"
                   loading={busyAction === 'submit_review'}
-                  onClick={() => void handleSubmitReview()}
                 >
                   {tx('录入复核', 'Record Verdict')}
                 </Button>
@@ -1073,14 +1114,20 @@ export function PipelineSliceDrawer({
             <textarea
               rows={3}
               value={revMarkdown}
-              onChange={(e) => setRevMarkdown(e.target.value)}
+              onChange={(e) => {
+                setRevMarkdown(e.target.value);
+                clearError('revMarkdown');
+              }}
               placeholder={tx(
                 '可粘贴 T3 / Antigravity / Claude / Codex 只读复核输出（支持自动解析 ```json findings）...',
                 'Paste T3/CLI review output or JSON block...',
               )}
-              className="w-full rounded-lg border border-[#D8E1EB] bg-white px-2.5 py-1.5 font-mono text-[11px]"
+              className={fieldClass(
+                'revMarkdown',
+                'w-full rounded-lg border border-[#D8E1EB] bg-white px-2.5 py-1.5 font-mono text-[11px] focus:outline-none',
+              )}
             />
-          </div>
+          </form>
 
           {/* Review history & Rework */}
           {slice.reviews.map((rev) => (
@@ -1158,15 +1205,25 @@ export function PipelineSliceDrawer({
             </Button>
           </div>
 
-          <div className="rounded-xl border border-[#E2E8F0] bg-white p-3 space-y-2">
+          <form
+            noValidate
+            onSubmit={(e) => void handleMainVerify(e)}
+            className="rounded-xl border border-[#E2E8F0] bg-white p-3 space-y-2"
+          >
             <div className="text-[11.5px] font-semibold text-[#0F172A]">
               {tx('主控全量验收 + 运行环境实测', 'Main Verify & Runtime Smoke')}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
               <input
                 value={mvCommand}
-                onChange={(e) => setMvCommand(e.target.value)}
-                className="sm:col-span-3 rounded-lg border border-[#D8E1EB] px-2.5 py-1 font-mono text-[11px]"
+                onChange={(e) => {
+                  setMvCommand(e.target.value);
+                  clearError('mvCommand');
+                }}
+                className={fieldClass(
+                  'mvCommand',
+                  'sm:col-span-3 rounded-lg border border-[#D8E1EB] bg-white px-2.5 py-1 font-mono text-[11px] focus:outline-none',
+                )}
               />
               <input
                 value={mvExitCode}
@@ -1191,16 +1248,16 @@ export function PipelineSliceDrawer({
                 <span>{tx('已在桌面/真机界面实测通过', 'Confirmed runtime UI smoke test')}</span>
               </label>
               <Button
+                type="submit"
                 size="xs"
                 variant="secondary"
                 loading={busyAction === 'main_verify'}
                 leadingIcon={<ShieldCheck className="h-3 w-3 text-[#059669]" />}
-                onClick={() => void handleMainVerify()}
               >
                 {tx('保存验收', 'Save Verify')}
               </Button>
             </div>
-          </div>
+          </form>
 
           {slice.status !== 'merged_archived' ? (
             <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] p-3 flex flex-wrap items-center justify-between gap-2">
