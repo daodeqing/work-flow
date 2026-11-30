@@ -594,29 +594,26 @@ fn collect_watch_targets(roots: &ResolvedClientRoots) -> Vec<WatchTarget> {
 }
 
 pub(crate) fn should_ignore_path(path: &Path) -> bool {
-    if let Some(parent) = path.parent() {
-        let mut normal_idx = 0usize;
-        let is_unix_abs = !cfg!(windows) && path.is_absolute();
-        for comp in parent.components() {
-            if let std::path::Component::Normal(seg) = comp {
-                let seg_lower = seg.to_string_lossy().to_ascii_lowercase();
-                if matches!(
-                    seg_lower.as_str(),
-                    ".system_generated" | "scratch" | ".user_uploaded" | "node_modules" | ".git"
-                ) {
-                    return true;
-                }
-                if seg_lower == "tmp" && !(is_unix_abs && normal_idx == 0) {
-                    return true;
-                }
-                normal_idx += 1;
-            }
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let is_unix_abs = !cfg!(windows) && raw.starts_with('/');
+    let segments: Vec<&str> = raw.split('/').filter(|s| !s.is_empty()).collect();
+    let Some((&name, parents)) = segments.split_last() else {
+        return true;
+    };
+
+    for (idx, seg) in parents.iter().enumerate() {
+        let seg_lower = seg.to_ascii_lowercase();
+        if matches!(
+            seg_lower.as_str(),
+            ".system_generated" | "scratch" | ".user_uploaded" | "node_modules" | ".git"
+        ) {
+            return true;
+        }
+        if seg_lower == "tmp" && !(is_unix_abs && idx == 0) {
+            return true;
         }
     }
 
-    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-        return true;
-    };
     let lower = name.to_ascii_lowercase();
     if lower.ends_with("-shm")
         || lower.ends_with(".tmp")
@@ -629,7 +626,7 @@ pub(crate) fn should_ignore_path(path: &Path) -> bool {
         return true;
     }
 
-    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+    let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) else {
         return true;
     };
     !matches!(
@@ -707,7 +704,7 @@ mod tests {
             "brain/uuid-1/.system_generated/logs/transcript.jsonl"
         )));
         assert!(should_ignore_path(Path::new(
-            "C:\\Users\\LUO\\.gemini\\antigravity\\brain\\uuid-1\\.system_generated\\steps\\001\\output.json"
+            "C:\\Users\\demo\\.gemini\\antigravity\\brain\\uuid-1\\.system_generated\\steps\\001\\output.json"
         )));
         assert!(should_ignore_path(Path::new(
             "brain/uuid-1/scratch/draft.md"
