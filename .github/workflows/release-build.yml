@@ -1,0 +1,204 @@
+name: Hybrid Cloud Release Build
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      try_xwin:
+        description: "Attempt Linux cargo-xwin Windows cross-compile first before native fallback"
+        type: boolean
+        required: false
+        default: true
+      build_relay:
+        description: "Build static wp-relay Linux musl binary"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  web-build:
+    name: Build Web & Relay Bundles
+    runs-on: ${{ vars.WP_WEB_RUNNER || 'ubuntu-latest' }}
+    env:
+      NODE_OPTIONS: "--max-old-space-size=4096"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10"
+      - run: |
+          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web exec tsc -b --noEmit
+          pnpm --dir web build
+          pnpm --dir web build:relay
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web-dist
+          path: |
+            web/dist
+            web/dist-relay
+          retention-days: 3
+
+  build-relay-musl:
+    name: Build Static wp-relay (musl)
+    needs: [web-build]
+    if: ${{ inputs.build_relay != false }}
+    runs-on: ${{ vars.WP_LINUX_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-web-dist
+          path: web
+      - name: Ensure musl-tools
+        run: |
+          if ! command -v musl-gcc >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y musl-tools
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - if: ${{ !vars.WP_LINUX_RUNNER }}
+        uses: Swatinem/rust-cache@v2
+      - name: Build wp-relay musl & checksum
+        run: |
+          cargo build --release -p wp-relay --target x86_64-unknown-linux-musl
+          mkdir -p dist-relay-bin
+          cp target/x86_64-unknown-linux-musl/release/wp-relay dist-relay-bin/wp-relay-linux-musl
+          (cd dist-relay-bin && sha256sum wp-relay-linux-musl > SHA256SUMS-relay.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wp-relay-linux-musl
+          path: |
+            dist-relay-bin/wp-relay-linux-musl
+            dist-relay-bin/SHA256SUMS-relay.txt
+          retention-days: 14
+
+  build-windows-xwin:
+    name: Experimental Linux->Windows Cross Build (cargo-xwin)
+    needs: [web-build]
+    if: ${{ vars.WP_XWIN_ENABLED == 'true' && inputs.try_xwin != false }}
+    continue-on-error: true
+    runs-on: ${{ vars.WP_LINUX_RUNNER || 'ubuntu-latest' }}
+    outputs:
+      xwin_ok: ${{ steps.xwin.outputs.ok }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-web-dist
+          path: web
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - name: Cross-compile Windows desktop via cargo-xwin
+        id: xwin
+        run: |
+          set -euo pipefail
+          if ! command -v cargo-xwin >/dev/null 2>&1 || ! command -v lld-link >/dev/null 2>&1; then
+            echo "cargo-xwin or lld-link unavailable on runner; triggering windows-latest fallback"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          export CARGO_XWIN_CACHE_DIR="${CARGO_XWIN_CACHE_DIR:-$HOME/.cache/cargo-xwin}"
+          export RC="${RC:-$(command -v llvm-rc || true)}"
+          cargo xwin build --release -p wp-desktop -p wp-mcp --features wp-desktop/custom-protocol --target x86_64-pc-windows-msvc
+          mkdir -p dist-win-xwin
+          cp target/x86_64-pc-windows-msvc/release/WorkPlatform.exe dist-win-xwin/WorkPlatform.exe
+          cp target/x86_64-pc-windows-msvc/release/wp-mcp.exe dist-win-xwin/wp-mcp.exe
+          (cd dist-win-xwin && zip -9 WorkPlatform-windows-x64.zip WorkPlatform.exe wp-mcp.exe && sha256sum WorkPlatform-windows-x64.zip WorkPlatform.exe wp-mcp.exe > SHA256SUMS.txt)
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+      - if: ${{ steps.xwin.outputs.ok == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: WorkPlatform-windows-x64
+          path: |
+            dist-win-xwin/WorkPlatform-windows-x64.zip
+            dist-win-xwin/WorkPlatform.exe
+            dist-win-xwin/wp-mcp.exe
+            dist-win-xwin/SHA256SUMS.txt
+          retention-days: 14
+
+  build-windows-native:
+    name: Native Windows Desktop Build (Fallback / Guaranteed)
+    needs: [web-build, build-windows-xwin]
+    if: ${{ always() && needs.web-build.result == 'success' && needs.build-windows-xwin.outputs.xwin_ok != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-web-dist
+          path: web
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build WorkPlatform.exe and wp-mcp.exe
+        run: cargo build --release -p wp-desktop -p wp-mcp --features wp-desktop/custom-protocol
+      - name: Package zip & checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win-native | Out-Null
+          Copy-Item target/release/WorkPlatform.exe dist-win-native/
+          Copy-Item target/release/wp-mcp.exe dist-win-native/
+          Compress-Archive -Path dist-win-native/WorkPlatform.exe,dist-win-native/wp-mcp.exe -DestinationPath dist-win-native/WorkPlatform-windows-x64.zip -Force
+          Push-Location dist-win-native
+          Get-FileHash WorkPlatform-windows-x64.zip,WorkPlatform.exe,wp-mcp.exe -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)"
+          } | Set-Content -Encoding Ascii SHA256SUMS.txt
+          Pop-Location
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorkPlatform-windows-x64
+          path: |
+            dist-win-native/WorkPlatform-windows-x64.zip
+            dist-win-native/WorkPlatform.exe
+            dist-win-native/wp-mcp.exe
+            dist-win-native/SHA256SUMS.txt
+          retention-days: 14
+
+  publish-release:
+    name: Publish Tag Release
+    needs: [build-relay-musl, build-windows-xwin, build-windows-native]
+    if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-windows-xwin.outputs.xwin_ok == 'true' || needs.build-windows-native.result == 'success') }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WorkPlatform-windows-x64
+          path: release-assets
+      - if: ${{ needs.build-relay-musl.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: wp-relay-linux-musl
+          path: release-assets
+      - name: Merge SHA256SUMS & Create Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd release-assets
+          cat SHA256SUMS.txt SHA256SUMS-relay.txt 2>/dev/null > SHA256SUMS-merged.txt || cp SHA256SUMS.txt SHA256SUMS-merged.txt
+          mv SHA256SUMS-merged.txt SHA256SUMS.txt
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" \
+            WorkPlatform-windows-x64.zip \
+            SHA256SUMS.txt \
+            $( [ -f wp-relay-linux-musl ] && echo wp-relay-linux-musl ) \
+            --title "Work Flow $TAG" \
+            --generate-notes
