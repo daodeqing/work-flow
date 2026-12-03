@@ -411,9 +411,10 @@ export const codexResetCreditDetailsFor = (
 } => {
   const value = parseBody(payload);
   if (!isRecord(value)) return {};
-  const creditsObserved = Array.isArray(value.credits);
-  const credits = creditsObserved
-    ? value.credits
+  const rawCredits = Array.isArray(value.credits) ? value.credits : null;
+  const creditsObserved = rawCredits !== null;
+  const credits = rawCredits
+    ? rawCredits
       .filter(isRecord)
       .filter((credit) =>
         readString(credit, 'reset_type', 'resetType') === 'codex_rate_limits'
