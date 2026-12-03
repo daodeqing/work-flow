@@ -15,7 +15,7 @@ fn terminal_option(id: &str, label: &str) -> AgentTerminalOption {
     }
 }
 
-fn program_on_path(program: &str) -> Option<PathBuf> {
+pub(crate) fn program_on_path(program: &str) -> Option<PathBuf> {
     let path = env::var_os("PATH")?;
     env::split_paths(&path).find_map(|directory| {
         let candidate = directory.join(program);
@@ -40,7 +40,7 @@ fn macos_ghostty_installed() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn linux_terminal_definitions() -> &'static [(
+pub(crate) fn linux_terminal_definitions() -> &'static [(
     &'static str,
     &'static str,
     &'static [&'static str],
@@ -1430,7 +1430,7 @@ fn launch_vscode_directory(executable: &Path, directory: &Path) -> Result<(), St
         .map_err(|error| format!("Failed to start VSCode Copilot: {error}"))
 }
 
-fn launch_desktop_agent(executable: &Path, label: &str) -> Result<(), String> {
+pub(crate) fn launch_desktop_agent(executable: &Path, label: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = {
         let application = executable
@@ -1466,7 +1466,7 @@ fn launch_desktop_agent(executable: &Path, label: &str) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn launch_windows_store_app(app_id: &str, label: &str) -> Result<(), String> {
+pub(crate) fn launch_windows_store_app(app_id: &str, label: &str) -> Result<(), String> {
     let mut command = Command::new(windows_explorer_executable());
     command
         .arg(format!("shell:AppsFolder\\{app_id}"))
@@ -1488,7 +1488,7 @@ fn launch_windows_claude_store_app() -> Result<(), String> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn shell_single_quote(value: &str) -> String {
+pub(crate) fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
@@ -1626,7 +1626,7 @@ fn windows_powershell_script_invocation(executable: &Path, arguments: &[String])
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn windows_powershell_cli_script(
+pub(crate) fn windows_powershell_cli_script(
     executable: &Path,
     working_directory: &Path,
     arguments: &[String],
@@ -1677,12 +1677,12 @@ fn windows_powershell_cli_script(
 }
 
 #[cfg(any(windows, test))]
-fn windows_literal_cli_invocation(executable: &Path, arguments: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+pub(crate) fn windows_literal_cli_invocation(executable: &Path, arguments: &[String]) -> Result<(PathBuf, Vec<String>), String> {
     windows_literal_cli_invocation_with_node(executable, arguments, None)
 }
 
 #[cfg(any(windows, test))]
-fn windows_literal_cli_invocation_with_node(
+pub(crate) fn windows_literal_cli_invocation_with_node(
     executable: &Path,
     arguments: &[String],
     node_path: Option<&Path>,
@@ -1717,13 +1717,13 @@ fn windows_literal_cli_invocation_with_node(
 }
 
 #[cfg(any(windows, test))]
-fn windows_encoded_script(script: &str) -> String {
+pub(crate) fn windows_encoded_script(script: &str) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(script.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>())
 }
 
 #[cfg(any(windows, test))]
-fn windows_encoded_cli_launch_arguments(
+pub(crate) fn windows_encoded_cli_launch_arguments(
     executable: &Path,
     working_directory: &Path,
     arguments: &[String],

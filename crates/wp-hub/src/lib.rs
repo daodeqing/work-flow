@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod error;
 pub mod github_client;
+pub mod mcp_probe;
 pub mod relay_client;
 pub mod routes;
 pub mod state;

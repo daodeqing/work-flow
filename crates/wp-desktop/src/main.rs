@@ -46,6 +46,7 @@ mod window_activity;
 mod window_material;
 #[cfg(target_os = "windows")]
 mod windows_frame;
+mod workflow_clients;
 
 #[cfg(test)]
 use configuration_watcher::nearest_existing_watch_directory;
@@ -385,6 +386,7 @@ struct AgentConfigStatusCacheEntry {
 struct ConfigFilesChangedPayload {
     paths: Vec<String>,
     errors: Vec<String>,
+    affects_core_config: bool,
 }
 
 impl AgentConfigStatusCache {
@@ -2606,9 +2608,39 @@ fn start_linux_activation_for_main_window(_app: &tauri::AppHandle) {
     }
 }
 
-struct WpHubState {
-    url: String,
-    running: tokio::sync::Mutex<Option<wp_hub::RunningHub>>,
+pub(crate) struct WpCoreState {
+    data_dir: PathBuf,
+    core: std::sync::Mutex<Option<std::sync::Arc<wp_core::WpCore>>>,
+}
+
+impl WpCoreState {
+    pub(crate) fn new(data_dir: PathBuf) -> Self {
+        Self {
+            data_dir,
+            core: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub(crate) fn core(&self) -> Result<std::sync::Arc<wp_core::WpCore>, String> {
+        let mut guard = self
+            .core
+            .lock()
+            .map_err(|_| "WpCore state lock poisoned".to_string())?;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(existing.clone());
+        }
+        let opened = wp_core::WpCore::open_from_env(&self.data_dir)
+            .map_err(|err| format!("Failed to open WpCore: {err}"))?;
+        let arc = std::sync::Arc::new(opened);
+        *guard = Some(arc.clone());
+        Ok(arc)
+    }
+}
+
+pub(crate) struct WpHubState {
+    pub(crate) url: String,
+    pub(crate) data_dir: PathBuf,
+    pub(crate) running: tokio::sync::Mutex<Option<wp_hub::RunningHub>>,
 }
 
 #[derive(Default)]
@@ -2709,7 +2741,10 @@ fn shutdown_wp_hub(app_handle: &tauri::AppHandle) {
             .ok()
             .and_then(|mut guard| guard.take());
         if let Some(hub) = running {
-            let _ = tauri::async_runtime::block_on(hub.shutdown());
+            let _ = tauri::async_runtime::block_on(tokio::time::timeout(
+                Duration::from_secs(3),
+                hub.shutdown(),
+            ));
         }
     }
 }
@@ -3048,17 +3083,28 @@ fn main() {
     let app = app
         .setup(move |app| {
             // Start Work Flow's embedded wp-hub server and expose its URL to the frontend.
-            let (hub_url, running_hub) = match build_embedded_wp_hub_config()
-                .and_then(|cfg| tauri::async_runtime::block_on(start_or_attach_wp_hub(cfg)))
-            {
-                Ok((url, running)) => (url, running),
+            let (hub_url, hub_data_dir, running_hub) = match build_embedded_wp_hub_config() {
+                Ok(cfg) => {
+                    let data_dir = cfg.data_dir.clone();
+                    match tauri::async_runtime::block_on(start_or_attach_wp_hub(cfg)) {
+                        Ok((url, running)) => (url, data_dir, running),
+                        Err(error) => {
+                            eprintln!("Failed to start embedded Work Flow hub: {error}");
+                            ("http://127.0.0.1:18420".to_string(), data_dir, None)
+                        }
+                    }
+                }
                 Err(error) => {
-                    eprintln!("Failed to start embedded Work Flow hub: {error}");
-                    ("http://127.0.0.1:18420".to_string(), None)
+                    eprintln!("Failed to build Work Flow hub config: {error}");
+                    let fallback_dir = wp_core::config::default_data_root()
+                        .unwrap_or_else(|_| PathBuf::from("."));
+                    ("http://127.0.0.1:18420".to_string(), fallback_dir, None)
                 }
             };
+            app.manage(WpCoreState::new(hub_data_dir.clone()));
             app.manage(WpHubState {
                 url: hub_url,
+                data_dir: hub_data_dir,
                 running: tokio::sync::Mutex::new(running_hub),
             });
 
@@ -3279,6 +3325,7 @@ fn main() {
         usage::get_usage_overview,
         usage::get_usage_analysis,
         usage::get_usage_events,
+        usage::get_usage_request_trace,
         usage::save_usage_events_export,
         usage::get_usage_pricing,
         usage::get_usage_storage_settings,
@@ -3338,6 +3385,7 @@ fn main() {
         mcp_servers::import_mcp_servers_json,
         mcp_servers::export_mcp_servers_json,
         mcp_servers::open_mcp_skills_directory,
+        mcp_servers::probe_mcp_server,
         agent_skills::list_skills,
         agent_skills::get_skill_detail,
         agent_skills::set_skill_enabled,
@@ -3381,6 +3429,7 @@ fn main() {
         management_api::submit_oauth_callback,
         provider_health::get_core_models,
         provider_health::core_health_probe,
+        provider_health::probe_routing_test,
         plugins::get_plugin_support,
         management_api::management_request,
         management_api::upload_auth_file,
@@ -3397,9 +3446,8 @@ fn main() {
         advisor_client::advisor_stream_chat,
         advisor_client::advisor_abort_stream,
         advisor_client::advisor_launch_session_resume,
-        advisor_client::pipeline_run_readonly_review,
-        advisor_client::pipeline_run_shadow_review,
-        advisor_client::pipeline_launch_worktree_cli,
+        advisor_client::workflow_discover_clients,
+        advisor_client::workflow_launch_client,
         remote_servers::remote_servers_list,
         remote_servers::remote_servers_upsert,
         remote_servers::remote_servers_delete,
@@ -3467,6 +3515,7 @@ fn main() {
         mcp_servers::import_mcp_servers_json,
         mcp_servers::export_mcp_servers_json,
         mcp_servers::open_mcp_skills_directory,
+        mcp_servers::probe_mcp_server,
         agent_skills::list_skills,
         agent_skills::get_skill_detail,
         agent_skills::set_skill_enabled,
@@ -3568,6 +3617,7 @@ fn main() {
         provider_health::provider_health_probe,
         provider_health::get_core_models,
         provider_health::core_health_probe,
+        provider_health::probe_routing_test,
         management_api::upload_auth_file,
         management_api::import_vertex_credential,
         management_api::open_auth_files_directory,
@@ -3611,6 +3661,7 @@ fn main() {
         usage::get_usage_overview,
         usage::get_usage_analysis,
         usage::get_usage_events,
+        usage::get_usage_request_trace,
         usage::save_usage_events_export,
         usage::get_usage_pricing,
         usage::get_usage_storage_settings,
@@ -3644,9 +3695,8 @@ fn main() {
         advisor_client::advisor_stream_chat,
         advisor_client::advisor_abort_stream,
         advisor_client::advisor_launch_session_resume,
-        advisor_client::pipeline_run_readonly_review,
-        advisor_client::pipeline_run_shadow_review,
-        advisor_client::pipeline_launch_worktree_cli,
+        advisor_client::workflow_discover_clients,
+        advisor_client::workflow_launch_client,
         remote_servers::remote_servers_list,
         remote_servers::remote_servers_upsert,
         remote_servers::remote_servers_delete,

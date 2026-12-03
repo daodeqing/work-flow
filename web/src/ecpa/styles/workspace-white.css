@@ -85,6 +85,12 @@ body,
   color: var(--workspace-button-secondary-hover-color);
 }
 
+:is(.workspace, .app-dialog) button:is(.secondary-button, .icon-button.quiet)[aria-pressed='true']:not(:disabled, [aria-disabled='true'], .danger, .copied) {
+  border-color: color-mix(in srgb, var(--ecpa-control-focus) 48%, var(--color-border-default));
+  background: color-mix(in srgb, var(--ecpa-control-focus) 11%, var(--bg-card));
+  color: var(--text-primary);
+}
+
 .workspace .agent-auth-segmented-button.active,
 .workspace .agent-auth-segmented-button.active:hover:not(:disabled) {
   background: color-mix(in srgb, var(--color-accent) 10%, var(--color-surface));

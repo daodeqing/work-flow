@@ -22,12 +22,8 @@
   border: 1px solid var(--border-secondary);
   border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--bg-tertiary) 45%, var(--bg-card));
-  transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
-}
-
-.api-access-page .provider-category-panel button:hover:not(:disabled, .active) {
-  border-color: var(--border-color);
-  background: var(--bg-hover);
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
 }
 
 .api-access-page .provider-category-panel button[data-empty='true']:not(.active) {
@@ -37,10 +33,39 @@
 }
 
 .api-access-page .provider-category-panel button.active {
-  background: var(--ui-accent-soft);
-  border-color: color-mix(in srgb, var(--ui-accent) 28%, transparent);
-  color: var(--ui-accent);
-  box-shadow: var(--shadow-xs);
+  background: var(--ecpa-control-selected, var(--ui-accent-soft));
+  border-color: var(--ecpa-control-selected-border, var(--ui-accent));
+  color: var(--text-primary);
+}
+
+@media (hover: hover) {
+  .api-access-page .provider-category-panel button:hover:not(:disabled, .active) {
+    border-color: var(--border-hover);
+    background: var(--bg-hover);
+  }
+
+  .api-access-page .provider-category-panel button.active:hover:not(:disabled) {
+    background: var(--ecpa-control-selected-hover, var(--ui-accent-soft));
+  }
+}
+
+.api-access-page .provider-category-panel button:active:not(:disabled) {
+  background: var(--ecpa-control-selected-hover, var(--bg-active, var(--bg-hover)));
+}
+
+.api-access-page .provider-category-panel button:focus-visible {
+  outline: 2px solid var(--ecpa-control-focus, var(--ui-focus-ring));
+  outline-offset: 2px;
+}
+
+.api-access-page .provider-category-panel button:disabled {
+  color: var(--text-secondary);
+  opacity: 0.62;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .api-access-page .provider-category-panel button { transition: none; }
 }
 .api-access-page .provider-category-panel .provider-logo {
   width: 24px;
@@ -70,13 +95,13 @@
 
 .api-access-page .provider-category-panel button[data-empty='true']:not(.active) strong {
   background: transparent;
-  color: var(--text-quaternary);
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
 .api-access-page .provider-category-panel .active strong {
-  background: color-mix(in srgb, var(--ui-accent) 12%, var(--bg-primary));
-  color: var(--ui-accent);
+  background: var(--bg-primary);
+  color: var(--text-primary);
 }
 
 .api-access-page .provider-resource-panel {

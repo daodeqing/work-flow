@@ -320,7 +320,7 @@ def t4_scen_01(ctx: TestContext) -> None:
     for rel, hdr in (
         ("GEMINI.md", "# Project GEMINI Rules"),
         ("AGENTS.md", "# Project AGENTS Rules"),
-        (".agents/rules/work-platform.md", None),
+        (".agent/rules/work-platform.md", None),
     ):
         fpath = ws.project_dir / rel
         assert fpath.is_file(), f"Missing {fpath}"

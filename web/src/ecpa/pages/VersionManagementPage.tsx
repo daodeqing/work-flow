@@ -1,5 +1,4 @@
 import { onCoreInstallProgress, onConfigFilesChanged } from '../services/events';
-import { openExternalUrl } from '../services/appSettings';
 import {
   getVersionSourceSettings,
   listCoreVersions,
@@ -20,24 +19,21 @@ import type {
   BundledCoreInfo,
   CoreVersionOption,
 } from '../services/coreVersions';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { checkAppVersionDisplay, getAppVersionBaselines, type AppUpdateInfo, type AppVersionBaselines, type AppVersionSeries } from '../services/appUpdates';
+import { useEffect, useRef, useState } from 'react';
+import type { AppUpdateInfo, AppVersionBaselines, AppVersionSeries } from '../services/appUpdates';
 import {
   Download,
   RefreshCw,
   Package,
   Trash2,
   X,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { useCoreRuntime } from '../coreRuntime';
 import { useCoreUpdate } from '../coreUpdate';
 import { useI18n } from '../i18n';
-import { useAppUpdate } from '../appUpdate';
 import { MessageNotice, FloatingNotice, useAppNotice } from '../appNotice';
 import { createVersionManagementVisitTracker } from '../services/versionManagementVisits';
-import { AppReleaseNotes } from '../components/AppReleaseNotes';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
-import { AutoUpdatePanel } from '../components/AutoUpdatePanel';
 import { Dialog } from '../components/Dialog';
 import { SelectMenu, type SelectMenuOption } from '../components/SelectMenu';
 
@@ -114,13 +110,9 @@ export function selectAppVersionComparison(
   };
 }
 
-export function VersionManagementPage({ displaySeries = 'stable' }: { displaySeries?: AppVersionSeries }) {
+export function VersionManagementPage(_props: { displaySeries?: AppVersionSeries } = {}) {
   const external = Boolean(selectedRemoteEndpoint());
   const { t } = useI18n();
-  const {
-    task: appUpdateTask,
-    requestInstall: requestAppUpdate,
-  } = useAppUpdate();
 
   const {
     status: coreStatus,
@@ -135,24 +127,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
     reset: resetLatest,
   } = useCoreUpdate();
 
-  const [appBaselines, setAppBaselines] = useState<AppVersionBaselines | null>(null);
-  const [appCheck, setAppCheck] = useState<{ series: AppVersionSeries; info: AppUpdateInfo | null; error: string } | null>(null);
-  const requestSequence = useRef(0);
-  const checkAppUpdate = useCallback(async () => {
-    const sequence = ++requestSequence.current;
-    setAppCheck(null);
-    try {
-      const info = await checkAppVersionDisplay(displaySeries);
-      if (sequence === requestSequence.current) setAppCheck({ series: displaySeries, info, error: '' });
-    } catch (error) {
-      if (sequence === requestSequence.current) setAppCheck({ series: displaySeries, info: null, error: String(error) });
-    }
-  }, [displaySeries]);
-  const activeCheck = appCheck?.series === displaySeries ? appCheck : null;
-  const checkingAppUpdate = activeCheck === null;
-  const appUpdateError = activeCheck?.error || '';
-  const { preview: appIsPreview, current: resolvedAppVersion, comparison: appUpdate } =
-    selectAppVersionComparison(displaySeries, appBaselines, activeCheck?.info ?? null);
   const [bundledCore, setBundledCore] = useState<BundledCoreInfo | null>(null);
   const [bundledCoreError, setBundledCoreError] = useState('');
   const [coreVersions, setCoreVersions] = useState<CoreVersionOption[]>([]);
@@ -172,6 +146,8 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const [versionSourceError, setVersionSourceError] = useState('');
   const [customMirrorDraft, setCustomMirrorDraft] = useState('');
   const [customMirrorDialogOpen, setCustomMirrorDialogOpen] = useState(false);
+  const [customMirrorError, setCustomMirrorError] = useState('');
+  const [customMirrorListError, setCustomMirrorListError] = useState('');
 
   const feedback = useAppNotice();
   const { showNotice } = feedback;
@@ -281,9 +257,10 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
 
   const addCustomMirror = async () => {
     const url = customMirrorDraft.trim();
-    if (!url) return;
+    if (!url || versionSourceSaving) return;
     setVersionSourceSaving(true);
-    setVersionSourceError('');
+    setCustomMirrorError('');
+    setCustomMirrorListError('');
     try {
       const settings = await addCustomDownloadMirror({ url });
       setVersionSource(settings);
@@ -293,7 +270,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
       showNotice({ key: 'kernel.versions.customMirrorAdded' }, 'success');
     } catch (error) {
       const message = t('kernel.versions.customMirrorAddFailed', { error: String(error) });
-      setVersionSourceError(message);
+      setCustomMirrorError(message);
     } finally {
       setVersionSourceSaving(false);
     }
@@ -302,7 +279,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const removeCustomMirror = async (url: string) => {
     const wasSelected = versionSource?.source === `custom:${url}`;
     setVersionSourceSaving(true);
-    setVersionSourceError('');
+    setCustomMirrorListError('');
     try {
       const settings = await removeCustomDownloadMirror({
         url,
@@ -314,7 +291,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
       }
     } catch (error) {
       const message = t('kernel.versions.customMirrorRemoveFailed', { error: String(error) });
-      setVersionSourceError(message);
+      setCustomMirrorListError(message);
     } finally {
       setVersionSourceSaving(false);
     }
@@ -401,20 +378,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
     setCancellingInstall(false);
   };
 
-  const openAppRelease = async (url?: string) => {
-    const targetUrl = url || appUpdate?.releaseUrl || getAppReleaseUrl(displaySeries);
-    try {
-      await openExternalUrl({ url: targetUrl });
-    } catch (error) {
-      showNotice({ key: 'kernel.error.openUpdate', variables: { error: String(error) } }, 'error');
-    }
-  };
-
-  useEffect(() => {
-    void checkAppUpdate();
-    return () => { requestSequence.current += 1; };
-  }, [checkAppUpdate]);
-
   useEffect(() => {
     if (!external && recordVersionManagementVisit(pageVisitRef.current) && !checkingLatest) {
       void checkLatest();
@@ -458,12 +421,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
         if (!disposed) setBundledCoreError(String(error));
       });
 
-    void getAppVersionBaselines()
-      .then((versions) => {
-        if (!disposed) setAppBaselines(versions);
-      })
-      .catch(() => undefined);
-
     return () => {
       disposed = true;
       unlisten?.();
@@ -477,40 +434,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const coreProcessBusy = Boolean(coreStatus?.starting);
   const busy = checkingLatest || installing || coreProcessBusy;
   const installDisabled = installing || coreProcessBusy;
-
-  const currentAppVersion = resolvedAppVersion
-    ? (appIsPreview ? resolvedAppVersion : displayAppVersion(resolvedAppVersion))
-    : t(appBaselines || appUpdate ? 'appUpdate.baselineUnknown' : 'common.detecting');
-  const latestPackageVersion = appUpdate?.latestVersion ? displayAppVersion(appUpdate.latestVersion) : '';
-  const latestAppVersion = appUpdate?.latestSeriesVersion
-    ? (appIsPreview ? appUpdate.latestSeriesVersion : displayAppVersion(appUpdate.latestSeriesVersion))
-    : '';
-
-  const appHasUpdate = Boolean(appUpdate?.updateAvailable);
-  const showInstallNow = !external && Boolean(appUpdate?.installAvailable && appUpdate.autoUpdateSupported);
-  const appActionCount = showInstallNow ? 3 : 2;
-  const appDownloadLabel = t(appIsPreview ? 'appUpdate.downloadPreview' : 'appUpdate.downloadStable');
-  const appDownloadTitle = latestPackageVersion
-    ? [
-        t('appUpdate.downloadTitle', { version: latestPackageVersion }),
-        appUpdate?.downloadFileName,
-      ].filter(Boolean).join(' · ')
-    : appDownloadLabel;
-  const appUnsupportedReason = localizeAppUpdateUnsupportedReason(appUpdate?.unsupportedReason, t);
-  const appVersionStatusLabel: string | null = appUpdateTask.running
-    ? t(`appUpdate.phase.${appUpdateTask.phase}` as Parameters<typeof t>[0])
-    : appUpdateError
-      ? t('kernel.update.failed')
-      : appHasUpdate
-        ? t('appUpdate.available', { version: latestAppVersion })
-        : checkingAppUpdate
-          ? t('appUpdate.phase.checking')
-          : null;
-  const appVersionStatusTone = appUpdateError
-    ? 'error'
-    : appUpdateTask.running || checkingAppUpdate || !appUpdate
-      ? 'info'
-      : appHasUpdate ? 'update' : 'neutral';
 
   const coreVersionStatusTone = installing || progress?.running
     ? 'info'
@@ -580,7 +503,8 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
   const closeCustomMirrorDialog = () => {
     setCustomMirrorDialogOpen(false);
     setCustomMirrorDraft('');
-    setVersionSourceError('');
+    setCustomMirrorError('');
+    setCustomMirrorListError('');
   };
 
   const downloadSourceOptions: SelectMenuOption[] = [
@@ -630,7 +554,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
               disabled={
                 external || !versionSource
                 || versionSourceSaving
-                || appUpdateTask.running
                 || installing
               }
               ariaLabel={t('kernel.versions.downloadSource')}
@@ -640,7 +563,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
             <button
               type="button"
               className="primary-button version-source-add-button"
-              disabled={external || versionSourceSaving || appUpdateTask.running || installing}
+              disabled={external || versionSourceSaving || installing}
               onClick={() => {
                 setVersionSourceError('');
                 setCustomMirrorDialogOpen(true);
@@ -653,78 +576,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
 
         <FloatingNotice key={feedback.revision} notice={feedback.notice} onDismiss={feedback.clearNotice} />
         <div className="version-card-grid">
-        <article className="version-list-item app-module-card surface-panel">
-          <div className="version-item-content">
-            <div className="version-card-top">
-              <h2>{t('kernel.versions.appCardTitle')}</h2>
-              {appVersionStatusLabel ? (
-                <span className={`version-row-status ${appVersionStatusTone}`} title={appUpdateError || appVersionStatusLabel}>
-                  {appVersionStatusLabel}
-                </span>
-              ) : null}
-            </div>
-
-            <dl className="version-metrics-comparison">
-              <div className="surface-section surface-muted version-metric-tile">
-                <dt className="version-metric-label">{t('appUpdate.current')}</dt>
-                <dd className="version-metric-value">{currentAppVersion}</dd>
-              </div>
-              <div className={`surface-section surface-muted version-metric-tile ${appHasUpdate ? 'has-update' : ''}`}>
-                <dt className="version-metric-label">{t('appUpdate.latest')}</dt>
-                <dd className="version-metric-value">
-                  {latestAppVersion || (checkingAppUpdate
-                    ? t('appUpdate.checking')
-                    : appUpdateError
-                      ? t('kernel.update.failed')
-                      : t('common.detecting'))}
-                </dd>
-              </div>
-            </dl>
-
-            <div className="app-version-info-section">
-              <MessageNotice message={appUpdateError} />
-              <AutoUpdatePanel hostOnly={external}
-                embedded
-                appUnavailableHint={external ? t('remote.autoUpdateHost') : appUpdate && !appUpdate.autoUpdateSupported ? (appUnsupportedReason ?? t('appUpdate.manualFallback')) : undefined}
-              />
-            </div>
-          </div>
-
-          <div className={`version-card-actions app-actions actions-count-${appActionCount}${showInstallNow ? ' has-install-now' : ''}`}>
-            <button
-              type="button"
-              className="secondary-button"
-              disabled={checkingAppUpdate || appUpdateTask.running}
-              onClick={() => void checkAppUpdate()}
-            >
-              <RefreshCw size={15} className={checkingAppUpdate ? 'spin' : ''} aria-hidden="true" />
-              <span>{checkingAppUpdate ? t('appUpdate.checking') : t('appUpdate.check')}</span>
-            </button>
-
-            {showInstallNow ? (
-              <button
-                type="button"
-                className="primary-button"
-                disabled={appUpdateTask.running || checkingAppUpdate}
-                onClick={() => { if (appUpdate) requestAppUpdate(appUpdate); }}
-              >
-                <Download size={15} aria-hidden="true" />
-                <span>{t('appUpdate.installNow')}</span>
-              </button>
-            ) : null}
-
-            <button
-              type="button"
-              className={appUpdate?.autoUpdateSupported ? 'secondary-button' : 'primary-button'}
-              title={appDownloadTitle}
-              onClick={() => void openAppRelease(resolveAppDownloadUrl(appUpdate, displaySeries))}
-            >
-              <Download size={15} aria-hidden="true" />
-              <span>{appDownloadLabel}</span>
-            </button>
-          </div>
-        </article>
-
         <article className="version-list-item core-module-card surface-panel">
           <div className="version-item-content">
             <div className="version-card-top">
@@ -791,6 +642,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
               type="button"
               className="secondary-button"
               disabled={external || busy}
+              aria-busy={checkingLatest || coreVersionsLoading || undefined}
               onClick={() => {
                 void checkLatest(true);
                 void loadCoreVersions();
@@ -829,13 +681,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
           </div>
         </article>
         </div>
-        <AppReleaseNotes
-          key={appUpdate?.latestVersion ?? 'pending'}
-          info={appUpdate}
-          checking={checkingAppUpdate}
-          failed={Boolean(appUpdateError)}
-          onOpenUrl={openAppRelease}
-        />
       </section>
 
       {customMirrorDialogOpen ? (
@@ -852,11 +697,8 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
             void addCustomMirror();
           }}
         >
-          <div className="install-dialog-heading">
-            <div>
-              <span>{t('kernel.versions.downloadSource')}</span>
-              <h2 id="custom-mirror-dialog-title">{t('kernel.versions.customMirrorDialogTitle')}</h2>
-            </div>
+          <div className="install-dialog-heading custom-mirror-dialog-heading">
+            <h2 id="custom-mirror-dialog-title">{t('kernel.versions.customMirrorDialogTitle')}</h2>
             <button
               type="button"
               className="icon-button quiet"
@@ -868,18 +710,24 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
               <X size={18} aria-hidden="true" />
             </button>
           </div>
-          <p className="custom-mirror-dialog-description">
+          <p id="custom-mirror-description" className="custom-mirror-dialog-description">
             {t('kernel.versions.customMirrorDialogDescription')}
           </p>
           <input
             ref={customMirrorInputRef}
             type="url"
             value={customMirrorDraft}
-            disabled={versionSourceSaving}
+            readOnly={versionSourceSaving}
             placeholder={t('kernel.versions.customMirrorPlaceholder')}
             aria-label={t('kernel.versions.customMirrorPlaceholder')}
-            onChange={(event) => setCustomMirrorDraft(event.currentTarget.value)}
+            aria-invalid={Boolean(customMirrorError) || undefined}
+            aria-describedby={customMirrorError ? 'custom-mirror-description custom-mirror-error' : 'custom-mirror-description'}
+            onChange={(event) => {
+              setCustomMirrorDraft(event.currentTarget.value);
+              setCustomMirrorError('');
+            }}
           />
+          {customMirrorError && <p id="custom-mirror-error" className="custom-mirror-dialog-error" role="alert">{customMirrorError}</p>}
 
           {versionSource?.customMirrors.length ? (
             <div className="custom-mirror-dialog-list">
@@ -901,6 +749,7 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
               ))}
             </div>
           ) : null}
+          {customMirrorListError && <p className="custom-mirror-dialog-error" role="alert">{customMirrorListError}</p>}
           <div className="app-update-dialog-actions">
             <button
               type="button"
@@ -912,8 +761,9 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
             </button>
             <button
               type="submit"
-              className="secondary-button"
+              className="primary-button"
               disabled={!customMirrorDraft.trim() || versionSourceSaving}
+              aria-busy={versionSourceSaving || undefined}
             >
               <span>{t('kernel.versions.customMirrorConfirm')}</span>
             </button>
@@ -1033,21 +883,6 @@ export function VersionManagementPage({ displaySeries = 'stable' }: { displaySer
 
     </section>
   );
-}
-
-function localizeAppUpdateUnsupportedReason(
-  reason: string | null | undefined,
-  t: ReturnType<typeof useI18n>['t'],
-): string | null {
-  const trimmed = reason?.trim();
-  if (!trimmed) return null;
-  if (trimmed === 'This application is not a portable version that supports automatic upgrades. Manually download the first supported version') {
-    return t('appUpdate.unsupported.notPortable');
-  }
-  if (trimmed === 'The update manifest does not include the current platform or architecture') {
-    return t('appUpdate.unsupported.platformArch');
-  }
-  return trimmed;
 }
 
 function localizeInstallPhase(

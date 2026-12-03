@@ -20,7 +20,7 @@ import {
 } from '../services/codexModelCatalog';
 import { MessageNotice } from '../appNotice';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Check, ChevronDown, ChevronUp, LoaderCircle, RefreshCw, Search, X } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, LoaderCircle, RefreshCw, Search, X } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { Dialog } from '../components/Dialog';
 import { useConfirmation } from '../components/ConfirmationDialog';

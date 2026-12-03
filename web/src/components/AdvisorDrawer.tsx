@@ -19,7 +19,7 @@ import {
   Sparkles,
   Square,
   X,
-} from 'lucide-react';
+} from '../assets/work-flow-action-icons';
 import { AnimatePresence, motion } from 'motion/react';
 import { advisorApi } from '../api/advisor';
 import { intelligenceApi } from '../api/intelligence';
@@ -33,6 +33,7 @@ import {
   type AdvisorMode,
   type AdvisorPreferences,
 } from '../lib/advisorPrefs';
+import { buildDeterministicLocalBrief, startAdvisorStream } from '../lib/advisorStream';
 import type {
   AdvisorBackendDto,
   AdvisorContextBundleDto,
@@ -44,7 +45,7 @@ import { AdvisorMarkdown } from './AdvisorMarkdown';
 import { AdvisorModelToolbar } from './AdvisorModelToolbar';
 import { AdvisorThinkingTrace } from './AdvisorThinkingTrace';
 import { EvidenceCapsules } from './EvidenceCapsules';
-import { Button } from './ui/Button';
+import { Button, IconButton } from './ui/Button';
 import { useModalLayer } from './ui/modalStack';
 import { FAST_EXIT_TRANSITION, SPRING_DRAWER_TRANSITION } from './ui/motion';
 
@@ -63,48 +64,15 @@ function buildDrawerLocalAnswer(
   portfolio: PortfolioBriefDto | null,
   tx: (zh: string, en: string) => string,
 ): string {
-  const lines: string[] = [];
-  lines.push(`### ${tx('本地确定性答复', 'Local Deterministic Brief')}`);
-  if (prompt.trim()) {
-    lines.push(`> ${prompt.trim().slice(0, 120)}`);
-  }
-
-  const actions = projectBrief
-    ? projectBrief.deterministic_next_steps
-    : (portfolio?.daily_focus_items ?? []);
-  if (actions.length > 0) {
-    lines.push('');
-    lines.push(`#### ${tx('优先行动', 'Priority Actions')}`);
-    for (const step of actions.slice(0, 4)) {
-      lines.push(`- ${step.slice(0, 200)}`);
-    }
-  }
-
-  const capsules = ctx?.evidence_capsules ?? [];
-  if (capsules.length > 0) {
-    lines.push('');
-    lines.push(`#### ${tx('本地证据', 'Local Evidence')}`);
-    for (const c of capsules.slice(0, 6)) {
-      lines.push(`- **${c.label}**: ${(c.detail || '').slice(0, 160)}`);
-    }
-  }
-
-  const rawMd = (ctx?.context_markdown ?? '').trim();
-  if (rawMd) {
-    lines.push('');
-    lines.push(`#### ${tx('上下文摘录', 'Context Digest')}`);
-    for (const line of rawMd.split(/\r?\n/).slice(0, 24)) {
-      const clean = line.trim();
-      if (!clean) continue;
-      if (clean.length <= 220) {
-        lines.push(clean);
-      } else {
-        lines.push(`- ${clean.slice(0, 219)}…`);
-      }
-    }
-  }
-
-  return lines.join('\n').trim();
+  return buildDeterministicLocalBrief({
+    ctx,
+    prompt,
+    tx,
+    priorityActions: projectBrief
+      ? projectBrief.deterministic_next_steps
+      : (portfolio?.daily_focus_items ?? []),
+    compact: true,
+  });
 }
 
 export function AdvisorDrawer({
@@ -344,60 +312,47 @@ function AdvisorDrawerInner({
         ),
       );
 
-      let answerBuf = '';
-      let reasoningBuf = '';
-      const toolsBuf: string[] = [];
+      let streamFailedWithoutAnswer = false;
       setIsStreaming(true);
 
       try {
-        const session = await advisorApi.streamChat(
-          {
-            backendId: activeBackendId,
-            modelId: activeModelId,
-            systemPrompt: `${ctx?.system_prompt ?? ''}\n\n${ctx?.context_markdown ?? ''}`,
-            messages: [{ role: 'user', content: clean }],
-            maxTokens: 1800,
-            reasoningEffort: activeEffort || 'auto',
-            cwd: cwdPath,
-            scopePaths,
-          },
-          (ev) => {
-            if (ev.kind === 'delta') {
-              answerBuf += ev.text;
-              setAnswer(answerBuf);
-            } else if (ev.kind === 'reasoning') {
-              reasoningBuf += ev.text;
-              setThinking(reasoningBuf);
-            } else if (ev.kind === 'tool') {
-              const stepText = (ev.text || '').trim();
-              if (stepText && toolsBuf[toolsBuf.length - 1] !== stepText) {
-                toolsBuf.push(stepText);
-                setTools([...toolsBuf]);
-              }
-            } else if (ev.kind === 'done') {
-              setIsStreaming(false);
-              setStreamingId(null);
-              session.dispose();
-              if (activeSessionRef.current?.streamId === session.streamId) {
-                activeSessionRef.current = null;
-              }
-            } else if (ev.kind === 'error') {
-              setIsStreaming(false);
-              setStreamingId(null);
-              session.dispose();
-              if (activeSessionRef.current?.streamId === session.streamId) {
-                activeSessionRef.current = null;
-              }
-              if (!answerBuf.trim()) {
-                setAnswer(buildDrawerLocalAnswer(clean, ctx, projectBrief, portfolio, tx));
-                setIsLocalAnswer(true);
-                onNotice(tx('流式连接中断，已展示本地简报', 'Stream error; showing local brief'));
-              } else {
-                onNotice(ev.text || tx('AI 参谋回答中断', 'Advisor stream failed'));
-              }
+        const session = await startAdvisorStream({
+          backendId: activeBackendId,
+          modelId: activeModelId,
+          ctx,
+          messages: [{ role: 'user', content: clean }],
+          maxTokens: 1800,
+          reasoningEffort: activeEffort || 'auto',
+          cwd: cwdPath,
+          scopePaths,
+          onAnswerUpdate: (acc) => setAnswer(acc),
+          onThinkingUpdate: (acc) => setThinking(acc),
+          onToolsUpdate: (nextTools) => setTools(nextTools),
+          onDone: ({ reasoning, tools: doneTools }) => {
+            void reasoning;
+            void doneTools;
+            setIsStreaming(false);
+            setStreamingId(null);
+            if (activeSessionRef.current?.streamId === session.streamId) {
+              activeSessionRef.current = null;
             }
           },
-        );
+          onError: ({ message, answer: partial }) => {
+            streamFailedWithoutAnswer = !partial.trim();
+            setIsStreaming(false);
+            setStreamingId(null);
+            if (activeSessionRef.current?.streamId === session.streamId) {
+              activeSessionRef.current = null;
+            }
+            if (streamFailedWithoutAnswer) {
+              setAnswer(buildDrawerLocalAnswer(clean, ctx, projectBrief, portfolio, tx));
+              setIsLocalAnswer(true);
+              onNotice(tx('流式连接中断，已展示本地简报', 'Stream error; showing local brief'));
+            } else {
+              onNotice(message || tx('AI 参谋回答中断', 'Advisor stream failed'));
+            }
+          },
+        });
         activeSessionRef.current = session;
         setStreamingId(session.streamId);
       } catch {
@@ -500,11 +455,11 @@ function AdvisorDrawerInner({
             <div className="min-w-0">
               <h2 className="text-[14px] font-semibold text-[#0F172A] truncate">
                 {targetProject
-                  ? `${tx('参谋', 'Advisor')} · ${targetProject.name}`
-                  : tx('AI 只读参谋', 'Read-Only AI Advisor')}
+                  ? `${tx('AI 助手', 'Advisor')} · ${targetProject.name}`
+                  : tx('AI 助手 (只读)', 'Read-Only AI Advisor')}
               </h2>
               <p className="text-[11px] text-[#64748B] truncate">
-                {tx('Ctrl+J 呼出 · 只读本地上下文', 'Ctrl+J · Strictly read-only')}
+                {tx('Ctrl+J 呼出 · 仅读取本地上下文，不会改动代码', 'Ctrl+J · Strictly read-only, never edits code')}
               </p>
             </div>
           </div>
@@ -519,21 +474,18 @@ function AdvisorDrawerInner({
             >
               {tx('完整参谋', 'Full View')}
             </Button>
-            <button
-              type="button"
+            <IconButton
               onClick={onClose}
-              aria-label={tx('关闭', 'Close')}
-              className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+              label={tx('关闭', 'Close')}
+              icon={<X />}
+            />
           </div>
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
           {loading && (
             <div className="rounded-xl border border-[#E3E8F0] bg-[#F8FAFC] p-3 text-[12px] text-[#64748B]">
-              {tx('正在聚合确定性上下文…', 'Aggregating deterministic context...')}
+              {tx('正在整理项目状态与记录…', 'Summarizing project status & records...')}
             </div>
           )}
 
@@ -542,12 +494,13 @@ function AdvisorDrawerInner({
               <span className="text-[12px] font-semibold text-[#0F172A]">
                 {targetProject
                   ? tx('当前项目下一步建议', 'Project Next Steps')
-                  : tx('今日作战聚焦 Top 3', 'Today Focus Top 3')}
+                  : tx('今日重点行动 Top 3', 'Today Focus Top 3')}
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
                 {projectBrief && preShipTotal > 0 && (
                   <span
                     data-testid="drawer-preship-pill"
+                    title={tx('发布或交付前的检查项通过情况', 'Pre-delivery checklist pass status')}
                     className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
                       preShipAllPass
                         ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
@@ -556,7 +509,7 @@ function AdvisorDrawerInner({
                   >
                     <ShieldCheck className="h-3 w-3" />
                     <span>
-                      {tx('自检', 'Pre-Ship')} {preShipPassed}/{preShipTotal}
+                      {tx('交付自检', 'Pre-Ship')} {preShipPassed}/{preShipTotal}
                     </span>
                   </span>
                 )}
@@ -566,8 +519,11 @@ function AdvisorDrawerInner({
                   </span>
                 )}
                 {portfolio && (
-                  <span className="rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-medium text-[#334155] tabular-nums">
-                    WIP {portfolio.wip_health.in_progress_count}/{portfolio.wip_health.recommended_wip_limit}
+                  <span
+                    title={tx('同时进行中的项目数 / 建议上限', 'Active projects / recommended limit')}
+                    className="rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-medium text-[#334155] tabular-nums"
+                  >
+                    {tx('在研', 'Active')} {portfolio.wip_health.in_progress_count}/{portfolio.wip_health.recommended_wip_limit}
                   </span>
                 )}
               </div>
@@ -627,31 +583,33 @@ function AdvisorDrawerInner({
                 )
               }
             >
-              {tx('本地简报', 'Local Brief')}
+              {tx('本地快速总结', 'Local Summary')}
             </Button>
             {projectBrief?.task_context_pack && (
               <Button
                 size="xs"
                 variant="secondary"
+                title={tx('复制包含项目目标与进展的完整背景，方便贴给其他 AI 接手', 'Copy project background & progress to paste into another AI')}
                 leadingIcon={<ClipboardCopy className="h-3.5 w-3.5" />}
                 onClick={() => {
                   void navigator.clipboard
                     ?.writeText(projectBrief.task_context_pack)
-                    .then(() => onNotice(tx('已复制任务上下文包', 'Copied task context pack')));
+                    .then(() => onNotice(tx('已复制项目背景摘要', 'Copied project context pack')));
                 }}
               >
-                {tx('复制任务包', 'Copy Task Pack')}
+                {tx('复制项目背景', 'Copy Context')}
               </Button>
             )}
             {!projectBrief?.task_context_pack && bundle?.context_markdown && (
               <Button
                 size="xs"
                 variant="secondary"
+                title={tx('复制当前整理好的上下文资料，方便贴给其他 AI', 'Copy prepared context to paste into another AI')}
                 leadingIcon={<Copy className="h-3.5 w-3.5" />}
                 onClick={() => {
                   void navigator.clipboard
                     ?.writeText(`${bundle.system_prompt}\n\n${bundle.context_markdown}`)
-                    .then(() => onNotice(tx('已复制上下文包', 'Copied context pack')));
+                    .then(() => onNotice(tx('已复制上下文资料', 'Copied context pack')));
                 }}
               >
                 {tx('复制上下文', 'Copy Context')}
@@ -664,7 +622,7 @@ function AdvisorDrawerInner({
               {isLocalAnswer && (
                 <div className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-white px-2 py-0.5 text-[10.5px] font-medium text-[#1D4ED8]">
                   <FileText className="h-3 w-3" />
-                  <span>{tx('本地只读合成', 'Local Deterministic')}</span>
+                  <span>{tx('本地直接汇总（未联网）', 'Local Summary (Offline)')}</span>
                 </div>
               )}
 
@@ -682,7 +640,7 @@ function AdvisorDrawerInner({
               ) : isStreaming ? (
                 <div className="text-[12px] text-[#64748B]">
                   {activeMode === 'cli'
-                    ? tx('正在只读沙箱分析目标项目…', 'Inspecting repository read-only...')
+                    ? tx('正在只读分析目标项目，不会修改代码…', 'Inspecting repository read-only...')
                     : tx('正在生成回答…', 'Generating reply...')}
                 </div>
               ) : null}
@@ -695,7 +653,7 @@ function AdvisorDrawerInner({
                     leadingIcon={<Pin className="h-3 w-3" />}
                     onClick={() => void handlePinInsight()}
                   >
-                    {tx('置顶经验', 'Pin Card')}
+                    {tx('收藏经验', 'Pin Insight')}
                   </Button>
                   <Button
                     size="xs"

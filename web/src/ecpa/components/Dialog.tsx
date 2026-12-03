@@ -1,7 +1,7 @@
 import { useId, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { getEcpaPortalContainer } from '../embedHost';
-import { X } from 'lucide-react';
+import { X } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { useDialogFocusTrap } from './useDialogFocusTrap';
 

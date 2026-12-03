@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { LoaderCircle } from '../../assets/work-flow-action-icons';
 import { MessageNotice } from '../appNotice';
 import { Checkbox } from '../components/Checkbox';
 import { Dialog } from '../components/Dialog';

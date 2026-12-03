@@ -10,7 +10,7 @@ use crate::dto::common::ClientSource;
 use crate::dto::git::GitStatusDto;
 use crate::dto::git::GitUncommittedWarning;
 use crate::dto::mcp::{GetProjectContextOutput, HandoffUpdateInput, HandoffUpdateOutput};
-use crate::dto::projects::{HandoffDto, ProjectDto};
+use crate::dto::projects::{HandoffContextDto, HandoffDto, ProjectDto};
 use crate::error::{WpError, WpResult};
 use crate::git::{inspect_status_excluding, uncommitted_warning_excluding};
 use crate::projects::{get_project_by_id, resolve_project, to_summary_ref};
@@ -53,6 +53,27 @@ pub(crate) fn sanitize_single_line(s: &str) -> String {
         .to_string()
 }
 
+pub fn parse_handoff_client_source(raw: &str) -> WpResult<(ClientSource, String)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 64 {
+        return Err(WpError::Validation(
+            "client_source must be 1..=64 chars".to_string(),
+        ));
+    }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(WpError::Validation(
+            "client_source cannot contain control characters".to_string(),
+        ));
+    }
+    validate_no_managed_markers(trimmed, "client_source")?;
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(cs) = ClientSource::from_db_str(&lower) {
+        Ok((cs, cs.as_str().to_string()))
+    } else {
+        Ok((ClientSource::Manual, trimmed.to_string()))
+    }
+}
+
 pub fn render_handoff_block(
     project: &ProjectDto,
     handoff: &HandoffDto,
@@ -73,7 +94,7 @@ pub fn render_handoff_block(
         "- Updated: `{}`",
         sanitize_single_line(&handoff.created_at)
     ));
-    lines.push(format!("- Client: `{}`", handoff.client_source.as_str()));
+    lines.push(format!("- Client: `{}`", handoff.effective_client_label()));
     lines.push(format!(
         "- Path: `{}`",
         project
@@ -212,6 +233,58 @@ impl FileSnapshot {
     }
 }
 
+fn sanitize_opt_ctx_str(
+    raw: Option<String>,
+    field: &str,
+    max_chars: usize,
+) -> WpResult<Option<String>> {
+    let Some(s) = raw
+        .map(|v| sanitize_single_line(&v))
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+    validate_no_managed_markers(&s, field)?;
+    let clamped: String = s.chars().take(max_chars).collect();
+    Ok(Some(clamped))
+}
+
+fn sanitize_handoff_context(raw: Option<HandoffContextDto>) -> WpResult<Option<HandoffContextDto>> {
+    let Some(ctx) = raw else {
+        return Ok(None);
+    };
+    let mut changed_files = Vec::new();
+    for item in ctx.changed_files.into_iter().take(20) {
+        let clean = sanitize_single_line(&item);
+        if !clean.is_empty() {
+            validate_no_managed_markers(&clean, "context.changed_files")?;
+            changed_files.push(clean.chars().take(240).collect());
+        }
+    }
+    let cleaned = HandoffContextDto {
+        branch: sanitize_opt_ctx_str(ctx.branch, "context.branch", 160)?,
+        last_test_command: sanitize_opt_ctx_str(
+            ctx.last_test_command,
+            "context.last_test_command",
+            320,
+        )?,
+        last_test_result: sanitize_opt_ctx_str(
+            ctx.last_test_result,
+            "context.last_test_result",
+            320,
+        )?,
+        changed_files,
+        session_id: sanitize_opt_ctx_str(ctx.session_id, "context.session_id", 200)?,
+        client: sanitize_opt_ctx_str(ctx.client, "context.client", 64)?,
+        sub_path: sanitize_opt_ctx_str(ctx.sub_path, "context.sub_path", 240)?,
+    };
+    if cleaned.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(cleaned))
+    }
+}
+
 pub fn handoff_update(
     conn: &Connection,
     data_root: &Path,
@@ -235,6 +308,13 @@ pub fn handoff_update(
         validate_no_managed_markers(line, "summary_lines")?;
     }
 
+    let (client_source, client_label_str) = parse_handoff_client_source(&input.client_source)?;
+    let custom_label = if client_label_str == client_source.as_str() {
+        None
+    } else {
+        Some(client_label_str.clone())
+    };
+
     let project = resolve_project(conn, stale_threshold_days, &input.project_slug_or_path)?;
     let handoff_id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
@@ -256,6 +336,11 @@ pub fn handoff_update(
     let effective_next = next_action.clone().or_else(|| project.next_action.clone());
     let summary_joined = summary_lines.join("\n");
     let summary_json = serde_json::to_string(&summary_lines)?;
+    let clean_context = sanitize_handoff_context(input.context)?;
+    let context_json = clean_context
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()?;
 
     let git_status = inspect_project_git_status(&project).ok();
     let git_line = match &git_status {
@@ -273,11 +358,13 @@ pub fn handoff_update(
     let handoff_dto = HandoffDto {
         id: handoff_id.clone(),
         project_id: project.id.clone(),
-        client_source: input.client_source,
+        client_source,
+        client_label: custom_label.clone(),
         summary_lines: summary_lines.clone(),
         decision: decision.clone(),
         next_action: effective_next.clone(),
         created_at: now.clone(),
+        context: clean_context,
     };
 
     // Build preliminary updated project view for preflight validation, capsule & rendered block
@@ -288,7 +375,8 @@ pub fn handoff_update(
     updated_proj_preview.stale_days = 0;
     updated_proj_preview.stalled = false;
     updated_proj_preview.latest_handoff_summary = Some(summary_joined.clone());
-    updated_proj_preview.latest_client_source = Some(input.client_source);
+    updated_proj_preview.latest_client_source = Some(client_source);
+    updated_proj_preview.client_label = custom_label.clone();
 
     // Pre-validate project sync targets BEFORE mutating STATUS.md, DECISIONS.md, or SQLite
     let preflight_block = render_latest_handoff_block_for_project(
@@ -314,12 +402,7 @@ pub fn handoff_update(
         project.status,
         effective_next.as_deref(),
         &now,
-        Some((
-            &now,
-            input.client_source,
-            &summary_lines,
-            decision.as_deref(),
-        )),
+        Some((&now, &client_label_str, &summary_lines, decision.as_deref())),
     ) {
         restore_markdown();
         return Err(err);
@@ -331,7 +414,7 @@ pub fn handoff_update(
             &project.slug,
             &project.name,
             &now,
-            input.client_source,
+            &client_label_str,
             dec,
         ) {
             restore_markdown();
@@ -385,17 +468,19 @@ pub fn handoff_update(
     let db_res = (|| -> WpResult<ProjectDto> {
         conn.execute(
             "INSERT INTO handoffs (
-                id, project_id, client_source, summary_lines_json, decision, next_action, capsule_text, created_at
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                id, project_id, client_source, client_label, summary_lines_json, decision, next_action, capsule_text, created_at, context_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 handoff_id,
                 project.id,
-                input.client_source.as_str(),
+                client_source.as_str(),
+                custom_label,
                 summary_json,
                 decision,
                 effective_next,
                 capsule,
                 now,
+                context_json,
             ],
         )?;
 
@@ -405,13 +490,15 @@ pub fn handoff_update(
                  last_activity_at = ?2,
                  updated_at = ?2,
                  latest_handoff_summary = ?3,
-                 latest_client_source = ?4
-             WHERE id = ?5",
+                 latest_client_source = ?4,
+                 latest_client_label = ?5
+             WHERE id = ?6",
             params![
                 effective_next,
                 now,
                 summary_joined,
-                input.client_source.as_str(),
+                client_source.as_str(),
+                custom_label,
                 project.id,
             ],
         )?;
@@ -447,14 +534,16 @@ pub fn handoff_update(
                          last_activity_at = ?2,
                          updated_at = ?3,
                          latest_handoff_summary = ?4,
-                         latest_client_source = ?5
-                     WHERE id = ?6",
+                         latest_client_source = ?5,
+                         latest_client_label = ?6
+                     WHERE id = ?7",
                     params![
                         project.next_action,
                         project.last_activity_at,
                         project.updated_at,
                         project.latest_handoff_summary,
                         project.latest_client_source.map(|c| c.as_str()),
+                        project.client_label,
                         project.id,
                     ],
                 );
@@ -480,7 +569,7 @@ pub fn list_recent_handoffs(
 ) -> WpResult<Vec<HandoffDto>> {
     let clamped_limit = limit.clamp(1, 200) as i64;
     let mut stmt = conn.prepare(
-        "SELECT id, project_id, client_source, summary_lines_json, decision, next_action, created_at
+        "SELECT id, project_id, client_source, summary_lines_json, decision, next_action, created_at, client_label, context_json
          FROM handoffs
          WHERE project_id = ?1
          ORDER BY created_at DESC, id DESC
@@ -545,14 +634,26 @@ pub(crate) fn row_to_handoff_dto(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ha
     let client_source = ClientSource::from_db_str(&client_str).unwrap_or(ClientSource::Manual);
     let lines_json: String = row.get(3)?;
     let summary_lines: Vec<String> = serde_json::from_str(&lines_json).unwrap_or_default();
+    let label_raw: Option<String> = row.get(7).unwrap_or(None);
+    let client_label = label_raw
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .filter(|s| s != client_source.as_str());
+    let context_raw: Option<String> = row.get(8).unwrap_or(None);
+    let context = context_raw
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<HandoffContextDto>(raw).ok())
+        .filter(|c| !c.is_empty());
     Ok(HandoffDto {
         id: row.get(0)?,
         project_id: row.get(1)?,
         client_source,
+        client_label,
         summary_lines,
         decision: row.get(4)?,
         next_action: row.get(5)?,
         created_at: row.get(6)?,
+        context,
     })
 }
 
@@ -565,7 +666,8 @@ mod tests {
 
     use crate::dto::common::{ClientSource, ProjectStatus};
     use crate::dto::mcp::{GetProjectContextInput, HandoffUpdateInput};
-    use crate::dto::projects::CreateProjectRequest;
+    use crate::dto::progress::CreateMilestoneRequest;
+    use crate::dto::projects::{CreateProjectRequest, HandoffContextDto, ListProjectsQuery};
     use crate::WpCore;
 
     fn run_git(repo: &Path, args: &[&str]) {
@@ -613,7 +715,7 @@ mod tests {
         })
         .unwrap();
 
-        // First handoff creates managed sync files (AGENTS.md, GEMINI.md, .agents/rules/work-platform.md).
+        // First handoff creates managed sync files (AGENTS.md, GEMINI.md, .agent/rules/work-platform.md).
         core.handoff_update(HandoffUpdateInput {
             project_slug_or_path: "ctx-excl".to_string(),
             summary_lines: vec![
@@ -622,8 +724,9 @@ mod tests {
                 "First handoff line 3".to_string(),
             ],
             next_action: Some("Stage 2".to_string()),
-            client_source: ClientSource::Antigravity,
+            client_source: "antigravity".to_string(),
             decision: None,
+            context: None,
         })
         .unwrap();
         run_git(&repo_dir, &["add", "."]);
@@ -638,8 +741,9 @@ mod tests {
                 "Second handoff line 3".to_string(),
             ],
             next_action: Some("Stage 3".to_string()),
-            client_source: ClientSource::Codex,
+            client_source: "codex".to_string(),
             decision: None,
+            context: None,
         })
         .unwrap();
 
@@ -669,5 +773,116 @@ mod tests {
             .unwrap();
         assert!(dirty_ctx.git_uncommitted_warning.dirty);
         assert_eq!(dirty_ctx.git_uncommitted_warning.changed_files, 1);
+    }
+
+    #[test]
+    fn handoff_context_and_project_latest_session_roundtrip() {
+        let tmp = TempDir::new().unwrap();
+        let data_dir = tmp.path().join("data");
+        let repo_dir = tmp.path().join("repo");
+        std::fs::create_dir_all(&repo_dir).unwrap();
+
+        let core = WpCore::open_with_roots(
+            &data_dir,
+            crate::config::ClientRootsConfig::isolated_empty(),
+        )
+        .unwrap();
+        let proj = core
+            .create_project(CreateProjectRequest {
+                name: "Resume Enrich Proj".to_string(),
+                slug: Some("resume-proj".to_string()),
+                description: None,
+                status: Some(ProjectStatus::InProgress),
+                next_action: Some("Fix failing test".to_string()),
+                local_path: Some(repo_dir.to_string_lossy().into_owned()),
+                quick_commands: Vec::new(),
+            })
+            .unwrap();
+
+        core.create_project_milestone(
+            &proj.id,
+            CreateMilestoneRequest {
+                title: "Open Milestone 1".to_string(),
+                description: None,
+                status: None,
+                sort_order: None,
+            },
+        )
+        .unwrap();
+
+        core.handoff_update(HandoffUpdateInput {
+            project_slug_or_path: proj.slug.clone(),
+            summary_lines: vec![
+                "Paused mid refactor".to_string(),
+                "Unit test still failing on parser".to_string(),
+                "Need follow-up verification".to_string(),
+            ],
+            next_action: Some("Re-run cargo test".to_string()),
+            client_source: "codex".to_string(),
+            decision: None,
+            context: Some(HandoffContextDto {
+                branch: Some("feat/resume-dev".to_string()),
+                last_test_command: Some("cargo test -p wp-core".to_string()),
+                last_test_result: Some("failed (exit 101)".to_string()),
+                changed_files: vec!["src/handoffs.rs".to_string()],
+                session_id: Some("sess-123".to_string()),
+                client: Some("codex".to_string()),
+                sub_path: None,
+            }),
+        })
+        .unwrap();
+
+        let recent = core.list_recent_handoffs(&proj.id, 5).unwrap();
+        assert_eq!(recent.len(), 1);
+        let ctx = recent[0].context.as_ref().expect("context persisted");
+        assert_eq!(ctx.branch.as_deref(), Some("feat/resume-dev"));
+        assert_eq!(
+            ctx.last_test_command.as_deref(),
+            Some("cargo test -p wp-core")
+        );
+
+        let capsule = core.generate_handoff_capsule(&proj.id).unwrap();
+        assert!(capsule.capsule_text.contains("Branch: feat/resume-dev"));
+        assert!(capsule
+            .capsule_text
+            .contains("Last Test: cargo test -p wp-core => failed (exit 101)"));
+        assert!(capsule.line_count <= crate::capsule::MAX_CAPSULE_LINES);
+        assert!(capsule.char_count <= crate::capsule::MAX_CAPSULE_CHARS);
+
+        {
+            let conn = core.conn().unwrap();
+            let canon = repo_dir.to_string_lossy().into_owned();
+            conn.execute(
+                "INSERT INTO sessions (
+                    id, client, external_session_id, title, workspace_path, primary_model,
+                    models_json, skills_used_json, git_branch, message_count, preview,
+                    source_path, source_mtime, source_size, source_sha256, indexed_at, session_updated_at
+                ) VALUES (
+                    's-codex-1', 'codex', 'thr_abc_123', 'Fix parser', ?1, 'gpt-5.4',
+                    '{}', '[]', 'feat/resume-dev', 12, 'snippet',
+                    '/tmp/s.jsonl', 1000, 128, 'sha-codex-1', '2026-12-01T10:00:00Z', '2026-12-01T10:00:00Z'
+                )",
+                rusqlite::params![canon],
+            )
+            .unwrap();
+        }
+
+        let listed = core.list_projects(ListProjectsQuery::default()).unwrap();
+        let enriched = listed.iter().find(|p| p.id == proj.id).unwrap();
+        assert_eq!(enriched.open_milestones_count, 1);
+        let ls = enriched
+            .latest_session
+            .as_ref()
+            .expect("latest_session populated");
+        assert_eq!(ls.client, ClientSource::Codex);
+        assert!(ls.can_direct_resume);
+        assert_eq!(
+            ls.resume_command.as_deref(),
+            Some("codex resume thr_abc_123")
+        );
+        assert!(ls
+            .cd_resume_command
+            .as_deref()
+            .is_some_and(|c| c.contains("codex resume thr_abc_123")));
     }
 }

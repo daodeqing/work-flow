@@ -23,7 +23,7 @@ use crate::projects::{list_projects_raw, normalize_path_key, path_starts_with_bo
 use crate::skill_workbench::list_workbench_skills;
 use crate::usage::collect_model_roi_metrics;
 
-const ANTIGRAVITY_CAP_BYTES: usize = 24 * 1024;
+const ANTIGRAVITY_CAP_BYTES: usize = crate::sync::managed_block::ANTIGRAVITY_MAX_RULE_BYTES;
 
 #[derive(Debug, Clone)]
 pub(crate) struct SessionIntelRow {
@@ -46,6 +46,33 @@ pub(crate) fn load_session_intel_rows(conn: &Connection) -> WpResult<Vec<Session
     load_session_intel_rows_limited(conn, None)
 }
 
+fn map_session_intel_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionIntelRow> {
+    let client_str: String = r.get(1)?;
+    let client = ClientSource::from_db_str(&client_str).unwrap_or(ClientSource::Manual);
+    let models_json: String = r.get(8)?;
+    let skills_json: String = r.get(9)?;
+    let active_hour_i: Option<i64> = r.get(11)?;
+    let msg_cnt: i64 = r.get(5)?;
+    let tok_est: i64 = r.get(12)?;
+    Ok(SessionIntelRow {
+        id: r.get(0)?,
+        client,
+        external_session_id: r.get(2)?,
+        title: r.get(3)?,
+        workspace_path: r.get(4)?,
+        message_count: msg_cnt.max(0) as u32,
+        session_updated_at: r.get(6)?,
+        primary_model: r.get(7)?,
+        models_map: serde_json::from_str(&models_json).unwrap_or_default(),
+        skills_used: serde_json::from_str(&skills_json).unwrap_or_default(),
+        git_branch: r.get(10)?,
+        active_hour: active_hour_i
+            .and_then(|h| u8::try_from(h).ok())
+            .filter(|&h| h < 24),
+        token_estimate: tok_est.max(0) as u64,
+    })
+}
+
 pub(crate) fn load_session_intel_rows_limited(
     conn: &Connection,
     limit: Option<usize>,
@@ -65,39 +92,31 @@ pub(crate) fn load_session_intel_rows_limited(
          ORDER BY COALESCE(session_updated_at, indexed_at) DESC"
     };
     let mut stmt = conn.prepare(sql)?;
-    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SessionIntelRow> {
-        let client_str: String = r.get(1)?;
-        let client = ClientSource::from_db_str(&client_str).unwrap_or(ClientSource::Manual);
-        let models_json: String = r.get(8)?;
-        let skills_json: String = r.get(9)?;
-        let active_hour_i: Option<i64> = r.get(11)?;
-        let msg_cnt: i64 = r.get(5)?;
-        let tok_est: i64 = r.get(12)?;
-        Ok(SessionIntelRow {
-            id: r.get(0)?,
-            client,
-            external_session_id: r.get(2)?,
-            title: r.get(3)?,
-            workspace_path: r.get(4)?,
-            message_count: msg_cnt.max(0) as u32,
-            session_updated_at: r.get(6)?,
-            primary_model: r.get(7)?,
-            models_map: serde_json::from_str(&models_json).unwrap_or_default(),
-            skills_used: serde_json::from_str(&skills_json).unwrap_or_default(),
-            git_branch: r.get(10)?,
-            active_hour: active_hour_i
-                .and_then(|h| u8::try_from(h).ok())
-                .filter(|&h| h < 24),
-            token_estimate: tok_est.max(0) as u64,
-        })
-    };
     if let Some(lim) = limit {
-        let rows = stmt.query_map([lim as i64], map_row)?;
+        let rows = stmt.query_map([lim as i64], map_session_intel_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     } else {
-        let rows = stmt.query_map([], map_row)?;
+        let rows = stmt.query_map([], map_session_intel_row)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+}
+
+pub(crate) fn load_session_intel_rows_since(
+    conn: &Connection,
+    min_updated_at_rfc3339: &str,
+) -> WpResult<Vec<SessionIntelRow>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, client, external_session_id, title, workspace_path, message_count,
+                session_updated_at, primary_model, models_json, skills_used_json,
+                git_branch, active_hour, token_estimate
+         FROM sessions
+         WHERE session_updated_at IS NULL
+            OR length(session_updated_at) < 10
+            OR session_updated_at >= ?1
+         ORDER BY COALESCE(session_updated_at, indexed_at) DESC",
+    )?;
+    let rows = stmt.query_map([min_updated_at_rfc3339], map_session_intel_row)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 /// Pre-normalizes project paths once and memoizes workspace-to-project lookups so
@@ -293,11 +312,24 @@ fn compute_workflow_habits_inner(
         }
     };
     let mut proj_matcher = ProjectPathMatcher::new(projects);
+    let sql_cutoff = (prev_cutoff - Duration::days(2)).to_rfc3339();
     let owned_sessions;
-    let all_sessions: &[SessionIntelRow] = match preloaded_sessions {
+    let mut all_time_by_client: HashMap<ClientSource, u32> = HashMap::new();
+    let scoped_sessions: &[SessionIntelRow] = match preloaded_sessions {
         Some(s) => s,
         None => {
-            owned_sessions = load_session_intel_rows(conn)?;
+            let mut stmt = conn.prepare("SELECT client, COUNT(*) FROM sessions GROUP BY client")?;
+            let rows = stmt.query_map([], |r| {
+                let client_str: String = r.get(0)?;
+                let cnt: i64 = r.get(1)?;
+                Ok((client_str, cnt))
+            })?;
+            for row in rows {
+                let (client_str, cnt) = row?;
+                let client = ClientSource::from_db_str(&client_str).unwrap_or(ClientSource::Manual);
+                *all_time_by_client.entry(client).or_insert(0) += cnt.max(0) as u32;
+            }
+            owned_sessions = load_session_intel_rows_since(conn, &sql_cutoff)?;
             &owned_sessions
         }
     };
@@ -305,10 +337,12 @@ fn compute_workflow_habits_inner(
 
     let mut window_sessions: Vec<&SessionIntelRow> = Vec::new();
     let mut prev_sessions_by_client: HashMap<ClientSource, u32> = HashMap::new();
-    let mut all_time_by_client: HashMap<ClientSource, u32> = HashMap::new();
+    let count_all_time_in_loop = preloaded_sessions.is_some();
 
-    for s in all_sessions {
-        *all_time_by_client.entry(s.client).or_insert(0) += 1;
+    for s in scoped_sessions {
+        if count_all_time_in_loop {
+            *all_time_by_client.entry(s.client).or_insert(0) += 1;
+        }
         let dt = parse_rfc3339_utc(s.session_updated_at.as_deref());
         if let Some(t) = dt {
             if t >= cutoff {
@@ -842,33 +876,42 @@ fn ensure_deterministic_experience_cards(
     if existing_count > 0 || total_sessions == 0 {
         return Ok(());
     }
+    let client_display = |c: ClientSource| match c {
+        ClientSource::Antigravity => "Antigravity",
+        ClientSource::Codex => "Codex",
+        ClientSource::Claude => "Claude Code",
+        ClientSource::T3 => "T3",
+        ClientSource::Cindy => "Cindy",
+        ClientSource::Manual => "手动记录",
+    };
     type ExperienceSeed<'a> = (&'a str, String, String, Vec<String>, Option<String>);
     let now = Utc::now().to_rfc3339();
     let mut seeds: Vec<ExperienceSeed<'_>> = Vec::new();
     if let (Some(c), Some(m)) = (dominant_client, dominant_model) {
+        let c_label = client_display(c);
         seeds.push((
             "routing",
-            format!("Primary stack: {} + {}", c.as_str(), m),
-            format!("Across {total_sessions} recent sessions, {m} on {} is your highest-frequency pairing.", c.as_str()),
-            vec![format!("{total_sessions} sessions indexed")],
+            format!("主力组合：{c_label} + {m}"),
+            format!("最近 {total_sessions} 次会话中，你在 {c_label} 上最高频使用的模型是 {m}。"),
+            vec![format!("已统计 {total_sessions} 次会话")],
             None,
         ));
     }
     if late_night_pct >= 25.0 {
         seeds.push((
             "rhythm",
-            "High late-night coding share".to_string(),
-            format!("{late_night_pct:.1}% of sessions happen between 23:00 and 05:00; consider writing compact handoffs before sleep."),
-            vec![format!("Late-night share: {late_night_pct:.1}%")],
-            Some("Before stopping after 23:00, run handoff_update with exact next verification command.".to_string()),
+            "深夜编码占比较高".to_string(),
+            format!("有 {late_night_pct:.1}% 的会话发生在 22:00–05:00，建议在休息前留一条简短交接记录。"),
+            vec![format!("深夜占比：{late_night_pct:.1}%")],
+            Some("夜间停手前，用 handoff_update 记下明天可直接执行的下一步验证命令。".to_string()),
         ));
     }
     if stalled_cnt > 0 {
         seeds.push((
             "wip",
-            format!("{stalled_cnt} stalled project(s) need triage"),
-            "Close or archive stalled work before starting new incubating threads to keep context crisp.".to_string(),
-            vec![format!("Stalled projects: {stalled_cnt}")],
+            format!("{stalled_cnt} 个停滞项目待整理"),
+            "开启新探索前，建议先收口或归档长期未推进的项目，避免上下文分散。".to_string(),
+            vec![format!("停滞项目：{stalled_cnt} 个")],
             None,
         ));
     }
@@ -876,14 +919,14 @@ fn ensure_deterministic_experience_cards(
         if let Some(ref dm) = top_proj.dominant_model {
             seeds.push((
                 "project_model",
-                format!("{} favors {}", top_proj.project_name, dm),
+                format!("{} 偏爱使用 {}", top_proj.project_name, dm),
                 format!(
-                    "{} of {} sessions on {} used {dm}.",
-                    top_proj.models.first().map(|x| x.sessions).unwrap_or(0),
+                    "项目「{}」最近 {} 次会话中，有 {} 次使用了 {dm}。",
+                    top_proj.project_name,
                     top_proj.total_sessions,
-                    top_proj.project_name
+                    top_proj.models.first().map(|x| x.sessions).unwrap_or(0)
                 ),
-                vec![format!("Project: {}", top_proj.project_slug)],
+                vec![format!("项目：{}", top_proj.project_slug)],
                 None,
             ));
         }
@@ -1265,6 +1308,22 @@ pub fn build_native_resume_command(client: ClientSource, external_id: &str) -> O
         ClientSource::Codex => Some(format!("codex resume {clean}")),
         ClientSource::Claude => Some(format!("claude --resume {clean}")),
         _ => None,
+    }
+}
+
+pub fn build_cd_resume_command(
+    client: ClientSource,
+    external_id: &str,
+    workspace_path: Option<&str>,
+) -> Option<String> {
+    let native = build_native_resume_command(client, external_id)?;
+    let dir = workspace_path.map(str::trim).filter(|s| !s.is_empty());
+    match dir {
+        Some(path) => {
+            let escaped = path.replace('"', "\\\"");
+            Some(format!("cd \"{escaped}\" && {native}"))
+        }
+        None => Some(native),
     }
 }
 

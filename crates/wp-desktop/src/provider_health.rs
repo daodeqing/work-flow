@@ -492,6 +492,228 @@ async fn probe_core_model(
     execute_health_probe(None, client, request).await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RoutingTestProbeRequest {
+    pub(crate) model: String,
+    #[serde(default)]
+    pub(crate) timeout_ms: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RoutingTestProbeResponse {
+    pub(crate) request_id: String,
+    pub(crate) requested_model: String,
+    pub(crate) ok: bool,
+    pub(crate) http_status: u16,
+    pub(crate) latency_ms: u64,
+    pub(crate) failure_stage: Option<String>,
+    pub(crate) error_message: Option<String>,
+    pub(crate) response_model: Option<String>,
+    pub(crate) matched_usage_event: bool,
+    pub(crate) resolved_provider: Option<String>,
+    pub(crate) resolved_account: Option<String>,
+    pub(crate) resolved_model: Option<String>,
+    pub(crate) attempts_count: usize,
+}
+
+fn next_routing_probe_request_id() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("wp-route-test-{nanos}-{seq}")
+}
+
+#[tauri::command]
+pub(crate) async fn probe_routing_test(
+    remote: tauri::State<'_, crate::remote_cpa::RemoteCpaState>,
+    target_revision: Option<u32>,
+    gui_config_state: tauri::State<'_, GuiConfigState>,
+    request: RoutingTestProbeRequest,
+) -> Result<RoutingTestProbeResponse, String> {
+    remote
+        .agent_operation(target_revision, None, async move {
+            let config = gui_config_state.snapshot()?;
+            probe_routing_test_impl(&config, &request.model, request.timeout_ms).await
+        })
+        .await
+}
+
+async fn probe_routing_test_impl(
+    config: &GuiConfigFile,
+    model: &str,
+    timeout_ms: Option<u64>,
+) -> Result<RoutingTestProbeResponse, String> {
+    let model = validate_agent_model(model)?;
+    if config.port == 0 {
+        return Err("Invalid kernel port".to_string());
+    }
+    let outbound_request_id = next_routing_probe_request_id();
+    let tls_enabled =
+        crate::remote_cpa::AGENT_ORIGIN.try_with(|_| ()).is_err() && managed_core_tls_enabled();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(health_probe_timeout(timeout_ms))
+        .danger_accept_invalid_certs(tls_enabled)
+        .build()
+        .map_err(|error| format!("Failed to create routing test client: {error}"))?;
+
+    let url = format!(
+        "{}/v1/chat/completions",
+        managed_core_loopback_origin(config.port)
+    );
+    let payload = serde_json::json!({
+        "model": model,
+        "messages": [{ "role": "user", "content": "ping" }],
+        "max_tokens": 1,
+        "stream": false,
+    })
+    .to_string();
+
+    let started = Instant::now();
+    let response_res = client
+        .post(&url)
+        .header(
+            reqwest::header::AUTHORIZATION,
+            format!("Bearer {}", effective_agent_api_key(config)),
+        )
+        .header(reqwest::header::CONTENT_TYPE, "application/json")
+        .header("x-request-id", &outbound_request_id)
+        .header(reqwest::header::USER_AGENT, APP_USER_AGENT)
+        .body(payload)
+        .send()
+        .await;
+
+    let mut candidate_ids = vec![outbound_request_id.clone()];
+    let (ok, http_status, latency_ms, failure_stage, mut error_message, response_model) =
+        match response_res {
+            Err(err) => {
+                let elapsed = started.elapsed().as_millis().max(1) as u64;
+                let stage = if err.is_timeout() {
+                    "timeout"
+                } else if err.is_connect() {
+                    "connect"
+                } else {
+                    "transport"
+                };
+                (
+                    false,
+                    0u16,
+                    elapsed,
+                    Some(stage.to_string()),
+                    Some(err.to_string()),
+                    None,
+                )
+            }
+            Ok(resp) => {
+                let status = resp.status();
+                let code = status.as_u16();
+                if let Some(hdr_id) = resp
+                    .headers()
+                    .get("x-request-id")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != outbound_request_id)
+                {
+                    candidate_ids.push(hdr_id.to_string());
+                }
+                let body_text = resp.text().await.unwrap_or_default();
+                let elapsed = started.elapsed().as_millis().max(1) as u64;
+                let parsed: Option<serde_json::Value> = serde_json::from_str(&body_text).ok();
+                let resp_model = parsed
+                    .as_ref()
+                    .and_then(|v| v.get("model"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                if status.is_success() {
+                    (true, code, elapsed, None, None, resp_model)
+                } else {
+                    let stage = match code {
+                        401 | 403 => "auth",
+                        429 => "rate_limit",
+                        _ => "upstream_http",
+                    };
+                    let err_detail = parsed
+                        .as_ref()
+                        .and_then(|v| v.pointer("/error/message").or_else(|| v.get("message")))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string)
+                        .or_else(|| {
+                            let t = body_text.trim();
+                            if t.is_empty() {
+                                Some(format!("HTTP {code}"))
+                            } else {
+                                Some(t.chars().take(240).collect())
+                            }
+                        });
+                    (false, code, elapsed, Some(stage.to_string()), err_detail, resp_model)
+                }
+            }
+        };
+
+    let mut matched_trace = None;
+    for attempt_idx in 0..5 {
+        if attempt_idx > 0 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if let Some(trace) = usage::lookup_usage_trace_for_probe(config, &candidate_ids).await {
+            matched_trace = Some(trace);
+            break;
+        }
+    }
+
+    if let Some(trace) = matched_trace {
+        let resolved_model = trace.final_model.or(response_model.clone());
+        Ok(RoutingTestProbeResponse {
+            request_id: trace.request_id,
+            requested_model: model,
+            ok,
+            http_status,
+            latency_ms,
+            failure_stage,
+            error_message,
+            response_model,
+            matched_usage_event: true,
+            resolved_provider: trace.final_provider,
+            resolved_account: trace.final_account,
+            resolved_model,
+            attempts_count: trace.attempts.len(),
+        })
+    } else {
+        if error_message.is_none() && !ok {
+            error_message = Some("测试请求未成功，且未匹配到本地用量事件".to_string());
+        }
+        Ok(RoutingTestProbeResponse {
+            request_id: candidate_ids
+                .last()
+                .cloned()
+                .unwrap_or(outbound_request_id),
+            requested_model: model,
+            ok,
+            http_status,
+            latency_ms,
+            failure_stage,
+            error_message,
+            response_model: response_model.clone(),
+            matched_usage_event: false,
+            resolved_provider: None,
+            resolved_account: None,
+            resolved_model: response_model,
+            attempts_count: 0,
+        })
+    }
+}
+
 fn health_probe_timeout(timeout_ms: Option<u64>) -> Duration {
     Duration::from_millis(timeout_ms.unwrap_or(15_000).clamp(1_000, 120_000))
 }
@@ -522,6 +744,26 @@ fn provider_health_proxy_url<'a>(url: &reqwest::Url, requested: Option<&'a str>,
     }
     let proxy = requested.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(global.trim());
     if proxy.eq_ignore_ascii_case("direct") { "" } else { proxy }
+}
+
+fn format_health_probe_error(prefix: &str, error: &reqwest::Error) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let detail = cause.to_string();
+        if !detail.is_empty() && parts.last().is_none_or(|prev| prev != &detail) {
+            parts.push(detail);
+        }
+        source = cause.source();
+    }
+    let mut message = format!("{prefix}: {}", parts.join(": "));
+    if error.is_timeout() {
+        let lower = message.to_ascii_lowercase();
+        if !lower.contains("timeout") && !lower.contains("timed out") {
+            message.push_str(" (timed out)");
+        }
+    }
+    message
 }
 
 pub(crate) async fn execute_health_probe(
@@ -571,7 +813,7 @@ pub(crate) async fn execute_health_probe(
         .body(request.data.clone())
         .send()
         .await
-        .map_err(|error| format!("Health check request failed: {error}"))?;
+        .map_err(|error| format_health_probe_error("Health check request failed", &error))?;
     let status = response.status();
     if !status.is_success() {
         let detail = response.text().await.unwrap_or_default();
@@ -595,7 +837,8 @@ pub(crate) async fn execute_health_probe(
     let mut stream = response.bytes_stream();
     let mut received = Vec::new();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|error| format!("Failed to read health check stream: {error}"))?;
+        let chunk = chunk
+            .map_err(|error| format_health_probe_error("Failed to read health check stream", &error))?;
         if received.len().saturating_add(chunk.len()) > MAX_PROVIDER_HEALTH_STREAM_BYTES {
             return Err("Health check did not receive the model's first token within the limit".to_string());
         }

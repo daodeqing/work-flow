@@ -1,9 +1,11 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useState,
   type FormEvent,
+  type KeyboardEvent,
 } from 'react';
 import {
   ArrowRight,
@@ -19,7 +21,6 @@ import {
   GitBranch,
   Globe2,
   Layers,
-  Loader2,
   Lock,
   Plus,
   RefreshCw,
@@ -28,8 +29,7 @@ import {
   Sparkles,
   Trash2,
   Wand2,
-} from 'lucide-react';
-import { motion } from 'motion/react';
+} from '../assets/work-flow-action-icons';
 import { hubApi, openExternalUrl } from '../api/client';
 import { InstructionSyncModal } from '../components/InstructionSyncModal';
 import {
@@ -38,8 +38,8 @@ import {
 } from '../components/SkillStudioModal';
 import { CLIENT_BRAND_THEMES } from '../components/StatusBadge';
 import { Button, MorphButton, StretchToggle } from '../components/ui/Button';
-import { LottieEmptyOrbit } from '../components/ui/LottieMicro';
-import { SPRING_PILL_TRANSITION } from '../components/ui/motion';
+import { EmptyState } from '../components/ui/EmptyState';
+import { FormField } from '../components/ui/FormField';
 import { useI18n } from '../i18n';
 import type {
   BatchDeleteSkillItem,
@@ -52,6 +52,7 @@ import type {
   SkillWorkbenchResponse,
 } from '../types/api';
 import { PRIMARY_CLIENT_IDS } from '../utils/projects';
+import './SyncView.css';
 
 export type SyncScope = 'unified' | PrimaryClient;
 
@@ -86,8 +87,8 @@ const CLIENT_METAS: ClientMeta[] = [
   },
   {
     id: 'codex',
-    name: 'ChatGPT (Codex)',
-    shortName: 'ChatGPT',
+    name: 'Codex',
+    shortName: 'Codex',
     fileBadge: 'AGENTS.md',
     zhDesc: '~/.codex/AGENTS.md',
     enDesc: '~/.codex/AGENTS.md',
@@ -109,12 +110,14 @@ const CLIENT_METAS: ClientMeta[] = [
     name: 'T3',
     shortName: 'T3',
     fileBadge: 'T3_INSTRUCTIONS.md',
-    zhDesc: 'T3 指令与技能包',
+    zhDesc: 'T3 导出规则与技能包',
     enDesc: 'T3 bundle',
     accentBar: 'from-[#7C3AED] to-[#A78BFA]',
     softBg: 'radial-gradient(14rem 8rem at 100% 0%, rgb(124 58 237 / 0.11), transparent 70%)',
   },
 ];
+
+const SYNC_SCOPES: SyncScope[] = ['unified', ...CLIENT_METAS.map((client) => client.id)];
 
 const PROMPT_CATEGORIES: { id: string; zh: string; en: string }[] = [
   { id: 'general', zh: '通用风格', en: 'General' },
@@ -176,6 +179,7 @@ export function SyncView({
   onNotice,
 }: SyncViewProps) {
   const { tx, lang, clientLabel } = useI18n();
+  const scopeId = useId();
 
   const [workbench, setWorkbench] = useState<SkillWorkbenchResponse | null>(
     externalWorkbench ?? null,
@@ -228,6 +232,22 @@ export function SyncView({
   const [promptContent, setPromptContent] = useState('');
   const [promptClients, setPromptClients] = useState<ClientSource[]>(PRIMARY_CLIENT_IDS);
   const [savingPrompt, setSavingPrompt] = useState(false);
+
+  const handleScopeKeyboard = (event: KeyboardEvent<HTMLDivElement>) => {
+    const index = SYNC_SCOPES.indexOf(scope);
+    const count = SYNC_SCOPES.length;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowLeft': next = (index + count - 1) % count; break;
+      case 'ArrowRight': next = (index + 1) % count; break;
+      case 'Home': next = 0; break;
+      case 'End': next = count - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    setScope(SYNC_SCOPES[next]);
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+  };
 
   useEffect(() => {
     if (externalWorkbench) {
@@ -923,9 +943,9 @@ export function SyncView({
       className={
         embeddedInEcpa
           ? embeddedDark
-            ? 'wf-embedded-dark space-y-6'
-            : 'wf-embedded-light space-y-6'
-          : 'space-y-6'
+            ? 'wf-sync-view wf-embedded-dark space-y-6'
+            : 'wf-sync-view wf-embedded-light space-y-6'
+          : 'wf-sync-view space-y-6'
       }
     >
       {/* Unified Single-Row Masthead */}
@@ -985,91 +1005,64 @@ export function SyncView({
         </div>
       </div>
 
-      {/* Calm Segmented Scope Switcher (Motion Spring Pill) */}
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div
-          data-testid="skills-scope-switcher"
-          role="tablist"
-          aria-label={tx('管理模式切换', 'Management scope switcher')}
-          className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+      <div
+        data-testid="skills-scope-switcher"
+        role="tablist"
+        aria-label={tx('管理模式切换', 'Management scope switcher')}
+        onKeyDown={handleScopeKeyboard}
+        className="wf-sync-segments"
+      >
+        <Button
+          variant="ghost"
+          size="sm"
+          role="tab"
+          id={`${scopeId}-unified`}
+          aria-controls={`${scopeId}-panel`}
+          aria-selected={scope === 'unified'}
+          tabIndex={scope === 'unified' ? 0 : -1}
+          data-testid="scope-tab-unified"
+          onClick={() => setScope('unified')}
+          leadingIcon={<Globe2 />}
+          className="wf-sync-tab"
         >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={scope === 'unified'}
-            data-testid="scope-tab-unified"
-            onClick={() => {
-              setScope('unified');
-              setConfirmUninstallSlug(null);
-            }}
-            className={`tactile-press relative inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
-              scope === 'unified'
-                ? 'text-[#0F172A]'
-                : 'text-[#475569] hover:text-[#0F172A]'
-            }`}
-          >
-            {scope === 'unified' && (
-              <motion.span
-                layoutId="sync-scope-pill"
-                aria-hidden="true"
-                transition={SPRING_PILL_TRANSITION}
-                className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
-              />
-            )}
-            <span className="relative z-10 inline-flex items-center gap-1.5">
-              <Globe2 className="h-3.5 w-3.5 text-[#2563EB]" />
-              <span>{tx('统一管理', 'Unified')}</span>
-              <span className="rounded-full bg-[#EFF6FF] px-2 py-0.2 text-[11.5px] font-semibold text-[#1D4ED8] tabular-nums">
-                {allSkills.length}
-              </span>
-            </span>
-          </button>
+          <span>{tx('统一管理', 'Unified')}</span>
+          <span className="wf-sync-tab-count">{allSkills.length}</span>
+        </Button>
 
-          {CLIENT_METAS.map((client) => {
-            const active = scope === client.id;
-            const brand = CLIENT_BRAND_THEMES[client.id];
-            const count = skillCountByClient[client.id];
-            return (
-              <button
-                key={client.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`scope-tab-${client.id}`}
-                onClick={() => {
-                  setScope(client.id);
-                  setConfirmUninstallSlug(null);
-                }}
-                className={`tactile-press relative inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[13px] font-semibold ${
-                  active
-                    ? 'text-[#0F172A]'
-                    : 'text-[#475569] hover:text-[#0F172A]'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="sync-scope-pill"
-                    aria-hidden="true"
-                    transition={SPRING_PILL_TRANSITION}
-                    className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
-                  />
-                )}
-                <span className="relative z-10 inline-flex items-center gap-1.5">
-                  <span className={`h-2 w-2 rounded-full shrink-0 ${brand.dotCls}`} />
-                  <span>{client.name}</span>
-                  <span className="text-[11.5px] text-[#526074] tabular-nums">{count}</span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
+        {CLIENT_METAS.map((client) => {
+          const active = scope === client.id;
+          const brand = CLIENT_BRAND_THEMES[client.id];
+          const count = skillCountByClient[client.id];
+          return (
+            <Button
+              key={client.id}
+              variant="ghost"
+              size="sm"
+              role="tab"
+              id={`${scopeId}-${client.id}`}
+              aria-controls={`${scopeId}-panel`}
+              aria-selected={active}
+              tabIndex={active ? 0 : -1}
+              data-testid={`scope-tab-${client.id}`}
+              onClick={() => {
+                setScope(client.id);
+                setConfirmUninstallSlug(null);
+              }}
+              className="wf-sync-tab"
+            >
+              <span aria-hidden="true" className={`h-2 w-2 rounded-full shrink-0 ${brand.dotCls}`} />
+              <span>{client.name}</span>
+              <span className="wf-sync-tab-count">{count}</span>
+            </Button>
+          );
+        })}
       </div>
 
       {/* =====================================================================
           MODE A: UNIFIED CROSS-CLIENT STUDIO (`统一管理`)
          ===================================================================== */}
       {scope === 'unified' ? (
-        <div className="space-y-6">
+        <div className="space-y-6" id={`${scopeId}-panel`} role="tabpanel" aria-labelledby={`${scopeId}-unified`}>
           {/* 4 Live Client Status & Instruction Quick-Jump Cards */}
           <div
             data-testid="sync-client-cards"
@@ -1087,9 +1080,14 @@ export function SyncView({
                 <div
                   key={client.id}
                   data-testid={`sync-client-card-${client.id}`}
-                  onClick={() => setScope(client.id)}
-                  className="surface-card tactile-card-press relative cursor-pointer overflow-hidden rounded-2xl p-5 space-y-3"
+                  className="surface-card tactile-card-press relative overflow-hidden rounded-2xl p-5 space-y-3"
                 >
+                  <Button
+                    variant="ghost"
+                    aria-label={tx(`管理 ${client.name}`, `Manage ${client.name}`)}
+                    onClick={() => setScope(client.id)}
+                    className="wf-sync-card-hit-area"
+                  />
                   <div
                     aria-hidden="true"
                     className={`absolute inset-x-0 top-0 h-[2px] opacity-75 bg-gradient-to-r ${client.accentBar}`}
@@ -1124,7 +1122,7 @@ export function SyncView({
                       {tx('已装技能', 'Skills')}{' '}
                       <strong className="font-semibold text-[#0F172A]">{skillCount}</strong>
                     </span>
-                    <span className="inline-flex items-center gap-1 font-semibold text-[#2563EB]">
+                    <span aria-hidden="true" className="inline-flex items-center gap-1 font-semibold text-[#2563EB]">
                       <span>{tx('独立管理', 'Manage')}</span>
                       <ArrowRight className="h-3 w-3" />
                     </span>
@@ -1143,62 +1141,54 @@ export function SyncView({
               <div className="flex flex-wrap items-center gap-2.5">
                 <Layers className="h-4.5 w-4.5 text-[#2563EB]" />
                 <h2 className="text-[16px] font-semibold text-[#0F172A]">
-                  {tx('技能矩阵', 'Skills Matrix')}
+                  {tx('跨端技能库', 'Skills Library')}
                 </h2>
                 <span className="rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] font-medium text-[#475569] tabular-nums">
                   {filteredUnifiedSkills.length} / {allSkills.length}
                 </span>
+                <span className="text-[11.5px] text-[#64748B]">
+                  {tx('可一键安装到多个 AI 客户端的可复用能力包 (SKILL.md)', 'Reusable capability packs synced across AI clients')}
+                </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                <div className="rubber-search-wrap w-52 sm:w-64">
-                  <Search className="rubber-search-icon pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#526074]" />
+              <div className="wf-sync-registry-actions flex flex-wrap items-center gap-2.5">
+                <div className="wf-field-icon w-full max-w-xs sm:w-64">
+                  <Search />
                   <input
-                    type="text"
+                    type="search"
+                    aria-label={tx('搜索技能', 'Search skills')}
                     data-testid="skills-search-input"
                     value={skillSearch}
                     onChange={(e) => setSkillSearch(e.target.value)}
-                    placeholder={tx('搜索技能…', 'Search skills...')}
-                    className="rubber-input w-full rounded-xl border border-[#D6DCE6] bg-white pl-8.5 pr-3 py-1.5 text-[13px] text-[#0F172A] focus:outline-none"
+                    placeholder={tx('搜索技能…', 'Search skills…')}
+                    className="wf-input"
                   />
                 </div>
 
                 <div
                   role="group"
                   aria-label={tx('筛选技能同步状态', 'Filter skills')}
-                  className="relative inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+                  className="wf-sync-segments"
                 >
                   {(
                     [
                       { id: 'all', zh: '全部', en: 'All' },
                       { id: 'multi', zh: '多端共有', en: 'Multi-Client' },
                       { id: 'single', zh: '仅单端', en: 'Single-Client' },
-                      { id: 'rich', zh: '含子文件', en: 'Subfiles' },
+                      { id: 'rich', zh: '含扩展文件', en: 'Subfiles' },
                     ] as const
                   ).map((f) => {
                     const active = unifiedFilter === f.id;
                     return (
-                      <button
+                      <Button
                         key={f.id}
-                        type="button"
+                        variant="ghost"
+                        size="xs"
                         aria-pressed={active}
                         onClick={() => setUnifiedFilter(f.id)}
-                        className={`tactile-press relative rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                          active
-                            ? 'text-[#0F172A]'
-                            : 'text-[#475569] hover:text-[#0F172A]'
-                        }`}
                       >
-                        {active && (
-                          <motion.span
-                            layoutId="sync-unified-filter-pill"
-                            aria-hidden="true"
-                            transition={SPRING_PILL_TRANSITION}
-                            className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
-                          />
-                        )}
-                        <span className="relative z-10">{tx(f.zh, f.en)}</span>
-                      </button>
+                        {tx(f.zh, f.en)}
+                      </Button>
                     );
                   })}
                 </div>
@@ -1288,23 +1278,35 @@ export function SyncView({
             )}
 
             {filteredUnifiedSkills.length === 0 ? (
-              <div className="rounded-xl border border-[#EEF2F7] bg-[#F8FAFC] p-10 text-center space-y-3">
-                <LottieEmptyOrbit tone="blue" size={48} />
-                <div className="text-[14.5px] font-semibold text-[#0F172A]">
-                  {allSkills.length === 0
-                    ? tx('暂无技能', 'No skills')
-                    : tx('无匹配技能', 'No matches')}
-                </div>
-                <Button
-                  variant="primary"
-                  size="sm"
-                  leadingIcon={<Plus className="h-3.5 w-3.5" />}
-                  onClick={() =>
-                    setSkillModal({ open: true, mode: 'create', defaultClient: null })
-                  }
-                >
-                  {tx('新建技能', 'New Skill')}
-                </Button>
+              <div className="wf-sync-empty pb-4 text-center">
+                <EmptyState
+                  title={allSkills.length === 0 ? tx('暂无技能', 'No skills') : tx('无匹配技能', 'No matches')}
+                  description={allSkills.length === 0
+                    ? tx('创建技能后，可以在多个客户端间同步。', 'Create a skill to sync it across clients.')
+                    : tx('清空关键词和状态筛选后查看全部技能。', 'Clear the query and filters to see every skill.')}
+                  icon={allSkills.length === 0 ? <Layers size={18} /> : <Search size={18} />}
+                />
+                {allSkills.length === 0 ? (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    leadingIcon={<Plus />}
+                    onClick={() => setSkillModal({ open: true, mode: 'create', defaultClient: null })}
+                  >
+                    {tx('新建技能', 'New Skill')}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => {
+                      setSkillSearch('');
+                      setUnifiedFilter('all');
+                    }}
+                  >
+                    {tx('清除筛选', 'Clear filters')}
+                  </Button>
+                )}
               </div>
             ) : (
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
@@ -1316,7 +1318,7 @@ export function SyncView({
                   const shortDesc =
                     sk.description.length > 180
                       ? `${sk.description.slice(0, 180)}…`
-                      : sk.description || tx('查看 SKILL.md', 'View SKILL.md');
+                      : sk.description || tx('点击查看技能说明 (SKILL.md)', 'View SKILL.md');
                   const isSelected = !sk.readonly && selectedUnifiedSlugs.includes(sk.slug);
 
                   return (
@@ -1352,7 +1354,7 @@ export function SyncView({
                               disabled={sk.readonly}
                               checked={isSelected}
                               onChange={() => toggleUnifiedSelect(sk.slug)}
-                              className="h-3.5 w-3.5 rounded border-[#CBD5E1] text-[#2563EB] accent-[#2563EB] disabled:cursor-not-allowed disabled:opacity-45"
+                              className="wf-sync-check"
                             />
                           </label>
                           <div className="min-w-0 flex-1">
@@ -1412,13 +1414,19 @@ export function SyncView({
 
                             if (installed) {
                               return (
-                                <button
+                                <Button
                                   key={cm.id}
-                                  type="button"
+                                  variant="secondary"
+                                  size="xs"
                                   title={tx(
                                     `${cm.shortName} 已安装`,
                                     `In ${cm.shortName}`,
                                   )}
+                                  aria-label={tx(
+                                    `查看 ${cm.shortName} 中的 ${sk.name}`,
+                                    `Inspect ${sk.name} in ${cm.shortName}`,
+                                  )}
+                                  leadingIcon={<Check />}
                                   onClick={() =>
                                     setSkillModal({
                                       open: true,
@@ -1427,42 +1435,44 @@ export function SyncView({
                                       defaultClient: cm.id,
                                     })
                                   }
-                                  className={`tactile-press inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11.5px] font-semibold ${brand.pillCls}`}
+                                  className={`wf-sync-client-chip ${brand.pillCls}`}
                                 >
-                                  <Check className="h-3 w-3 shrink-0" />
-                                  <span>{cm.shortName}</span>
-                                </button>
+                                  {cm.shortName}
+                                </Button>
                               );
                             }
 
                             return (
-                              <button
+                              <Button
                                 key={cm.id}
-                                type="button"
+                                variant="secondary"
+                                size="xs"
                                 data-testid={`quick-sync-${sk.slug}-${cm.id}`}
-                                disabled={busy}
+                                loading={busy}
                                 title={tx(
                                   `同步到 ${cm.shortName}`,
                                   `Add to ${cm.shortName}`,
                                 )}
-                                onClick={() => void handleQuickInstallSkill(sk, cm.id)}
-                                className="tactile-press inline-flex items-center gap-0.5 rounded-full border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
-                              >
-                                {busy ? (
-                                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                ) : (
-                                  <Plus className="h-2.5 w-2.5" />
+                                aria-label={tx(
+                                  `同步 ${sk.name} 到 ${cm.shortName}`,
+                                  `Add ${sk.name} to ${cm.shortName}`,
                                 )}
-                                <span>{cm.shortName}</span>
-                              </button>
+                                leadingIcon={<Plus />}
+                                onClick={() => void handleQuickInstallSkill(sk, cm.id)}
+                                className="wf-sync-client-chip border-dashed"
+                              >
+                                {cm.shortName}
+                              </Button>
                             );
                           })}
                         </div>
 
                         <div className="flex items-center justify-between gap-2">
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost"
+                            size="xs"
                             data-testid={`inspect-skill-${sk.slug}`}
+                            leadingIcon={<FileText />}
                             onClick={() =>
                               setSkillModal({
                                 open: true,
@@ -1471,15 +1481,10 @@ export function SyncView({
                                 defaultClient: null,
                               })
                             }
-                            className="tactile-press inline-flex items-center gap-1 text-[12.5px] font-semibold text-[#2563EB] hover:underline"
+                            className="text-[#2563EB]"
                           >
-                            <FileText className="h-3.5 w-3.5" />
-                            <span>
-                              {sk.readonly
-                                ? tx('查看 SKILL.md', 'Inspect')
-                                : tx('编辑', 'Edit')}
-                            </span>
-                          </button>
+                            {sk.readonly ? tx('查看说明', 'Inspect') : tx('编辑', 'Edit')}
+                          </Button>
 
                           {missingCount > 0 && (
                             <MorphButton
@@ -1506,47 +1511,38 @@ export function SyncView({
             className="surface-card relative overflow-hidden rounded-2xl p-5 space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Wand2 className="h-4.5 w-4.5 text-[#059669]" />
                 <h2 className="text-[16px] font-semibold text-[#0F172A]">
-                  {tx('个人指令与片段', 'Instructions & Snippets')}
+                  {tx('个人规则与常用指令', 'Instructions & Snippets')}
                 </h2>
+                <span className="text-[11.5px] text-[#64748B]">
+                  {tx('告诉 AI 客户端你的长期偏好和编码规范', 'Personal preferences & coding rules for AI clients')}
+                </span>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
+                <div className="wf-sync-segments" role="group" aria-label={tx('指令视图', 'Instructions view')}>
                   {(
                     [
-                      { id: 'files', label: tx('指令文件', 'Files') },
+                      { id: 'files', label: tx('规则文件', 'Files') },
                       {
                         id: 'snippets',
-                        label: tx(`片段 (${sharedPrompts.length})`, `Snippets (${sharedPrompts.length})`),
+                        label: tx(`常用片段 (${sharedPrompts.length})`, `Snippets (${sharedPrompts.length})`),
                       },
                     ] as const
                   ).map((item) => {
                     const active = instructionsTab === item.id;
                     return (
-                      <button
+                      <Button
                         key={item.id}
-                        type="button"
+                        variant="ghost"
+                        size="xs"
                         aria-pressed={active}
                         onClick={() => setInstructionsTab(item.id)}
-                        className={`tactile-press relative rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                          active
-                            ? 'text-[#0F172A]'
-                            : 'text-[#475569] hover:text-[#0F172A]'
-                        }`}
                       >
-                        {active && (
-                          <motion.span
-                            layoutId="sync-instructions-tab-pill"
-                            aria-hidden="true"
-                            transition={SPRING_PILL_TRANSITION}
-                            className="pointer-events-none absolute inset-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)]"
-                          />
-                        )}
-                        <span className="relative z-10">{item.label}</span>
-                      </button>
+                        {item.label}
+                      </Button>
                     );
                   })}
                 </div>
@@ -1556,6 +1552,7 @@ export function SyncView({
                     data-testid="new-prompt-btn"
                     variant="accent"
                     size="xs"
+                    aria-expanded={showPromptForm && !editingPromptId}
                     leadingIcon={<Plus className="h-3 w-3" />}
                     onClick={() => {
                       if (showPromptForm && !editingPromptId) {
@@ -1644,66 +1641,72 @@ export function SyncView({
                   <form
                     data-testid="prompt-editor-form"
                     onSubmit={handleSavePrompt}
-                    className="panel-enter rounded-xl border border-[#C4B5FD] bg-[#FAF8FF] p-3.5 space-y-3"
+                    className="panel-enter wf-sync-edit-form space-y-3 p-4"
                   >
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
-                      <input
-                        type="text"
-                        data-testid="prompt-name-input"
-                        value={promptName}
-                        onChange={(e) => setPromptName(e.target.value)}
-                        placeholder={tx('片段名称', 'Snippet name')}
-                        className="rubber-input sm:col-span-8 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-[13px] focus:outline-none"
-                      />
-                      <select
-                        aria-label={tx('分类', 'Category')}
-                        value={promptCategory}
-                        onChange={(e) => setPromptCategory(e.target.value)}
-                        className="sm:col-span-4 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-[13px] font-medium text-[#0F172A] focus:outline-none"
-                      >
-                        {PROMPT_CATEGORIES.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {lang === 'zh' ? c.zh : c.en}
-                          </option>
-                        ))}
-                      </select>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-[2fr_1fr]">
+                      <FormField label={tx('片段名称', 'Snippet name')}>
+                        {(attrs) => (
+                          <input
+                            {...attrs}
+                            type="text"
+                            data-testid="prompt-name-input"
+                            value={promptName}
+                            onChange={(e) => setPromptName(e.target.value)}
+                            className="wf-input"
+                          />
+                        )}
+                      </FormField>
+                      <FormField label={tx('分类', 'Category')}>
+                        {(attrs) => (
+                          <select
+                            {...attrs}
+                            value={promptCategory}
+                            onChange={(e) => setPromptCategory(e.target.value)}
+                            className="wf-input"
+                          >
+                            {PROMPT_CATEGORIES.map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {tx(c.zh, c.en)}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </FormField>
                     </div>
 
-                    <textarea
-                      rows={3}
-                      data-testid="prompt-content-input"
-                      value={promptContent}
-                      onChange={(e) => setPromptContent(e.target.value)}
-                      placeholder={tx('规则片段内容…', 'Snippet content...')}
-                      className="rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[13px] text-[#0F172A] focus:outline-none"
-                    />
+                    <FormField label={tx('规则片段内容', 'Snippet content')}>
+                      {(attrs) => (
+                        <textarea
+                          {...attrs}
+                          rows={3}
+                          data-testid="prompt-content-input"
+                          value={promptContent}
+                          onChange={(e) => setPromptContent(e.target.value)}
+                          className="wf-input"
+                        />
+                      )}
+                    </FormField>
 
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {CLIENT_METAS.map((c) => {
-                          const active = promptClients.includes(c.id);
-                          const brand = CLIENT_BRAND_THEMES[c.id];
-                          return (
-                            <button
-                              key={c.id}
-                              type="button"
-                              onClick={() =>
-                                setPromptClients((prev) =>
-                                  prev.includes(c.id)
-                                    ? prev.filter((x) => x !== c.id)
-                                    : [...prev, c.id],
-                                )
-                              }
-                              className={`tactile-press inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold ${
-                                active
-                                  ? brand.pillCls
-                                  : 'border-[#DCE4F0] bg-white text-[#94A3B8]'
-                              }`}
-                            >
-                              <span>{c.shortName}</span>
-                            </button>
-                          );
-                        })}
+                      <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={tx('适用客户端', 'Target clients')}>
+                        {CLIENT_METAS.map((c) => (
+                          <Button
+                            key={c.id}
+                            variant="secondary"
+                            size="xs"
+                            aria-pressed={promptClients.includes(c.id)}
+                            className="wf-sync-client-chip"
+                            onClick={() =>
+                              setPromptClients((prev) =>
+                                prev.includes(c.id)
+                                  ? prev.filter((x) => x !== c.id)
+                                  : [...prev, c.id],
+                              )
+                            }
+                          >
+                            {c.shortName}
+                          </Button>
+                        ))}
                       </div>
 
                       <div className="flex items-center gap-2">
@@ -1726,11 +1729,12 @@ export function SyncView({
                 )}
 
                 {sharedPrompts.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#F8FAFD] p-6 text-center space-y-1.5">
-                    <Sparkles className="mx-auto h-5 w-5 text-[#7C3AED]" />
-                    <div className="text-[13px] font-semibold text-[#0F172A]">
-                      {tx('暂无片段', 'No snippets')}
-                    </div>
+                  <div className="wf-sync-empty">
+                    <EmptyState
+                      title={tx('暂无片段', 'No snippets')}
+                      description={tx('把经常用的规则保存成片段，方便重复使用。', 'Save a rule you use often as a reusable snippet.')}
+                      icon={<Sparkles size={18} />}
+                    />
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -1792,7 +1796,12 @@ export function SyncView({
            MODE B: PER-CLIENT DEDICATED STUDIO (`Antigravity` | `ChatGPT` | `Claude` | `T3`)
            =================================================================== */
         activeClientMeta && (
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch">
+          <div
+            className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch"
+            id={`${scopeId}-panel`}
+            role="tabpanel"
+            aria-labelledby={`${scopeId}-${scope}`}
+          >
             {/* Left Pane: Live Personal Instructions Editor for THIS Client */}
             <section
               data-testid="client-instruction-panel"
@@ -1824,7 +1833,7 @@ export function SyncView({
                   </div>
                 </div>
 
-                <span className="text-[12px] font-medium text-[#526074] tabular-nums shrink-0">
+                  <span id={`${scopeId}-character-count`} className="text-[12px] font-medium text-[#526074] tabular-nums shrink-0">
                   {formatCharBadge((draftByClient[activeClientMeta.id] ?? '').length, lang)}
                 </span>
               </div>
@@ -1832,6 +1841,8 @@ export function SyncView({
               <textarea
                 rows={16}
                 data-testid="client-instruction-editor"
+                aria-label={tx(`编辑 ${activeClientMeta.name} 个人指令`, `Edit ${activeClientMeta.name} personal instructions`)}
+                aria-describedby={`${scopeId}-character-count`}
                 value={draftByClient[activeClientMeta.id] ?? ''}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1842,7 +1853,7 @@ export function SyncView({
                   `编写 ${activeClientMeta.shortName} 指令（${activeClientMeta.fileBadge}）…`,
                   `Edit ${activeClientMeta.shortName} (${activeClientMeta.fileBadge})...`,
                 )}
-                className="editorial-prose rubber-input min-h-[260px] flex-1 w-full resize-none rounded-xl border border-[#D6DCE6] bg-[#FAFBFD] px-4 py-3 text-[13.5px] text-[#0F172A] focus:bg-white focus:outline-none"
+                className="wf-input wf-sync-editor editorial-prose px-4 py-3 text-[13.5px]"
               />
 
               <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pt-0.5">
@@ -1875,7 +1886,7 @@ export function SyncView({
                     <MorphButton
                       variant="accent"
                       size="sm"
-                      idleLabel={tx('复制汇总包', 'Copy Bundle')}
+                      idleLabel={tx('复制完整规则包', 'Copy Bundle')}
                       loadingLabel={tx('复制中', 'Copy...')}
                       successLabel={tx('已复制', 'Copied')}
                       idleIcon={<Copy className="h-3.5 w-3.5" />}
@@ -1940,17 +1951,18 @@ export function SyncView({
                 </Button>
               </div>
 
-              <div className="rubber-search-wrap">
-                <Search className="rubber-search-icon pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#526074]" />
+              <div className="wf-field-icon">
+                <Search />
                 <input
-                  type="text"
+                  type="search"
+                  aria-label={tx(`筛选 ${activeClientMeta.shortName} 技能`, `Filter ${activeClientMeta.shortName} skills`)}
                   value={skillSearch}
                   onChange={(e) => setSkillSearch(e.target.value)}
                   placeholder={tx(
                     `筛选 ${activeClientMeta.shortName} 技能…`,
                     `Filter ${activeClientMeta.shortName}...`,
                   )}
-                  className="rubber-input w-full rounded-xl border border-[#D6DCE6] bg-white pl-8.5 pr-3 py-1.5 text-[13px] text-[#0F172A] focus:outline-none"
+                  className="wf-input"
                 />
               </div>
 
@@ -2041,34 +2053,47 @@ export function SyncView({
                 )}
 
               {clientScopedSkills.length === 0 ? (
-                <div className="rounded-xl border border-[#EEF2F7] bg-[#F8FAFC] p-8 text-center space-y-3">
-                  <FileCode2 className="mx-auto h-6 w-6 text-[#526074]" />
-                  <div className="text-[14px] font-semibold text-[#0F172A]">
-                    {tx('暂无技能', 'No skills')}
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-2">
-                    <Button
-                      variant="primary"
-                      size="xs"
-                      leadingIcon={<Plus className="h-3 w-3" />}
-                      onClick={() =>
-                        setSkillModal({
-                          open: true,
-                          mode: 'create',
-                          defaultClient: activeClientMeta.id,
-                        })
-                      }
-                    >
-                      {tx('新建技能', 'New Skill')}
-                    </Button>
+                <div className="wf-sync-empty pb-4 text-center">
+                  <EmptyState
+                    title={skillSearch.trim() ? tx('无匹配技能', 'No matches') : tx('暂无技能', 'No skills')}
+                    description={skillSearch.trim()
+                      ? tx('清空关键词以查看该客户端的全部技能。', 'Clear the query to see all skills for this client.')
+                      : tx('可以新建技能，或从统一库同步。', 'Create a skill or sync one from the unified library.')}
+                    icon={skillSearch.trim() ? <Search size={18} /> : <FileCode2 size={18} />}
+                  />
+                  {skillSearch.trim() ? (
                     <Button
                       variant="secondary"
                       size="xs"
-                      onClick={() => setScope('unified')}
+                      onClick={() => setSkillSearch('')}
                     >
-                      {tx('从统一库同步', 'From Unified')}
+                      {tx('清除搜索', 'Clear search')}
                     </Button>
-                  </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-center gap-2">
+                      <Button
+                        variant="primary"
+                        size="xs"
+                        leadingIcon={<Plus />}
+                        onClick={() =>
+                          setSkillModal({
+                            open: true,
+                            mode: 'create',
+                            defaultClient: activeClientMeta.id,
+                          })
+                        }
+                      >
+                        {tx('新建技能', 'New Skill')}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => setScope('unified')}
+                      >
+                        {tx('从统一库同步', 'From Unified')}
+                      </Button>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className="flex-1 min-h-0 divide-y divide-[#EEF2F7] overflow-y-auto pr-1">
@@ -2101,7 +2126,7 @@ export function SyncView({
                             disabled={locReadonly}
                             checked={isClientSelected}
                             onChange={() => toggleClientSelect(sk.slug)}
-                            className="mt-1 h-3.5 w-3.5 shrink-0 rounded border-[#CBD5E1] text-[#2563EB] accent-[#2563EB] disabled:cursor-not-allowed disabled:opacity-45"
+                            className="wf-sync-check mt-1"
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5">
@@ -2136,20 +2161,21 @@ export function SyncView({
                               const pillKey = `${sk.slug}:${oc}`;
                               const busy = Boolean(syncingPills[pillKey]);
                               return (
-                                <button
+                                <Button
                                   key={oc}
-                                  type="button"
-                                  disabled={busy}
-                                  onClick={() => void handleQuickInstallSkill(sk, oc)}
-                                  className="tactile-press inline-flex items-center gap-0.5 rounded-full border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] hover:border-[#2563EB] hover:text-[#1D4ED8]"
-                                >
-                                  {busy ? (
-                                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                                  ) : (
-                                    <Plus className="h-2.5 w-2.5" />
+                                  variant="secondary"
+                                  size="xs"
+                                  loading={busy}
+                                  leadingIcon={<Plus />}
+                                  aria-label={tx(
+                                    `同步 ${sk.name} 到 ${clientLabel(oc)}`,
+                                    `Add ${sk.name} to ${clientLabel(oc)}`,
                                   )}
-                                  <span>{clientLabel(oc)}</span>
-                                </button>
+                                  onClick={() => void handleQuickInstallSkill(sk, oc)}
+                                  className="wf-sync-client-chip border-dashed"
+                                >
+                                  {clientLabel(oc)}
+                                </Button>
                               );
                             })}
                             {otherClients.length === 0 && (

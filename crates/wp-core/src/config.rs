@@ -885,15 +885,13 @@ fn discover_windows_cpa_process_dirs(out: &mut Vec<PathBuf>) {
 
 #[cfg(windows)]
 fn discover_windows_cpa_muicache_dirs(out: &mut Vec<PathBuf>) {
-    use std::os::windows::process::CommandExt;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let output = match std::process::Command::new("reg")
+    let mut cmd = std::process::Command::new("reg");
+    crate::git::configure_background_command(&mut cmd);
+    let output = match cmd
         .args([
             "query",
             r"HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
         ])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
     {
         Ok(out) if out.status.success() => out,

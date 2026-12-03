@@ -679,11 +679,6 @@ button.oauth-account-count:focus-visible {
   border-color: var(--border-hover);
 }
 
-.usage-records-page .usage-filter-item:focus-within {
-  border-color: var(--border-hover);
-  box-shadow: none;
-}
-
 .usage-records-page .usage-filter-item .select-menu-trigger:focus,
 .usage-records-page .usage-filter-item .select-menu-trigger:focus-visible {
   outline: none;
@@ -843,41 +838,93 @@ button.oauth-account-count:focus-visible {
   font-weight: 500;
 }
 
-/* 11. Buttons Polish */
+/* Shared controls. Custom themes inherit their own accent and contrast. */
+:root {
+  --ecpa-control-accent: var(--color-accent);
+  --ecpa-control-accent-hover: var(--color-accent-strong);
+  --ecpa-control-accent-text: var(--primary-contrast);
+  --ecpa-control-focus: var(--color-accent);
+  --ecpa-control-selected: color-mix(in srgb, var(--ecpa-control-focus) 11%, var(--color-surface));
+  --ecpa-control-selected-hover: color-mix(in srgb, var(--ecpa-control-focus) 16%, var(--color-surface));
+  --ecpa-control-selected-border: color-mix(in srgb, var(--ecpa-control-focus) 40%, var(--color-border-default));
+  accent-color: var(--ecpa-control-accent);
+}
+
+:root[data-theme-id='light'] {
+  --ecpa-control-accent: var(--wf-control-blue, #2158d4);
+  --ecpa-control-accent-hover: var(--wf-control-blue-hover, #194bbd);
+  --ecpa-control-focus: var(--wf-focus-ring, #2b62d6);
+}
+
+:root[data-theme-id='dark'] {
+  --ecpa-control-accent: #2456c3;
+  --ecpa-control-accent-hover: #2a61d7;
+  --ecpa-control-accent-text: #fff;
+  --ecpa-control-focus: #a2c1ff;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--ecpa-control-focus) 25%, var(--color-surface));
+  color: var(--color-text-primary);
+}
+
+.primary-button,
+.icon-button:not(.quiet, .danger, .copied, .ghost) {
+  border-color: var(--theme-primary-button-border, var(--ecpa-control-accent));
+  background: var(--theme-primary-button-background, var(--ecpa-control-accent));
+  color: var(--theme-primary-button-text, var(--ecpa-control-accent-text));
+}
+
 .primary-button {
   border-radius: var(--radius-md);
-  font-weight: 500;
-  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: var(--shadow-xs);
+}
+
+.primary-button:hover:not(:disabled, [aria-disabled='true']),
+.icon-button:not(.quiet, .danger, .copied, .ghost):hover:not(:disabled, [aria-disabled='true']) {
+  border-color: var(--theme-primary-button-hover-border, var(--ecpa-control-accent-hover));
+  background: var(--theme-primary-button-hover-background, var(--ecpa-control-accent-hover));
+}
+
+.primary-button:active:not(:disabled, [aria-disabled='true']),
+.icon-button:not(.quiet, .danger, .copied, .ghost):active:not(:disabled, [aria-disabled='true']) {
+  background: color-mix(in srgb, var(--theme-primary-button-hover-background, var(--ecpa-control-accent-hover)) 89%, var(--theme-primary-button-text, var(--ecpa-control-accent-text)));
 }
 
 .secondary-button {
   background: var(--bg-primary);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--color-border-strong);
   color: var(--text-secondary);
   border-radius: var(--radius-md);
-  font-weight: 500;
-  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out);
 }
 
-.secondary-button:hover:not(:disabled) {
-  background: var(--bg-tertiary);
-  border-color: var(--border-primary);
+.secondary-button:hover:not(:disabled, [aria-disabled='true']),
+.icon-button.quiet:hover:not(:disabled, [aria-disabled='true'], .danger, .copied, .ghost) {
+  background: var(--bg-hover);
+  border-color: var(--color-border-hover);
   color: var(--text-primary);
+}
+
+.secondary-button:active:not(:disabled, [aria-disabled='true'], .ghost),
+.icon-button.quiet:active:not(:disabled, [aria-disabled='true'], .danger, .copied, .ghost) {
+  background: var(--color-surface-active);
 }
 
 .danger-button {
   background: var(--button-danger-soft-bg, var(--color-danger-subtle));
   border: 1px solid var(--button-danger-soft-border, var(--color-danger-border));
-  color: var(--button-danger-soft-text);
+  color: var(--color-danger-text);
   border-radius: var(--radius-md);
-  font-weight: 500;
-  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out);
 }
 
-.danger-button:hover:not(:disabled) {
-  background: var(--button-danger-hover-bg, var(--color-danger));
-  border-color: var(--button-danger-hover-border, var(--color-danger));
-  color: var(--button-danger-hover-text, var(--color-text-on-accent));
+.danger-button:hover:not(:disabled, [aria-disabled='true']) {
+  background: color-mix(in srgb, var(--color-danger) 14%, var(--bg-card));
+  border-color: var(--color-danger-border);
+}
+
+.danger-button:active:not(:disabled, [aria-disabled='true']) {
+  background: color-mix(in srgb, var(--color-danger) 20%, var(--bg-card));
 }
 
 /* A confirmation is the last step before an irreversible action, so its destructive choice is solid. */
@@ -886,6 +933,14 @@ button.oauth-account-count:focus-visible {
   border-color: var(--button-danger-hover-border, var(--color-danger));
   color: var(--button-danger-hover-text, var(--color-text-on-accent));
 }
+
+.app-confirm-dialog .danger-button:hover:not(:disabled, [aria-disabled='true']) {
+  background: color-mix(in srgb, var(--button-danger-hover-bg, var(--color-danger)) 91%, #000);
+}
+
+.app-confirm-dialog .danger-button:active:not(:disabled, [aria-disabled='true']) {
+  background: color-mix(in srgb, var(--button-danger-hover-bg, var(--color-danger)) 83%, #000);
+}
 :root :is(.secondary-button, .danger-button, .icon-button).ghost {
   border-color: transparent;
   background: transparent;
@@ -893,18 +948,15 @@ button.oauth-account-count:focus-visible {
   box-shadow: none;
 }
 
-:root :is(.secondary-button, .danger-button, .icon-button).ghost:hover:not(:disabled) {
+:root :is(.secondary-button, .danger-button, .icon-button).ghost:hover:not(:disabled, [aria-disabled='true']) {
   border-color: transparent;
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-:root :is(.secondary-button, .danger-button, .icon-button).ghost.danger {
-  color: var(--error-color);
-}
-
-:root :is(.secondary-button, .danger-button, .icon-button).ghost.danger:hover:not(:disabled) {
-  color: var(--error-color);
+:root :is(.secondary-button, .danger-button, .icon-button).ghost.danger,
+:root :is(.secondary-button, .danger-button, .icon-button).ghost.danger:hover:not(:disabled, [aria-disabled='true']) {
+  color: var(--color-danger-text);
 }
 
 /* Quota Progress Bar Polish */
@@ -947,23 +999,42 @@ button.oauth-account-count:focus-visible {
   background: transparent;
 }
 
-:is(.icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger) {
-  transition: background-color var(--motion-fast) ease, border-color var(--motion-fast) ease, color var(--motion-fast) ease, box-shadow var(--motion-fast) ease, transform var(--motion-fast) var(--ease-out);
+:is(.primary-button, .secondary-button, .danger-button, .icon-button, .link-button) {
+  transition:
+    background-color var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    transform var(--motion-fast) var(--ease-out);
 }
 
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  :is(.primary-button, .secondary-button, .danger-button, .btn, .btn-primary, .btn-secondary, .btn-danger):not(:disabled, [aria-disabled='true'], .ghost):hover {
-    transform: translateY(-1px);
-  }
+:is(.primary-button, .secondary-button, .danger-button, .icon-button):not(:disabled, [aria-disabled='true']):active {
+  transform: scale(0.985);
 }
 
-:is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger):not(:disabled, [aria-disabled='true']):active {
-  transform: scale(0.98);
+:is(.primary-button, .secondary-button, .danger-button, .icon-button, .link-button):is(:disabled, [aria-disabled='true']) {
+  cursor: not-allowed;
+  opacity: 0.58;
+  box-shadow: none;
+}
+
+button[aria-busy='true'] {
+  cursor: progress;
 }
 
 :is(button, input, textarea, select):focus-visible {
-  outline: 2px solid var(--ui-focus-ring);
-  outline-offset: 1px;
+  outline: 2px solid var(--ecpa-control-focus);
+  outline-offset: 2px;
+}
+
+:root .select-menu-trigger:focus-visible {
+  border-color: var(--ecpa-control-focus);
+  outline: 2px solid var(--ecpa-control-focus);
+  outline-offset: 2px;
+}
+
+:root .select-menu-trigger[aria-invalid='true'] {
+  border-color: var(--color-danger-text);
+  outline-color: var(--color-danger-text);
 }
 
 :where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), textarea) {
@@ -975,8 +1046,20 @@ button.oauth-account-count:focus-visible {
 }
 
 :where(input, textarea)::placeholder {
-  color: var(--text-placeholder);
+  color: var(--color-text-muted);
   opacity: 1;
+}
+
+:where(input:not([type='checkbox'], [type='radio'], [type='range'], [type='file'], [type='color']), textarea) {
+  caret-color: var(--ecpa-control-focus);
+}
+
+:is(.config-dialog-text-input, .config-network-input, input.input, textarea.input)[aria-invalid='true'] {
+  border-color: var(--color-danger-text);
+}
+
+:is(.config-dialog-text-input, .config-network-input, input.input, textarea.input)[aria-invalid='true']:focus-visible {
+  outline-color: var(--color-danger-text);
 }
 
 .ecpa-page-stage {
@@ -1146,19 +1229,24 @@ button.oauth-account-count:focus-visible {
 
   .real-quota-track span,
   [role='radiogroup'] > button,
-  :is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger),
+  :is(.primary-button, .secondary-button, .danger-button, .icon-button, .link-button),
   :where(input, textarea) {
     transition: none;
   }
 
   [role='radiogroup'] > button:active:not(:disabled),
-  :is(.primary-button, .secondary-button, .danger-button, .icon-button, .btn, .btn-primary, .btn-secondary, .btn-ghost, .btn-danger):not(:disabled, [aria-disabled='true']):active {
+  :is(.primary-button, .secondary-button, .danger-button, .icon-button):not(:disabled, [aria-disabled='true']):active {
     transform: none;
   }
 }
 
 @media (forced-colors: active) {
   .empty-state-icon { border-color: CanvasText; }
+
+  :is(button, input, textarea, select):focus-visible,
+  :root .select-menu-trigger:focus-visible {
+    outline-color: Highlight;
+  }
 }
 
 @media (max-width: 900px) {

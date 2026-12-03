@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { Grid3x3, LayoutDashboard, Rows3 } from 'lucide-react';
+import { Grid3x3, LayoutDashboard, Rows3 } from '../../assets/work-flow-action-icons';
 import { SegmentedControl } from './SegmentedControl';
 import { useI18n } from '../i18n';
 import { stackQuotaColumns } from '../services/quotaLayout';

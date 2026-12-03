@@ -18,6 +18,10 @@ const MIGRATION_0010_SQL: &str = include_str!("../migrations/0010_github_integra
 const MIGRATION_0011_SQL: &str = include_str!("../migrations/0011_workflow_intelligence.sql");
 const MIGRATION_0012_SQL: &str = include_str!("../migrations/0012_sessions_perf_indexes.sql");
 const MIGRATION_0013_SQL: &str = include_str!("../migrations/0013_pipeline_orchestration.sql");
+const MIGRATION_0014_SQL: &str = include_str!("../migrations/0014_workflows.sql");
+const MIGRATION_0015_SQL: &str = include_str!("../migrations/0015_workflow_sync_batches.sql");
+const MIGRATION_0016_SQL: &str =
+    include_str!("../migrations/0016_commit_verifications_and_handoff_context.sql");
 
 pub fn open_connection(db_path: &Path) -> WpResult<Connection> {
     if let Some(parent) = db_path.parent() {
@@ -244,6 +248,45 @@ pub fn run_migrations(conn: &Connection) -> WpResult<()> {
             let now = Utc::now().to_rfc3339();
             conn.execute(
                 "INSERT INTO schema_migrations(version, name, applied_at) VALUES (13, '0013_pipeline_orchestration', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m16: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 14",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m16 == 0 {
+            conn.execute_batch(MIGRATION_0014_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (14, '0014_workflows', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m17: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 15",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m17 == 0 {
+            conn.execute_batch(MIGRATION_0015_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (15, '0015_workflow_sync_batches', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m18: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 16",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m18 == 0 {
+            conn.execute_batch(MIGRATION_0016_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (16, '0016_commit_verifications_and_handoff_context', ?1)",
                 [now],
             )?;
         }

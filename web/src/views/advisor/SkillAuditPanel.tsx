@@ -13,12 +13,13 @@ import {
   Square,
   Star,
   WifiOff,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { openExternalUrl } from '../../api/client';
 import { intelligenceApi } from '../../api/intelligence';
 import { SkillSparkline, skillTrendBadge } from '../../components/EvidenceCapsules';
 import { ClientSourceBadge } from '../../components/StatusBadge';
-import { Button } from '../../components/ui/Button';
+import { Button, IconButton } from '../../components/ui/Button';
+import { EmptyState } from '../../components/ui/EmptyState';
 import { useI18n } from '../../i18n';
 import type {
   ClientSource,
@@ -301,21 +302,24 @@ export function SkillAuditPanel({
         <section className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[14px] font-semibold text-[#0F172A]">
-              {tx('Skills 全景体检', 'Skills Health Summary')}
+              {tx('技能全景体检', 'Skills Health Summary')}
             </h2>
             <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-medium text-[#475569] tabular-nums">
               <span>
                 {safeNum(audit.total_skills)} {tx('个技能', 'skills')}
               </span>
               <span>
-                · {safeNum(audit.core_skills)} {tx('高频', 'core')}
+                · {safeNum(audit.core_skills)} {tx('常用', 'core')}
               </span>
-              <span>
-                · {safeNum(audit.unused_skills)} {tx('未用', 'unused')}
+              <span title={tx('长期未被调用的技能', 'Skills rarely or never triggered')}>
+                · {safeNum(audit.unused_skills)} {tx('长期未用', 'unused')}
               </span>
               {safeNum(audit.drift_count) > 0 && (
-                <span className="text-[#92400E]">
-                  · {safeNum(audit.drift_count)} {tx('漂移', 'drift')}
+                <span
+                  title={tx('各 AI 客户端之间版本不一致或未全部安装', 'Inconsistent or missing across clients')}
+                  className="text-[#92400E]"
+                >
+                  · {safeNum(audit.drift_count)} {tx('多端未同步', 'drift')}
                 </span>
               )}
               <span>· ~{totalDescTokens} tok</span>
@@ -353,24 +357,31 @@ export function SkillAuditPanel({
         </section>
 
         <section className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-2.5">
-          <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
-            {tx('Skill 触发词模拟 (Dry-Run)', 'Trigger Dry-Run Simulator')}
-          </h3>
+          <div className="space-y-0.5">
+            <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
+              {tx('技能触发测试（模拟演练）', 'Trigger Simulator')}
+            </h3>
+            <div className="text-[11px] text-[#64748B]">
+              {tx('输入一句任务描述，提前看会命中哪几个技能，不会实际执行', 'Preview which skills match a prompt without executing anything')}
+            </div>
+          </div>
           <form onSubmit={(e) => void handleSimulateTrigger(e)} className="flex flex-wrap gap-2">
             <input
               type="text"
+              aria-label={tx('模拟任务描述', 'Example task for the simulator')}
               value={triggerPrompt}
               onChange={(e) => setTriggerPrompt(e.target.value)}
               placeholder={tx(
-                '输入一句话任务，测试会命中哪个 Skill…',
+                '输入一句话任务，测试会命中哪个技能…',
                 'Test prompt against skills...',
               )}
-              className="min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1 text-[12px]"
+              className="wf-input min-w-[min(100%,10rem)] flex-1"
             />
             <select
+              aria-label={tx('模拟客户端', 'Client for the simulation')}
               value={triggerClient}
               onChange={(e) => setTriggerClient(e.target.value as ClientSource | '')}
-              className="rounded-lg border border-[#D6DCE6] bg-white px-2 py-1 text-[12px]"
+              className="wf-input w-auto max-w-full"
             >
               <option value="">{tx('全部端', 'All clients')}</option>
               <option value="antigravity">Antigravity</option>
@@ -415,7 +426,7 @@ export function SkillAuditPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#0F172A]">
               <Flame className="h-3.5 w-3.5 text-[#D97706]" />
-              <span>{tx('启动税 Top-5 消耗大户 (Boot Tax)', 'Top-5 Boot Tax Offenders')}</span>
+              <span>{tx('每次对话加载体积 Top-5', 'Top-5 Preload Size')}</span>
             </div>
             <span className="text-[11.5px] text-[#64748B] tabular-nums">
               {tx(`总描述开销 ~${totalDescTokens} tok`, `Total desc ~${totalDescTokens} tok`)}
@@ -435,46 +446,38 @@ export function SkillAuditPanel({
                     ? 'bg-[#D97706]'
                     : 'bg-[#2563EB]';
               return (
-                <div
+                <Button
                   key={offender.slug}
-                  role="button"
-                  tabIndex={0}
+                  variant="subtle"
+                  size="sm"
+                  aria-pressed={isSelected}
+                  title={`${offender.name} (~${tokens} tok)`}
                   onClick={() => setFilterQ(isSelected ? '' : offender.slug)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      setFilterQ(isSelected ? '' : offender.slug);
-                    }
-                  }}
-                  className={`rounded-xl border p-2.5 space-y-1.5 cursor-pointer transition-colors ${
-                    isSelected
-                      ? 'border-[#2563EB] bg-[#EFF6FF]/60'
-                      : 'border-[#E3E8F0] bg-[#FAFBFD] hover:border-[#93C5FD]'
-                  }`}
+                  className="grid w-full min-w-0 justify-stretch gap-1.5 p-2.5 text-left"
                 >
-                  <div className="flex items-center justify-between gap-1.5">
+                  <span className="flex min-w-0 items-center justify-between gap-1.5">
                     <span className="text-[11.5px] font-semibold text-[#0F172A] truncate">
-                      #{idx + 1} {offender.name}
+                      #{idx + 1} {offender.name.length > 26 ? `${offender.name.slice(0, 25)}…` : offender.name}
                     </span>
                     <span className="shrink-0 font-mono text-[11px] font-semibold text-[#92400E] tabular-nums">
                       {sharePct.toFixed(1)}%
                     </span>
-                  </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
-                    <div
-                      className={`h-full rounded-full ${barColor}`}
+                  </span>
+                  <span aria-hidden="true" className="block h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0]">
+                    <span
+                      className={`block h-full rounded-full ${barColor}`}
                       style={{ width: `${Math.max(4, Math.round(sharePct))}%` }}
                     />
-                  </div>
-                  <div className="flex items-center justify-between text-[10.5px] text-[#64748B] tabular-nums">
+                  </span>
+                  <span className="flex items-center justify-between text-[10.5px] font-normal text-[#64748B] tabular-nums">
                     <span className="font-mono">~{tokens} tok</span>
                     {offender.lint.exceeds_antigravity_cap && (
                       <span className="text-[#BE123C] font-semibold">
                         {tx('超限', 'Over cap')}
                       </span>
                     )}
-                  </div>
-                </div>
+                  </span>
+                </Button>
               );
             })}
           </div>
@@ -489,16 +492,16 @@ export function SkillAuditPanel({
             {(
               [
                 ['all', tx('全部', 'All'), filterCounts.all],
-                ['core', tx('核心', 'Core'), filterCounts.core],
-                ['idle', tx('吃灰', 'Idle'), filterCounts.idle],
-                ['drift', tx('漂移', 'Drift'), filterCounts.drift],
-                ['overlap', tx('冲突', 'Overlap'), filterCounts.overlap],
+                ['core', tx('常用', 'Core'), filterCounts.core],
+                ['idle', tx('长期未用', 'Idle'), filterCounts.idle],
+                ['drift', tx('多端未同步', 'Drift'), filterCounts.drift],
+                ['overlap', tx('触发重叠', 'Overlap'), filterCounts.overlap],
               ] as [SkillFilterKind, string, number][]
             ).map(([key, label, count]) => (
               <Button
                 key={key}
                 size="xs"
-                variant={filterKind === key ? 'primary' : 'secondary'}
+                aria-pressed={filterKind === key}
                 onClick={() => setFilterKind(key)}
               >
                 {label} {count}
@@ -541,14 +544,15 @@ export function SkillAuditPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[180px] flex-1 max-w-sm">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#94A3B8]" />
+          <div className="wf-field-icon min-w-[min(100%,11rem)] max-w-sm flex-1">
+            <Search aria-hidden="true" />
             <input
-              type="text"
+              type="search"
+              aria-label={tx('搜索技能', 'Search skills')}
               value={filterQ}
               onChange={(e) => setFilterQ(e.target.value)}
-              placeholder={tx('筛选 Skill 名称 / slug / topic…', 'Filter skills or topics...')}
-              className="w-full rounded-lg border border-[#D6DCE6] bg-white py-1.5 pl-8 pr-2.5 text-[12.5px]"
+              placeholder={tx('搜索技能名称或关键词…', 'Filter skills or topics...')}
+              className="wf-input"
             />
           </div>
 
@@ -557,11 +561,11 @@ export function SkillAuditPanel({
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as SkillSortKey)}
-              className="rounded-lg border border-[#D6DCE6] bg-white px-2 py-1 text-[12px] text-[#0F172A]"
+              className="wf-input w-auto"
             >
               <option value="score">{tx('综合分', 'Score')}</option>
               <option value="usage">{tx('30d活跃', '30d Usage')}</option>
-              <option value="tokens">{tx('Token税', 'Token Tax')}</option>
+              <option value="tokens">{tx('加载体积', 'Preload Size')}</option>
               <option value="stars">Stars</option>
             </select>
           </label>
@@ -574,8 +578,12 @@ export function SkillAuditPanel({
 
       {/* 4. Skill Cards Grid */}
       {visibleSkills.length === 0 ? (
-        <div className="surface-card rounded-2xl border border-dashed border-[#CBD5E1] p-6 text-center text-[12.5px] text-[#64748B]">
-          {tx('当前筛选条件下没有匹配的 Skill。', 'No skills match the current filter.')}
+        <div className="surface-card rounded-2xl">
+          <EmptyState
+            title={tx('没有匹配的技能', 'No matching skills')}
+            description={tx('可以更换关键词或筛选条件。', 'Try a different search term or filter.')}
+            icon={<Search size={18} />}
+          />
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
@@ -622,17 +630,20 @@ export function SkillAuditPanel({
                         <span
                           title={
                             s.lint.missing_clients.length > 0
-                              ? `${tx('缺失端:', 'Missing:')} ${s.lint.missing_clients.join(', ')}`
+                              ? `${tx('以下客户端尚未安装:', 'Missing on:')} ${s.lint.missing_clients.join(', ')}`
                               : undefined
                           }
                           className="rounded-full border border-[#FCD34D] bg-[#FEF3C7] px-2 py-0.5 text-[10.5px] font-medium text-[#92400E]"
                         >
-                          {tx('缺端', 'Drift')}
+                          {tx('部分端未装', 'Drift')}
                         </span>
                       )}
                       {isOverlap && (
-                        <span className="rounded-full border border-[#FED7AA] bg-[#FFF7ED] px-2 py-0.5 text-[10.5px] font-medium text-[#C2410C]">
-                          {tx('冲突', 'Overlap')}
+                        <span
+                          title={tx('与其他技能描述相似，容易误触发', 'Similar description to another skill')}
+                          className="rounded-full border border-[#FED7AA] bg-[#FFF7ED] px-2 py-0.5 text-[10.5px] font-medium text-[#C2410C]"
+                        >
+                          {tx('描述重叠', 'Overlap')}
                         </span>
                       )}
                       {rep?.github_archived && (
@@ -688,7 +699,7 @@ export function SkillAuditPanel({
                         }))
                       }
                     >
-                      {tx(`Lint (${lintWarnings.length})`, `Lint (${lintWarnings.length})`)}
+                      {tx(`规范提醒 (${lintWarnings.length})`, `Checks (${lintWarnings.length})`)}
                     </Button>
                   )}
                 </div>
@@ -699,10 +710,10 @@ export function SkillAuditPanel({
                     <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-[#92400E]">
                       <span className="inline-flex items-center gap-1">
                         <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                        <span>{tx('静态检查告警', 'Static Lint Warnings')}</span>
+                        <span>{tx('格式与规范检查提醒', 'Skill Format Warnings')}</span>
                       </span>
                       <span className="tabular-nums text-[11px]">
-                        Lint {Math.round(safeNum(s.lint.lint_score))}/100
+                        {tx('规范评分', 'Score')} {Math.round(safeNum(s.lint.lint_score))}/100
                       </span>
                     </div>
                     <ul className="space-y-1 text-[#475569] list-disc list-inside">
@@ -836,22 +847,21 @@ export function SkillAuditPanel({
                             <span className="font-mono truncate max-w-[160px]">
                               {sr.full_name}
                             </span>
-                            <span className="text-[#64748B] tabular-nums">
-                              ★{formatCompactCount(sr.stars)}
+                            <span className="inline-flex items-center gap-0.5 text-[#64748B] tabular-nums">
+                              <Star aria-hidden="true" size={11} />
+                              {formatCompactCount(sr.stars)}
                             </span>
-                            <button
-                              type="button"
-                              aria-label={tx('复制命令', 'Copy cmd')}
+                            <IconButton
+                              size="xs"
+                              label={tx('复制安装命令', 'Copy install command')}
+                              icon={<Copy />}
                               title={`npx skills add ${sr.full_name}`}
                               onClick={() =>
                                 void navigator.clipboard
                                   ?.writeText(`npx skills add ${sr.full_name}`)
                                   .then(() => onNotice(tx('已复制安装命令', 'Copied install cmd')))
                               }
-                              className="inline-flex items-center text-[#2563EB] hover:text-[#1D4ED8]"
-                            >
-                              <Copy className="h-3 w-3" />
-                            </button>
+                            />
                           </div>
                         ))}
                       </div>
@@ -874,6 +884,7 @@ export function SkillAuditPanel({
                   <Button
                     size="xs"
                     variant="ghost"
+                    aria-expanded={isEditing}
                     onClick={() => {
                       if (isEditing) {
                         setEditingSlug(null);
@@ -909,20 +920,22 @@ export function SkillAuditPanel({
                   <div className="rounded-xl border border-[#CBD5E1] bg-[#FAFBFD] p-2.5 space-y-2 text-[12px]">
                     <div className="flex flex-wrap items-center gap-2">
                       <select
+                        aria-label={tx('技能评分', 'Skill rating')}
                         value={ratingDraft}
                         onChange={(e) => setRatingDraft(Number(e.target.value))}
-                        className="rounded border border-[#D6DCE6] bg-white px-2 py-1"
+                        className="wf-input w-auto"
                       >
                         {[5, 4, 3, 2, 1].map((n) => (
                           <option key={n} value={n}>
-                            ★ {n}
+                            {tx(`${n} 星`, `${n} stars`)}
                           </option>
                         ))}
                       </select>
                       <select
+                        aria-label={tx('使用建议', 'Review verdict')}
                         value={verdictDraft}
                         onChange={(e) => setVerdictDraft(e.target.value)}
-                        className="rounded border border-[#D6DCE6] bg-white px-2 py-1"
+                        className="wf-input w-auto"
                       >
                         <option value="keep">{tx('主力保留', 'Keep')}</option>
                         <option value="tune">{tx('需调优', 'Tune')}</option>
@@ -930,19 +943,21 @@ export function SkillAuditPanel({
                       </select>
                       <input
                         type="text"
+                        aria-label={tx('技能仓库', 'Skill repository')}
                         value={repoDraft}
                         onChange={(e) => setRepoDraft(e.target.value)}
                         placeholder="owner/repo"
-                        className="min-w-0 flex-1 rounded border border-[#D6DCE6] bg-white px-2 py-1 font-mono"
+                        className="wf-input min-w-[min(100%,10rem)] flex-1 font-mono"
                       />
                     </div>
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
+                        aria-label={tx('个人使用备注', 'Personal notes')}
                         value={notesDraft}
                         onChange={(e) => setNotesDraft(e.target.value)}
                         placeholder={tx('个人使用备注 / 触发踩坑记录…', 'Personal notes...')}
-                        className="min-w-0 flex-1 rounded border border-[#D6DCE6] bg-white px-2 py-1"
+                        className="wf-input min-w-0 flex-1"
                       />
                       <Button
                         size="xs"

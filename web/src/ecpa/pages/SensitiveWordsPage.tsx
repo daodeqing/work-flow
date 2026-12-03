@@ -1,5 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { Check, Download, Plus, RefreshCw, ShieldAlert } from 'lucide-react';
+import { Check, Download, Plus, RefreshCw, ShieldAlert } from '../../assets/work-flow-action-icons';
 import { Dialog } from '../components/Dialog';
 import { SettingsHelp } from '../components/SettingsHelp';
 import { useConfirmation } from '../components/ConfirmationDialog';

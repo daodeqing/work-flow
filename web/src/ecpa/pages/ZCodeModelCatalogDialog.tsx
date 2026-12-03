@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Check, LoaderCircle, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
+import { Check, LoaderCircle, RotateCcw, Search, SlidersHorizontal, X } from "../../assets/work-flow-action-icons";
 import { Dialog } from "../components/Dialog";
 import { Switch } from "../components/Switch";
 import { Checkbox } from "../components/Checkbox";

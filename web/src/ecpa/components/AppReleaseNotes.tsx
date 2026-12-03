@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { ChevronDown, ExternalLink, FileText } from 'lucide-react';
+import { ChevronDown, ExternalLink, FileText } from '../../assets/work-flow-action-icons';
 import Markdown from 'react-markdown';
 import type { AppUpdateInfo } from '../appUpdate';
 import { useI18n } from '../i18n';

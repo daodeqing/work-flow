@@ -2695,7 +2695,16 @@ pub(crate) fn read_codex_asar_version(path: &Path) -> Option<String> {
 
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn windows_powershell_single_quoted_literal(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "''"))
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        out.push(ch);
+        if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
 }
 
 #[cfg(target_os = "windows")]
@@ -3253,7 +3262,12 @@ fn read_agent_version_with_process_group(
     #[cfg(not(target_os = "windows"))]
     let mut command = Command::new(path);
 
-    command.arg("--version");
+    command
+        .arg("--version")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env("DISABLE_AUTOUPDATER", "1")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env("NO_UPDATE_NOTIFIER", "1");
     configure_background_command(&mut command);
     configure_agent_command_environment(&mut command, home, path).ok()?;
     let output = command_output_with_timeout_and_process_group(

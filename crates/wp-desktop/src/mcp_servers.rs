@@ -586,6 +586,41 @@ pub(crate) fn sync_mcp_server_to_openclaw(id: String) -> Result<String, String> 
     sync_mcp_server_to_openclaw_config(&server, &config_path)
 }
 
+#[tauri::command]
+pub(crate) async fn probe_mcp_server(
+    id: String,
+    confirm_workspace_exec: Option<bool>,
+) -> Result<wp_core::dto::intelligence::McpProbeResultDto, String> {
+    let servers = read_servers()?;
+    let server = servers
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| format!("MCP server with id '{id}' not found"))?;
+
+    let target = wp_core::mcp_inventory::McpProbeTarget {
+        item: wp_core::dto::intelligence::McpInventoryItemDto {
+            id: server.id.clone(),
+            name: server.name.clone(),
+            client: "ecpa".to_string(),
+            scope: "global".to_string(),
+            transport: server.transport.clone(),
+            command: server.command.clone(),
+            args: server.args.clone(),
+            url: server.url.clone(),
+            env_keys: server.env.keys().cloned().collect(),
+            config_path: mcp_servers_file_path()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            project_id: None,
+        },
+        env: server.env,
+        headers: server.headers,
+        working_dir: None,
+    };
+
+    Ok(wp_hub::mcp_probe::execute_mcp_probe(&target, confirm_workspace_exec.unwrap_or(true)).await)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

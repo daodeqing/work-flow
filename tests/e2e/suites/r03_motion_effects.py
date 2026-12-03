@@ -97,24 +97,21 @@ def t2_r03_03(ctx: TestContext) -> None:
 
 
 def t2_r03_04(ctx: TestContext) -> None:
-    """M3 packages (three, @types/three, konva, shifty) present in package.json, pnpm-lock.yaml & vite manualChunks."""
+    """M3 packages (konva, shifty) present in package.json, pnpm-lock.yaml & vite manualChunks."""
     web_dir = ctx.config.repo_root / "web"
     pkg = json.loads((web_dir / "package.json").read_text(encoding="utf-8"))
     deps = pkg.get("dependencies", {})
-    dev_deps = pkg.get("devDependencies", {})
-    all_pkgs = {**deps, **dev_deps}
-    for name in ("three", "konva", "shifty"):
+    for name in ("konva", "shifty"):
         assert name in deps, f"web/package.json dependencies missing M3 library {name!r}"
-    assert "@types/three" in all_pkgs, "web/package.json missing @types/three"
 
     lock_txt = (web_dir / "pnpm-lock.yaml").read_text(encoding="utf-8")
-    for name in ("three", "konva", "shifty"):
+    for name in ("konva", "shifty"):
         assert f"{name}:" in lock_txt or f"/{name}@" in lock_txt or f"'{name}'" in lock_txt, (
             f"web/pnpm-lock.yaml missing lock entry for {name!r} (frozen-lockfile parity)"
         )
 
     vite_txt = (web_dir / "vite.config.ts").read_text(encoding="utf-8")
-    for name in ("three", "konva", "shifty"):
+    for name in ("konva", "shifty"):
         assert name in vite_txt, f"web/vite.config.ts manualChunks missing chunk-split for {name!r}"
 
 
@@ -140,6 +137,6 @@ def get_tier2_tests() -> list[TestCase]:
         TestCase("T2-R03-01", 2, "R03", "Rapid 2x tab-switching stress test without stale overlays or opacity traps", ["hub", "ui", "playwright", "workspace"], t2_r03_01),
         TestCase("T2-R03-02", 2, "R03", "All 4 modal Escape dismissals complete within <= 400ms without backdrops", ["hub", "ui", "playwright", "workspace"], t2_r03_02),
         TestCase("T2-R03-03", 2, "R03", "Responsive chart/canvas containment at 1440x900, 960x640, and 390x844", ["hub", "ui", "playwright", "workspace"], t2_r03_03),
-        TestCase("T2-R03-04", 2, "R03", "M3 libraries (three, konva, shifty) parity in package.json, pnpm-lock & vite chunks", [], t2_r03_04),
+        TestCase("T2-R03-04", 2, "R03", "M3 libraries (konva, shifty) parity in package.json, pnpm-lock & vite chunks", [], t2_r03_04),
         TestCase("T2-R03-05", 2, "R03", "WebGL disabled context simulation falls back cleanly with zero errors", ["hub", "ui", "playwright", "workspace"], t2_r03_05),
     ]

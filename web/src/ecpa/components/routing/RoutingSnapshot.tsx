@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Pause, Play } from 'lucide-react';
+import { Activity, Pause, Play } from '../../../assets/work-flow-action-icons';
 import { useI18n } from '../../i18n';
 import { usePrivacyMask } from '../../privacy';
 import { SelectMenu } from '../SelectMenu';
+import { UsageRequestTraceDrawer } from '../UsageRequestTraceDrawer';
 import { routingDestinationId, routingRecordId, type buildLiveRouting } from '../../services/usageRouting';
 import { changeRoutingDisplay, LATEST_ROUTING_FOCUS, orderedRoutingRecords, resolveRoutingFocus, type RoutingDisplay, type RoutingFocus } from '../../services/usageRoutingView';
 import type { UsageRecord } from '../../services/usage';
@@ -17,12 +18,13 @@ export function RoutingSnapshot({ view, packets, now, paused = false, onTogglePa
   onTogglePause?: () => void; updated?: number | null; error?: string; cooldownError?: boolean; truncated?: boolean;
   initialFocus?: RoutingFocus; display?: RoutingDisplay; onDisplayChange?: (display: RoutingDisplay) => void;
 }) {
-  const { t, formatNumber, formatDate } = useI18n();
+  const { t, locale, formatNumber, formatDate } = useI18n();
   const privacy = usePrivacyMask();
   const [savedDisplay, saveDisplay] = useRoutingDisplay();
   const display = controlledDisplay || savedDisplay;
   const updateDisplay = onDisplayChange || saveDisplay;
   const [focus, setFocus] = useState<RoutingFocus>(initialFocus);
+  const [traceRequestId, setTraceRequestId] = useState<string | null>(null);
   const selection = resolveRoutingFocus(focus, view.records);
   const record = selection.record;
   const records = orderedRoutingRecords(view.records);
@@ -45,6 +47,7 @@ export function RoutingSnapshot({ view, packets, now, paused = false, onTogglePa
   const credential = record ? target?.name || record.source_display || record.provider : '';
   const outcome = record ? t(record.canceled ? 'routing.recordCanceled' : record.failed ? 'routing.recordFailed' : 'routing.recordSucceeded') : '';
   const identity = record?.request_id || (record ? routingRecordId(record) : '');
+  const traceId = record?.request_id?.trim();
   const safeIdentity = identity && /^[A-Za-z0-9_.:-]{1,128}$/.test(identity) && !/^(?:sk-|AIza|gh[pousr]_|Bearer)/i.test(identity) ? identity : '—';
   return (
     <section className={`panel surface-panel live-routing-panel${paused ? ' paused' : ''}${error ? ' has-error' : ''}`} aria-label={t('routing.live')}>
@@ -81,10 +84,27 @@ export function RoutingSnapshot({ view, packets, now, paused = false, onTogglePa
       {record || selection.expired ? <div className="routing-request-context" aria-label={t('routing.selectedRecord')}>
         {record ? <>
           <div className="routing-request-identity"><strong>{clientName(record)}</strong><span>{privacy.text(requested)}{response && response !== requested ? ` → ${privacy.text(response)}` : ''}</span><span>{privacy.text(credential)}{record.provider && credential !== record.provider ? ` · ${privacy.text(record.provider)}` : ''}</span></div>
-          <div className="routing-request-facts"><span className={record.failed && !record.canceled ? 'routing-row-failures' : ''}>{outcome}{record.failure_status ? ` · HTTP ${record.failure_status}` : ''}</span><span>{formatNumber(Math.round(record.latency_ms))} ms</span><time dateTime={record.timestamp}>{formatDate(record.timestamp, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time><span className="routing-request-id">{t('routing.recordId')}: {privacy.enabled ? privacy.identifier(safeIdentity) : safeIdentity}</span></div>
+          <div className="routing-request-facts">
+            <span className={record.failed && !record.canceled ? 'routing-row-failures' : ''}>{outcome}{record.failure_status ? ` · HTTP ${record.failure_status}` : ''}</span>
+            <span>{formatNumber(Math.round(record.latency_ms))} ms</span>
+            <time dateTime={record.timestamp}>{formatDate(record.timestamp, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
+            <span className="routing-request-id">{t('routing.recordId')}: {privacy.enabled ? privacy.identifier(safeIdentity) : safeIdentity}</span>
+            {traceId ? (
+              <button
+                type="button"
+                className="routing-text-button"
+                aria-haspopup="dialog"
+                onClick={() => setTraceRequestId(traceId)}
+              >
+                <Activity size={14} aria-hidden="true" />
+                {locale.startsWith('zh') ? '追踪请求' : 'Trace request'}
+              </button>
+            ) : null}
+          </div>
         </> : <span>{t('routing.recordExpired')}</span>}
       </div> : null}
       {updated != null || truncated ? <footer>{updated != null ? <span>{t('routing.updated', { time: formatDate(updated, { hour: '2-digit', minute: '2-digit', second: '2-digit' }) })}</span> : null}{truncated ? <span>{t('routing.truncated')}</span> : null}</footer> : null}
+      <UsageRequestTraceDrawer requestId={traceRequestId} onClose={() => setTraceRequestId(null)} />
     </section>
   );
 }

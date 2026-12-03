@@ -13,7 +13,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import { Download, RefreshCw } from '../assets/work-flow-action-icons';
 import { getCurrentLocale, translate, useI18n } from './i18n';
 import { Dialog } from './components/Dialog';
 import { Checkbox } from './components/Checkbox';
@@ -53,17 +53,18 @@ const idleTask: AppUpdateTask = {
 
 const AppUpdateContext = createContext<AppUpdateContextValue | null>(null);
 
-export function AppUpdateProvider({ children, enabled = true }: { children: ReactNode; enabled?: boolean }) {
+export function AppUpdateProvider({ children, enabled = false }: { children: ReactNode; enabled?: boolean }) {
   const [info, setInfo] = useState<AppUpdateInfo | null>(null);
   const [task, setTask] = useState<AppUpdateTask>(idleTask);
   const [error, setError] = useState('');
   const [checking, setChecking] = useState(false);
   const [installOffer, setInstallOffer] = useState<AppUpdateInfo | null>(null);
-  const confirmOpen = installOffer !== null;
+  const confirmOpen = enabled && installOffer !== null;
   const startupCheckStarted = useRef(false);
   const checkSequence = useRef(0);
 
   const check = useCallback(async () => {
+    if (!enabled) return;
     const sequence = ++checkSequence.current;
     setChecking(true);
     setError('');
@@ -88,7 +89,7 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
     } finally {
       if (sequence === checkSequence.current) setChecking(false);
     }
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -126,39 +127,42 @@ export function AppUpdateProvider({ children, enabled = true }: { children: Reac
 
   const install = useCallback(async (preserveCore = false) => {
     setInstallOffer(null);
-    if (!installOffer?.installAvailable || !installOffer.autoUpdateSupported) return;
+    if (!enabled || !installOffer?.installAvailable || !installOffer.autoUpdateSupported) return;
     setError('');
     try {
       await startAppUpdate(preserveCore, installOffer.updateChannel, installOffer.latestVersion);
     } catch (nextError) {
       setError(String(nextError));
     }
-  }, [installOffer]);
+  }, [enabled, installOffer]);
 
   const cancel = useCallback(async () => {
+    if (!enabled) return;
     setError('');
     try {
       await cancelAppUpdate();
     } catch (nextError) {
       setError(String(nextError));
     }
-  }, []);
+  }, [enabled]);
 
   const value = useMemo<AppUpdateContextValue>(() => ({
-    info,
-    task,
-    error,
-    checking,
-    installOffer,
+    info: enabled ? info : null,
+    task: enabled ? task : idleTask,
+    error: enabled ? error : '',
+    checking: enabled ? checking : false,
+    installOffer: enabled ? installOffer : null,
     confirmOpen,
-    hasUpdate: Boolean(info?.updateAvailable),
-    processing: task.running,
+    hasUpdate: enabled && Boolean(info?.updateAvailable),
+    processing: enabled && task.running,
     check,
-    requestInstall: (offer) => setInstallOffer(offer),
+    requestInstall: (offer) => {
+      if (enabled) setInstallOffer(offer);
+    },
     dismissConfirm: () => setInstallOffer(null),
     install,
     cancel,
-  }), [cancel, check, checking, confirmOpen, error, info, install, installOffer, task]);
+  }), [cancel, check, checking, confirmOpen, enabled, error, info, install, installOffer, task]);
 
   return <AppUpdateContext.Provider value={value}>{children}</AppUpdateContext.Provider>;
 }

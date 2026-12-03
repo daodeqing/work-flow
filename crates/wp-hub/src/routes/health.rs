@@ -53,5 +53,7 @@ pub fn hub_event_name(event: &HubEvent) -> &'static str {
         HubEvent::SessionIndexed { .. } => "session_indexed",
         HubEvent::WatcherSynced { .. } => "watcher_synced",
         HubEvent::SessionReplyDetected { .. } => "session_reply_detected",
+        HubEvent::WorkflowUpdated { .. } => "workflow_updated",
+        HubEvent::RegistryUpdated { .. } => "registry_updated",
     }
 }

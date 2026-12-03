@@ -4,16 +4,9 @@ import type {
   BatchDeleteSkillsResponse,
   ClientInstructionDto,
   ClientSource,
-  ContextHealthDto,
   CreateIdeaRequest,
   CreateProjectRequest,
   CreatePromptPresetRequest,
-  DiscoverSkillsResponse,
-  ExportChangelogResponse,
-  GitSnapshotDto,
-  GitStatusDto,
-  GitWipResponse,
-  GitWipRollbackResponse,
   GitHubAccountStatusDto,
   GitHubAuthOptionsDto,
   GitHubAutoMatchResponse,
@@ -21,20 +14,16 @@ import type {
   GitHubPrDetailDto,
   GitHubRepoItemDto,
   GlobalAnalyticsDto,
-  GlobalRulesDto,
   GlobalShippedPulseDto,
   HandoffCapsuleDto,
-  HandoffDto,
   HandoffUpdateInput,
   HandoffUpdateOutput,
   HealthResponse,
   IdeaDto,
   ImportProjectsRequest,
   ImportProjectsResult,
-  ImportSkillsResponse,
   IncubateIdeaRequest,
   IncubateIdeaResponse,
-  IndexSessionsResponse,
   InstructionsOverviewResponse,
   ManagedSkillItemDto,
   McpActionResponse,
@@ -42,18 +31,13 @@ import type {
   MilestoneStatus,
   MobileOverviewResponse,
   OpenDirResponse,
-  OutputReviewCardDto,
   ProjectAnalyticsDto,
   ProjectDiscoveryResult,
   ProjectDto,
   ProjectMilestoneDto,
   ProjectProgressDetailDto,
-  PromoteKnowledgeRequest,
-  PromoteKnowledgeResponse,
   PromptPresetDto,
   RelaySyncResultDto,
-  SessionDetailDto,
-  SessionSearchResponse,
   SkillDetailDto,
   SkillMutationResponse,
   SkillSubfileDetailDto,
@@ -61,7 +45,6 @@ import type {
   SkillWorkbenchResponse,
   SlimContextResponse,
   StartGitHubOAuthRequest,
-  SyncApplyResponse,
   SyncInstructionsRequest,
   SyncInstructionsResponse,
   SyncPreviewResponse,
@@ -73,7 +56,6 @@ import type {
   UpdatePromptPresetRequest,
   UpdateSettingsRequest,
   UpsertSkillRequest,
-  UsageSummaryDto,
   WatcherStatusDto,
   WebhookIdeaRequest,
   WebhookIdeaResponse,
@@ -245,75 +227,6 @@ export async function requestJson<T>(
   return (await response.json()) as T;
 }
 
-function parseDownloadFilename(
-  contentDisposition: string | null,
-  fallbackFilename: string,
-): string {
-  let candidate = '';
-  if (contentDisposition) {
-    const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(contentDisposition);
-    if (utf8Match?.[1]) {
-      try {
-        candidate = decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''));
-      } catch {
-        candidate = utf8Match[1].trim();
-      }
-    }
-    if (!candidate) {
-      const asciiMatch = /filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s]+)/i.exec(
-        contentDisposition,
-      );
-      candidate = (asciiMatch?.[1] || asciiMatch?.[2] || '').trim();
-    }
-  }
-  const clean = candidate.replace(/[\\/:*?"<>|]/g, '-').trim();
-  if (!clean) {
-    return fallbackFilename;
-  }
-  return clean.toLowerCase().endsWith('.zip') ? clean : `${clean}.zip`;
-}
-
-async function downloadBinary(
-  path: string,
-  init: RequestInit,
-  fallbackFilename: string,
-): Promise<string> {
-  const baseUrl = await resolveHubBaseUrl();
-  const response = await fetch(buildApiUrl(baseUrl, path), init);
-  if (!response.ok) {
-    let kind = 'http_error';
-    let code: string | undefined;
-    let message = `Request failed (${response.status})`;
-    try {
-      const payload = (await response.json()) as ErrorEnvelope;
-      if (payload?.error) {
-        kind = payload.error.kind || kind;
-        code = payload.error.code;
-        message = payload.error.message || message;
-      }
-    } catch {
-      // keep fallback message
-    }
-    throw new ApiClientError(response.status, kind, message, code);
-  }
-
-  const filename = parseDownloadFilename(
-    response.headers.get('Content-Disposition'),
-    fallbackFilename,
-  );
-  const blob = await response.blob();
-  const blobUrl = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = blobUrl;
-  anchor.download = filename;
-  anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 30_000);
-  return filename;
-}
-
 function normalizeManagedSkill(raw: Partial<ManagedSkillItemDto>): ManagedSkillItemDto {
   const slug = String(raw.slug || raw.name || 'skill').trim();
   return {
@@ -455,30 +368,29 @@ export const hubApi = {
     requestJson<ProjectAnalyticsDto>(
       `/api/v1/projects/${encodeURIComponent(id)}/analytics?window_days=${windowDays}`,
     ),
-  getProjectReview: (id: string, windowDays = 14) =>
-    requestJson<OutputReviewCardDto>(
-      `/api/v1/projects/${encodeURIComponent(id)}/review?window_days=${windowDays}`,
-    ),
-  exportChangelog: (id: string, limit = 30) =>
-    requestJson<ExportChangelogResponse>(
-      `/api/v1/projects/${encodeURIComponent(id)}/changelog`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ limit }),
-      },
-    ),
   getProjectCapsule: (id: string) =>
     requestJson<HandoffCapsuleDto>(
       `/api/v1/projects/${encodeURIComponent(id)}/capsule`,
+    ),
+  getProjectVerifications: (id: string, limit = 10) =>
+    requestJson<import('../types/api').ProjectVerificationsResponse>(
+      `/api/v1/projects/${encodeURIComponent(id)}/verifications?limit=${limit}`,
+    ),
+  recordProjectVerification: (
+    id: string,
+    body: import('../types/api').RecordVerificationRequest,
+  ) =>
+    requestJson<import('../types/api').CommitVerificationDto>(
+      `/api/v1/projects/${encodeURIComponent(id)}/verifications`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
     ),
   openProjectDir: (id: string) =>
     requestJson<OpenDirResponse>(
       `/api/v1/projects/${encodeURIComponent(id)}/open-dir`,
       { method: 'POST' },
-    ),
-  listProjectHandoffs: (id: string, limit = 10) =>
-    requestJson<HandoffDto[]>(
-      `/api/v1/projects/${encodeURIComponent(id)}/handoffs?limit=${limit}`,
     ),
   createHandoff: (body: HandoffUpdateInput) =>
     requestJson<HandoffUpdateOutput>('/api/v1/handoffs', {
@@ -486,53 +398,12 @@ export const hubApi = {
       body: JSON.stringify(body),
     }),
 
-  getGitStatus: (id: string) =>
-    requestJson<GitStatusDto>(
-      `/api/v1/projects/${encodeURIComponent(id)}/git/status`,
-    ),
-  createGitSnapshot: (id: string, note?: string) =>
-    requestJson<GitSnapshotDto>(
-      `/api/v1/projects/${encodeURIComponent(id)}/git/snapshot`,
-      {
-        method: 'POST',
-        body: JSON.stringify(note ? { note } : {}),
-      },
-    ),
-  createGitWip: (id: string, message?: string) =>
-    requestJson<GitWipResponse>(
-      `/api/v1/projects/${encodeURIComponent(id)}/git/wip`,
-      {
-        method: 'POST',
-        body: JSON.stringify(message ? { message } : {}),
-      },
-    ),
-  rollbackGitWip: (id: string, wipRef?: string) =>
-    requestJson<GitWipRollbackResponse>(
-      `/api/v1/projects/${encodeURIComponent(id)}/git/wip-rollback`,
-      {
-        method: 'POST',
-        body: JSON.stringify(wipRef ? { wip_ref: wipRef } : {}),
-      },
-    ),
-
-  getContextHealth: (id: string) =>
-    requestJson<ContextHealthDto>(
-      `/api/v1/projects/${encodeURIComponent(id)}/context-health`,
-    ),
   slimContext: (id: string, dryRun = false) =>
     requestJson<SlimContextResponse>(
       `/api/v1/projects/${encodeURIComponent(id)}/slim`,
       {
         method: 'POST',
         body: JSON.stringify({ dry_run: dryRun }),
-      },
-    ),
-  promoteKnowledge: (id: string, body: PromoteKnowledgeRequest) =>
-    requestJson<PromoteKnowledgeResponse>(
-      `/api/v1/projects/${encodeURIComponent(id)}/promote`,
-      {
-        method: 'POST',
-        body: JSON.stringify(body),
       },
     ),
 
@@ -617,6 +488,27 @@ export const hubApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  listSkillBackups: (slug: string) =>
+    requestJson<import('../types/api').SkillBackupItemDto[]>(
+      `/api/v1/skills/workbench/${encodeURIComponent(slug)}/backups`,
+    ),
+  diffSkillBackup: (slug: string, backupId: string, client?: ClientSource) => {
+    const qs = client ? `?client=${encodeURIComponent(client)}` : '';
+    return requestJson<import('../types/api').SkillBackupDiffResponse>(
+      `/api/v1/skills/workbench/${encodeURIComponent(slug)}/backups/${encodeURIComponent(backupId)}/diff${qs}`,
+    );
+  },
+  restoreSkillBackup: (
+    slug: string,
+    body: import('../types/api').RestoreSkillBackupRequest,
+  ) =>
+    requestJson<import('../types/api').RestoreSkillBackupResponse>(
+      `/api/v1/skills/workbench/${encodeURIComponent(slug)}/restore`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
 
   // Live Personal Instructions APIs
   getInstructions: async (): Promise<InstructionsOverviewResponse> => {
@@ -652,25 +544,8 @@ export const hubApi = {
       body: JSON.stringify(body),
     }),
 
-  // Legacy skills / rules / modular prompt presets
-  discoverSkills: () =>
-    requestJson<DiscoverSkillsResponse>('/api/v1/skills/discover', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
-  importSkills: (canonicalPaths: string[]) =>
-    requestJson<ImportSkillsResponse>('/api/v1/skills/import', {
-      method: 'POST',
-      body: JSON.stringify({ canonical_paths: canonicalPaths }),
-    }),
+  // Legacy skills / modular prompt presets
   listSkills: () => requestJson<SkillSummaryDto[]>('/api/v1/skills'),
-  getRules: () => requestJson<GlobalRulesDto>('/api/v1/rules'),
-  updateRules: (content: string) =>
-    requestJson<GlobalRulesDto>('/api/v1/rules', {
-      method: 'PUT',
-      body: JSON.stringify({ content }),
-    }),
-  listPrompts: () => requestJson<PromptPresetDto[]>('/api/v1/prompts'),
   createPrompt: (body: CreatePromptPresetRequest) =>
     requestJson<PromptPresetDto>('/api/v1/prompts', {
       method: 'POST',
@@ -690,19 +565,6 @@ export const hubApi = {
       method: 'POST',
       body: JSON.stringify(projectId ? { project_id: projectId } : {}),
     }),
-  syncApply: (projectId?: string, targetIds?: string[]) =>
-    requestJson<SyncApplyResponse>('/api/v1/sync/apply', {
-      method: 'POST',
-      body: JSON.stringify({
-        ...(projectId ? { project_id: projectId } : {}),
-        ...(targetIds ? { target_ids: targetIds } : {}),
-      }),
-    }),
-  syncRollback: (backupId?: string) =>
-    requestJson<SyncRollbackResponse>('/api/v1/sync/rollback', {
-      method: 'POST',
-      body: JSON.stringify(backupId ? { backup_id: backupId } : {}),
-    }),
   registerMcp: (clients: McpTargetClient[], commandPath?: string) =>
     requestJson<McpActionResponse>('/api/v1/mcp/register', {
       method: 'POST',
@@ -717,48 +579,6 @@ export const hubApi = {
       body: JSON.stringify(backupId ? { backup_id: backupId } : {}),
     }),
 
-  indexSessions: () =>
-    requestJson<IndexSessionsResponse>('/api/v1/sessions/index', {
-      method: 'POST',
-      body: JSON.stringify({}),
-    }),
-  searchSessions: (q: string, client?: ClientSource | '') => {
-    const qs = new URLSearchParams();
-    const trimmed = q.trim();
-    if (trimmed) {
-      qs.set('q', trimmed);
-      qs.set('limit', '50');
-    } else {
-      qs.set('recent', 'true');
-      qs.set('limit', '40');
-    }
-    if (client) qs.set('client', client);
-    return requestJson<SessionSearchResponse>(
-      `/api/v1/sessions/search?${qs.toString()}`,
-    );
-  },
-  getSessionDetail: (id: string, signal?: AbortSignal) =>
-    requestJson<SessionDetailDto>(
-      `/api/v1/sessions/${encodeURIComponent(id)}`,
-      { signal },
-    ),
-  exportSessionZip: (id: string) =>
-    downloadBinary(
-      `/api/v1/sessions/${encodeURIComponent(id)}/export`,
-      { method: 'GET' },
-      `session-${id.slice(0, 8) || 'export'}.zip`,
-    ),
-  exportSessionsZip: (ids: string[]) =>
-    downloadBinary(
-      '/api/v1/sessions/export-zip',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }),
-      },
-      `sessions-export-${ids.length}.zip`,
-    ),
-
   getSettings: () => requestJson<AppSettingsDto>('/api/v1/settings'),
   updateSettings: (body: UpdateSettingsRequest) =>
     requestJson<AppSettingsDto>('/api/v1/settings', {
@@ -769,11 +589,6 @@ export const hubApi = {
     requestJson<RelaySyncResultDto>('/api/v1/relay/sync-now', {
       method: 'POST',
     }),
-  getUsageSummary: (days: number | 'all' = 30, signal?: AbortSignal) =>
-    requestJson<UsageSummaryDto>(
-      `/api/v1/usage/summary?days=${encodeURIComponent(String(days))}`,
-      { signal },
-    ),
 
   getRecentAchievements: (opts?: { days?: number; limit?: number; refresh?: boolean }) => {
     const qs = new URLSearchParams();
@@ -879,10 +694,6 @@ export const hubApi = {
       method: 'POST',
       body: JSON.stringify({ paused }),
     }),
-  listProjectMilestones: (id: string) =>
-    requestJson<ProjectMilestoneDto[]>(
-      `/api/v1/projects/${encodeURIComponent(id)}/milestones`,
-    ),
   createProjectMilestone: (
     id: string,
     body: { title: string; description?: string; status?: MilestoneStatus; sort_order?: number },

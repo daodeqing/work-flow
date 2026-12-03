@@ -143,6 +143,8 @@ pub struct GitHubCiRunDto {
     pub status: String,
     pub conclusion: Option<String>,
     pub head_branch: Option<String>,
+    #[serde(default)]
+    pub head_sha: Option<String>,
     pub html_url: String,
     pub created_at: String,
 }

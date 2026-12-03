@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw } from '../../assets/work-flow-action-icons';
 import { FloatingNotice, useAppNotice } from '../appNotice';
 import { useI18n } from '../i18n';
 import { refreshModelCatalogs } from '../services/modelCatalogs';

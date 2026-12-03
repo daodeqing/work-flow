@@ -18,12 +18,12 @@ import {
 } from "../services/plugins";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PluginLogo } from "../components/ProviderLogo";
-import { Check, Copy, Download, ExternalLink, Folder, LogIn, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from "lucide-react";
+import { Check, Copy, Download, ExternalLink, Folder, LogIn, Puzzle, RefreshCw, Search, Settings2, Trash2, X } from "../../assets/work-flow-action-icons";
 import { useI18n } from "../i18n";
 import { pluginText } from "../i18n/plugins";
 import { FloatingNotice, useAppNotice } from "../appNotice";
 import { useConfirmation } from "../components/ConfirmationDialog";
-import { buildPluginResourceRoute, collectPluginResourceEntries, getPluginTitle, isDefaultPluginStoreSource, getPluginRepositorySlug, notifyPluginResourcesChanged, type PluginResourceEntry } from "../services/pluginResources";
+import { buildPluginResourceRoute, collectPluginResourceEntries, getPluginTitle, isDefaultPluginStoreSource, notifyPluginResourcesChanged, type PluginResourceEntry } from "../services/pluginResources";
 import { getPluginStatus, isPluginInstalled } from "../services/pluginStatus";
 import { filterInstalledStorePlugins, refreshPluginReleaseVersions } from "../services/pluginReleaseVersions";
 import { waitForPluginInstall, waitForPluginToggle, type PluginActionStatus } from "../services/pluginPolling";
@@ -82,6 +82,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
   const [filter, setFilter] = useState("all");
   // Store tags are multi-select and share the featured page's one-line filter row.
   const [storeTags, setStoreTags] = useState<string[]>([]);
+  const [logoReloadKey, setLogoReloadKey] = useState(0);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const copyStoreId = async (id: string) => {
@@ -469,7 +470,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
         {tab !== "ecpa" && <div className="plugin-toolbar-group">
         <button type="button" className="secondary-button plugin-development-guide" onClick={() => void openExternalUrl({ url: "https://help.router-for.me/cn/plugin/development.html" }).catch(reason => { if (mounted.current) setError(message(reason)); })}><ExternalLink size={16} aria-hidden="true" />{pt("developmentGuide")}</button>
         {data && !data.pluginsEnabled ? <span className="plugin-disabled-hint" role="status" aria-label={pt("disabledHint")} title={pt("disabledHint")}>{pt("pluginsOff")}</span> : null}
-        <button className="secondary-button plugin-refresh" disabled={locked} onClick={() => void load(tabRef.current, tabRef.current === "installed")}><RefreshCw size={16} aria-hidden="true" />{t("common.refresh")}</button>
+        <button className="secondary-button plugin-refresh" disabled={locked} onClick={() => { setLogoReloadKey(value => value + 1); void load(tabRef.current, tabRef.current === "installed"); }}><RefreshCw size={16} aria-hidden="true" />{t("common.refresh")}</button>
         </div>}
         </div>
       </div>
@@ -511,7 +512,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
             const meta = [versionText, plugin.metadata?.author || storeEntry?.author].filter(Boolean).join(" · ");
             const removeLabel = `${pt(installed ? "remove" : "removeConfig")} ${getPluginTitle(plugin)}`;
             return <article className="surface-card plugin-card plugin-local-card" key={plugin.id}>
-            <div className="plugin-card-title"><span className="plugin-icon"><PluginLogo src={plugin.logo || plugin.metadata?.logo} size={23} className="plugin-logo" /></span><div><h2>{getPluginTitle(plugin)}</h2>{getPluginTitle(plugin) !== plugin.id && <code title={plugin.id}>{plugin.id}</code>}</div><span className={`plugin-badge ${status === "active" ? "active" : status === "missingFile" || status === "notLoaded" ? "warning" : ""}`}>{pt(status)}</span></div>
+            <div className="plugin-card-title"><span className="plugin-icon"><PluginLogo src={plugin.logo || plugin.metadata?.logo || storeEntry?.logo || store?.plugins.find(entry => entry.id === plugin.id)?.logo} size={23} className="plugin-logo" reloadKey={logoReloadKey} /></span><div><h2>{getPluginTitle(plugin)}</h2>{getPluginTitle(plugin) !== plugin.id && <code title={plugin.id}>{plugin.id}</code>}</div><span className={`plugin-badge ${status === "active" ? "active" : status === "missingFile" || status === "notLoaded" ? "warning" : ""}`}>{pt(status)}</span></div>
             {!plugin.path && <p className="plugin-card-description">{pt("missingFileHint")}</p>}
             {status === "notLoaded" && <p className="plugin-card-description">{pt("notLoadedHint")}</p>}
             {meta && <p className="plugin-meta" title={meta}>{meta}</p>}
@@ -534,7 +535,7 @@ export function PluginsPage({ discoveredPlugins = [], discoveredUpdates = {}, on
               const updating = entry.installed && entry.updateAvailable;
               return <article className="surface-card ecpa-plugin-card" key={entry.storeId} tabIndex={0}>
                 <div className="ecpa-plugin-card-title">
-                  <span className="ecpa-plugin-icon"><PluginLogo src={entry.logo} size={23} className="plugin-logo" /></span>
+                  <span className="ecpa-plugin-icon"><PluginLogo src={entry.logo} size={23} className="plugin-logo" reloadKey={logoReloadKey} /></span>
                   <div>
                     <h2>{entry.name || entry.id}</h2>
                     <code title={entry.id}>{entry.id}</code>

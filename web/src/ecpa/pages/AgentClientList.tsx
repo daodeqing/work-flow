@@ -1,6 +1,6 @@
 import { Checkbox } from '../components/Checkbox';
 import { useEffect, useLayoutEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RefreshCw, Search, SlidersHorizontal, X } from '../../assets/work-flow-action-icons';
 import { MessageNotice } from '../appNotice';
 import { Dialog } from '../components/Dialog';
 import { useI18n } from '../i18n';

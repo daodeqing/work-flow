@@ -514,8 +514,10 @@ fn f05_f06_f07_analytics_capsule_stall_review_and_changelog() {
             "Verified capsule budget".to_string(),
         ],
         next_action: Some("Wire wp-hub".to_string()),
-        client_source: ClientSource::Claude,
+        client_source: ClientSource::Claude.as_str().to_string(),
         decision: Some("Keep SQLite WAL".to_string()),
+
+        context: None,
     })
     .unwrap();
 
@@ -827,8 +829,10 @@ fn mcp_end_to_end_contracts_and_sync_adapter() {
                 "Line three verified".to_string(),
             ],
             next_action: Some("Proceed to M2".to_string()),
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: Some("Zero HTTP in wp-core".to_string()),
+
+            context: None,
         })
         .unwrap();
     assert!(handoff.status_updated);
@@ -925,8 +929,10 @@ fn f12_committed_repo_snapshot_head_rollback_and_capsule_cap() {
             "d".repeat(500),
         ],
         next_action: None,
-        client_source: ClientSource::Antigravity,
+        client_source: ClientSource::Antigravity.as_str().to_string(),
         decision: None,
+
+        context: None,
     })
     .unwrap();
     let cap = core.generate_handoff_capsule("committed-repo").unwrap();
@@ -1186,8 +1192,10 @@ fn regression_handoff_line_count_spec_and_embedded_newline_cap() {
                 project_slug_or_path: "newline-proj".to_string(),
                 summary_lines: invalid,
                 next_action: None,
-                client_source: ClientSource::Manual,
+                client_source: ClientSource::Manual.as_str().to_string(),
                 decision: None,
+
+                context: None,
             })
             .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Validation);
@@ -1203,8 +1211,10 @@ fn regression_handoff_line_count_spec_and_embedded_newline_cap() {
                 "l\nm\nn\no".to_string(),
             ],
             next_action: Some("next1\nnext2\nnext3\nnext4".to_string()),
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: Some("dec1\ndec2\ndec3\ndec4".to_string()),
+
+            context: None,
         })
         .unwrap();
 
@@ -1944,8 +1954,10 @@ fn f09_concrete_handoff_sync_adapter_and_f15_promote_sync() {
                 "Verified project spec preservation".to_string(),
             ],
             next_action: Some("Run workspace tests".to_string()),
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: Some("Preserve hand-written rules outside markers".to_string()),
+
+            context: None,
         })
         .unwrap();
     assert_eq!(handoff.synced_targets.len(), 3);
@@ -1955,7 +1967,7 @@ fn f09_concrete_handoff_sync_adapter_and_f15_promote_sync() {
     assert!(agents_after.contains("scope=\"project_handoff\""));
     assert!(agents_after.contains("Implemented managed block syncer"));
     assert!(project_dir
-        .join(".agents")
+        .join(".agent")
         .join("rules")
         .join("work-platform.md")
         .exists());
@@ -2561,8 +2573,10 @@ fn regression_m2_handoff_sync_preview_in_sync_and_prevalidation_atomicity() {
                 "Line three".to_string(),
             ],
             next_action: Some("Verify git InSync".to_string()),
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: None,
+
+            context: None,
         })
         .unwrap();
     assert_eq!(h_git.synced_targets.len(), 3);
@@ -2601,8 +2615,10 @@ fn regression_m2_handoff_sync_preview_in_sync_and_prevalidation_atomicity() {
                 "Plain three".to_string(),
             ],
             next_action: Some("Verify plain InSync".to_string()),
-            client_source: ClientSource::Antigravity,
+            client_source: ClientSource::Antigravity.as_str().to_string(),
             decision: None,
+
+            context: None,
         })
         .unwrap();
     assert_eq!(h_plain.synced_targets.len(), 3);
@@ -2662,8 +2678,10 @@ fn regression_m2_handoff_sync_preview_in_sync_and_prevalidation_atomicity() {
             project_slug_or_path: "bad-marker-proj".to_string(),
             summary_lines: vec!["A".to_string(), "B".to_string(), "C".to_string()],
             next_action: Some("Should rollback".to_string()),
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: Some("Should not persist".to_string()),
+
+            context: None,
         })
         .unwrap_err();
     assert_eq!(err_corrupt.kind(), ErrorKind::Integrity);
@@ -2710,8 +2728,10 @@ fn regression_m2_handoff_sync_preview_in_sync_and_prevalidation_atomicity() {
             project_slug_or_path: "non-utf8-proj".to_string(),
             summary_lines: vec!["1".to_string(), "2".to_string(), "3".to_string()],
             next_action: None,
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: None,
+
+            context: None,
         })
         .unwrap_err();
     assert_eq!(err_utf8.kind(), ErrorKind::Integrity);
@@ -3334,8 +3354,8 @@ fn regression_t5_gap01_gap02_handoff_preflight_atomicity_and_marker_injection() 
     let data_dir = tmp.path().join("data");
     let block_repo = tmp.path().join("block_repo");
     std::fs::create_dir_all(&block_repo).unwrap();
-    // Regular file blocking `.agents/rules/work-platform.md`
-    std::fs::write(block_repo.join(".agents"), "not-a-directory").unwrap();
+    // Regular file blocking `.agent/rules/work-platform.md`
+    std::fs::write(block_repo.join(".agent"), "not-a-directory").unwrap();
 
     let core = WpCore::open(&data_dir).unwrap();
     let proj = core
@@ -3366,8 +3386,10 @@ fn regression_t5_gap01_gap02_handoff_preflight_atomicity_and_marker_injection() 
                 "Line 3".to_string(),
             ],
             next_action: Some("Should Rollback".to_string()),
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: Some("Should not persist".to_string()),
+
+            context: None,
         })
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Validation);
@@ -3416,8 +3438,10 @@ fn regression_t5_gap01_gap02_handoff_preflight_atomicity_and_marker_injection() 
                 "Line 3".to_string(),
             ],
             next_action: None,
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: None,
+
+            context: None,
         })
         .unwrap_err();
     assert_eq!(err_hoff.kind(), ErrorKind::Validation);
@@ -3576,8 +3600,10 @@ fn regression_t5_gap05_gap06_capsule_and_junction_git_exclusion() {
                 "Init 3".to_string(),
             ],
             next_action: None,
-            client_source: ClientSource::Antigravity,
+            client_source: ClientSource::Antigravity.as_str().to_string(),
             decision: None,
+
+            context: None,
         })
         .unwrap();
     }
@@ -3596,8 +3622,10 @@ fn regression_t5_gap05_gap06_capsule_and_junction_git_exclusion() {
                 "Update 3".to_string(),
             ],
             next_action: None,
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: None,
+
+            context: None,
         })
         .unwrap();
     assert!(
@@ -3612,9 +3640,9 @@ fn regression_t5_gap05_gap06_capsule_and_junction_git_exclusion() {
         cap.capsule_text
     );
 
-    // T5-GAP-06: delete `.agents/` on disk while tracked by Git -> still Clean on junction root & sub
-    std::fs::remove_dir_all(real_repo.join(".agents")).unwrap();
-    std::fs::remove_dir_all(sub_real.join(".agents")).unwrap();
+    // T5-GAP-06: delete `.agent/` on disk while tracked by Git -> still Clean on junction root & sub
+    std::fs::remove_dir_all(real_repo.join(".agent")).unwrap();
+    std::fs::remove_dir_all(sub_real.join(".agent")).unwrap();
 
     for slug in ["junc-repo", "junc-sub"] {
         let ctx = core
@@ -3872,8 +3900,10 @@ fn regression_t5_gap07_gap08_gap09_gap10_gap11_core_edge_cases() {
             project_slug_or_path: "t5-edge".to_string(),
             summary_lines: vec![format!("H{i} 1"), format!("H{i} 2"), format!("H{i} 3")],
             next_action: None,
-            client_source: ClientSource::Manual,
+            client_source: ClientSource::Manual.as_str().to_string(),
             decision: None,
+
+            context: None,
         })
         .unwrap();
     }
@@ -3915,12 +3945,12 @@ fn regression_t5_iter2_01_midwrite_partial_rollback_handoff_and_sync_apply() {
     let tmp = TempDir::new().unwrap();
     let data_dir = tmp.path().join("data");
     let repo_dir = tmp.path().join("ro_repo");
-    std::fs::create_dir_all(repo_dir.join(".agents").join("rules")).unwrap();
+    std::fs::create_dir_all(repo_dir.join(".agent").join("rules")).unwrap();
 
     let agents_path = repo_dir.join("AGENTS.md");
     let gemini_path = repo_dir.join("GEMINI.md");
     let rules_path = repo_dir
-        .join(".agents")
+        .join(".agent")
         .join("rules")
         .join("work-platform.md");
     let orig_agents = b"# Original AGENTS\nKeep me intact.\n";
@@ -3969,8 +3999,10 @@ fn regression_t5_iter2_01_midwrite_partial_rollback_handoff_and_sync_apply() {
                 "Midwrite fail 3".to_string(),
             ],
             next_action: Some("Should Rollback".to_string()),
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: Some("Should Rollback Decision".to_string()),
+
+            context: None,
         })
         .unwrap_err();
     assert_eq!(err_ho.kind(), ErrorKind::Io);
@@ -4349,8 +4381,10 @@ fn regression_t5_iter2_02_03_04_05_dir_targets_markers_and_analytics_window() {
                 format!("Line {i}c"),
             ],
             next_action: None,
-            client_source: ClientSource::Codex,
+            client_source: ClientSource::Codex.as_str().to_string(),
             decision: None,
+
+            context: None,
         })
         .unwrap();
     }

@@ -149,7 +149,9 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  overscroll-behavior-inline: contain;
 }
 
 .ecpa-tag-bar > .ecpa-tag-chip,
@@ -199,7 +201,7 @@
 }
 
 .ecpa-tag-chip.filter-chip:hover:not(:disabled) {
-  border-color: var(--primary-color);
+  border-color: var(--ecpa-control-selected-border);
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -233,12 +235,13 @@
 
 .ecpa-tag-picker-trigger.filter-chip:hover,
 .ecpa-tag-picker-trigger.filter-chip[aria-expanded='true'] {
-  background: var(--bg-hover);
+  border-color: var(--ecpa-control-selected-border);
+  background: var(--ecpa-control-selected);
   color: var(--text-primary);
 }
 
 .ecpa-tag-picker-trigger.filter-chip:focus-visible {
-  outline: 1px solid var(--primary-color);
+  outline: 2px solid var(--ecpa-control-focus);
   outline-offset: 2px;
 }
 
@@ -319,14 +322,19 @@
 }
 
 .ecpa-tag-picker-option:focus-visible {
-  outline: 1px solid var(--primary-color);
-  outline-offset: -1px;
+  outline: 2px solid var(--ecpa-control-focus);
+  outline-offset: -2px;
 }
 
 .ecpa-tag-picker-option.selected {
-  background: var(--ui-accent-soft);
-  color: var(--primary-color);
-  font-weight: 500;
+  background: var(--ecpa-control-selected);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ecpa-tag-picker-option.selected:hover,
+.ecpa-tag-picker-option:active {
+  background: var(--ecpa-control-selected-hover);
 }
 
 .ecpa-tag-picker-label {
@@ -350,9 +358,14 @@
 }
 
 .ecpa-tag-picker-option.selected .ecpa-tag-picker-check {
-  border-color: var(--primary-color);
-  background: var(--primary-color);
-  color: var(--bg-card);
+  border-color: var(--ecpa-control-accent);
+  background: var(--ecpa-control-accent);
+  color: var(--ecpa-control-accent-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ecpa-tag-picker-panel { animation: none; }
+  .ecpa-tag-picker-trigger > svg, .ecpa-tag-picker-option { transition: none; }
 }
 
 .ecpa-tag-picker-footer {
@@ -377,15 +390,25 @@
 }
 
 .ecpa-tag-chip.filter-chip.active {
-  border-color: var(--primary-color);
-  background: var(--ui-accent-soft);
-  color: var(--primary-color);
+  border-color: var(--ecpa-control-selected-border);
+  background: var(--ecpa-control-selected);
+  color: var(--text-primary);
   font-weight: 600;
 }
 
 .ecpa-tag-chip.filter-chip:focus-visible {
-  outline: 2px solid var(--primary-color);
-  outline-offset: 2px;
+  outline: 2px solid var(--ecpa-control-focus);
+  outline-offset: -2px;
+}
+
+@media (max-width: 520px) {
+  .ecpa-tag-shortcuts { display: none; }
+}
+
+@media (pointer: coarse) {
+  .ecpa-tag-chip.filter-chip,
+  .ecpa-tag-picker-trigger.filter-chip,
+  .ecpa-tag-picker-option { min-height: 44px; }
 }
 
 .ecpa-plugin-banners {

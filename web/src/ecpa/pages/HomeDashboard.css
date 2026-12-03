@@ -98,7 +98,7 @@
 
 /* Frequent dashboard actions stay immediate; only pointer presses get motion. */
 .home-dashboard button { transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; }
-.home-dashboard button:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: 3px; }
+.home-dashboard button:focus-visible { outline: 2px solid var(--ecpa-control-focus); outline-offset: 2px; }
 .home-dashboard button:active:not(:disabled):not(:focus-visible) { transform: scale(.98); }
 @media (hover: hover) and (pointer: fine) {
   .home-protocol-tabs button:hover:not(.active) { color: var(--text-primary); background: color-mix(in srgb, var(--bg-card) 65%, transparent); }

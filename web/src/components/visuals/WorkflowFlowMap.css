@@ -1,0 +1,142 @@
+.wf-flow-map {
+  min-inline-size: 0;
+  padding: 1.25rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: 1rem;
+  background: var(--bg-surface);
+}
+
+.wf-flow-map__header,
+.wf-flow-map__shortcuts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .4rem;
+}
+
+.wf-flow-map__header { gap: .55rem 1rem; }
+
+.wf-flow-map__header h2 {
+  font-size: 1.16rem;
+  font-weight: 650;
+  letter-spacing: -.015em;
+}
+
+.wf-flow-map__shortcut {
+  display: inline-flex;
+  align-items: center;
+  gap: .32rem;
+  min-block-size: 2rem;
+  padding-inline: .48rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: .5rem;
+  background: var(--bg-surface);
+  color: var(--ink-muted);
+  font-size: .83rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wf-flow-map__shortcut[data-tone='ideas'] { color: #6344a6; }
+.wf-flow-map__shortcut[data-tone='in_progress'] { color: #204bb6; }
+.wf-flow-map__shortcut[data-tone='completed'] { color: #166647; }
+.wf-flow-map__shortcut[data-tone='alert'] { color: #a6153a; }
+
+.wf-flow-map__shortcut:is(:hover, [aria-pressed='true']) {
+  background: color-mix(in srgb, currentColor 7%, var(--bg-surface));
+  border-color: color-mix(in srgb, currentColor 38%, var(--border-hairline));
+}
+
+.wf-flow-map__stage {
+  position: relative;
+  min-inline-size: 0;
+  margin-block-start: .85rem;
+  padding: .9rem;
+  border: 1px solid var(--border-hairline);
+  border-radius: .82rem;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.wf-flow-map__stage-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .45rem;
+  min-block-size: 1.65rem;
+  padding-inline: .1rem;
+  color: var(--ink-muted);
+  font-size: .82rem;
+  font-weight: 620;
+}
+
+.wf-flow-map__node {
+  --wf-map-node-bg: var(--bg-surface);
+  --wf-map-node-border: var(--border-hairline);
+  position: relative;
+  display: flex;
+  min-inline-size: 0;
+  min-block-size: 2.45rem;
+  inline-size: 100%;
+  padding: .48rem .63rem;
+  border: 1px solid var(--wf-map-node-border);
+  border-radius: .6rem;
+  background: var(--wf-map-node-bg);
+  color: var(--ink-primary);
+  text-align: start;
+  cursor: pointer;
+  transition: background-color .16s ease, border-color .16s ease;
+}
+
+.wf-flow-map__node--client { align-items: center; justify-content: space-between; gap: .5rem; }
+.wf-flow-map__node--project { flex-direction: column; gap: .15rem; }
+.wf-flow-map__node--output { flex-direction: column; gap: .15rem; }
+.wf-flow-map__node--empty { align-items: center; gap: .45rem; border-style: dashed; padding: .85rem .65rem; }
+.wf-flow-map__node--empty > svg { flex: none; color: var(--accent-primary); }
+
+.wf-flow-map__node[data-tone='open'] { --wf-map-node-bg: #eef8f2; --wf-map-node-border: #bad9c6; }
+.wf-flow-map__node[data-tone='alert'] { --wf-map-node-bg: #fff3f5; --wf-map-node-border: #edc6cf; }
+
+.wf-flow-map__node[data-muted='true'] {
+  background: color-mix(in srgb, var(--bg-subtle) 44%, var(--wf-map-node-bg));
+}
+
+.wf-flow-map__node:is(:hover, :focus-visible, [aria-pressed='true']) {
+  border-color: color-mix(in srgb, var(--accent-primary) 55%, var(--wf-map-node-border));
+  background: color-mix(in srgb, var(--accent-primary) 4%, var(--wf-map-node-bg));
+}
+
+.wf-flow-map__node-label,
+.wf-flow-map__view-all {
+  display: inline-flex;
+  align-items: center;
+  gap: .35rem;
+  font-size: .87rem;
+  font-weight: 620;
+}
+
+.wf-flow-map__node-arrow { flex: none; margin-inline-start: auto; color: var(--ink-soft); }
+.wf-flow-map__node:hover .wf-flow-map__node-arrow { color: var(--accent-hover); }
+.wf-flow-map__node-tag { max-inline-size: min(12rem, 24vw); }
+
+.wf-flow-map__view-all { min-block-size: 1.75rem; color: var(--accent-hover); cursor: pointer; }
+.wf-flow-map__view-all:hover { text-decoration: underline; }
+
+.wf-flow-map__readout {
+  margin-block-start: .62rem;
+  color: var(--ink-muted);
+  font-size: .86rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 40rem) {
+  .wf-flow-map { padding: .95rem; }
+  .wf-flow-map__stage { padding: .65rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wf-flow-map__node { transition: none; }
+}

@@ -1,7 +1,7 @@
 import { Notice } from '../components/Notice';
 import { Switch } from '../components/Switch';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { LoaderCircle, Settings2, X } from 'lucide-react';
+import { LoaderCircle, Settings2, X } from '../../assets/work-flow-action-icons';
 import { Dialog } from '../components/Dialog';
 import { useConfirmation } from '../components/ConfirmationDialog';
 import { useI18n } from '../i18n';

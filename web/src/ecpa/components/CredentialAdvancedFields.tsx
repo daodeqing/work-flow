@@ -1,6 +1,6 @@
 import { Switch } from './Switch';
 import { useState } from 'react';
-import { ChevronDown, Plus, Undo2, X } from 'lucide-react';
+import { ChevronDown, Plus, Undo2, X } from '../../assets/work-flow-action-icons';
 import { AgentModelPicker } from './AgentModelPicker';
 import type { ModelOption } from '../services/modelService';
 import { useI18n } from '../i18n';

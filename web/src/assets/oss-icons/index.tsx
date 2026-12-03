@@ -45,28 +45,6 @@ export function OssAccountTreeIcon({
   );
 }
 
-export function OssTuneIcon({
-  size = 16,
-  className,
-  'aria-hidden': ariaHidden,
-  ...rest
-}: OssIconProps) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      width={size}
-      height={size}
-      fill="currentColor"
-      className={joinClassName(className)}
-      {...rest}
-      {...resolveAriaProps(ariaHidden, rest)}
-    >
-      <path d="M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z" />
-    </svg>
-  );
-}
-
 export function OssScienceIcon({
   size = 16,
   className,
@@ -133,51 +111,6 @@ export function OssHourglassIcon({
   );
 }
 
-export function OssScheduleIcon({
-  size = 16,
-  className,
-  'aria-hidden': ariaHidden,
-  ...rest
-}: OssIconProps) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      width={size}
-      height={size}
-      fill="currentColor"
-      className={joinClassName(className)}
-      {...rest}
-      {...resolveAriaProps(ariaHidden, rest)}
-    >
-      <path d="M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8z" />
-      <path d="M12.5 7H11v6l5.25 3.15.75-1.23-4.5-2.67z" />
-    </svg>
-  );
-}
-
-export function OssOpenInNewIcon({
-  size = 16,
-  className,
-  'aria-hidden': ariaHidden,
-  ...rest
-}: OssIconProps) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 24 24"
-      width={size}
-      height={size}
-      fill="currentColor"
-      className={joinClassName(className)}
-      {...rest}
-      {...resolveAriaProps(ariaHidden, rest)}
-    >
-      <path d="M19 19H5V5h7V3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z" />
-    </svg>
-  );
-}
-
 export function OssCryptoKeyIcon({
   size = 16,
   className,
@@ -222,28 +155,6 @@ export function OssPluginIcon({
   );
 }
 
-export function OssGraphNodeIcon({
-  size = 16,
-  className,
-  'aria-hidden': ariaHidden,
-  ...rest
-}: OssIconProps) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 16 16"
-      width={size}
-      height={size}
-      fill="currentColor"
-      className={joinClassName(className)}
-      {...rest}
-      {...resolveAriaProps(ariaHidden, rest)}
-    >
-      <path d="M5 2a2 2 0 0 0-2 2h10a2 2 0 0 0-2-2zM3 5v1a3 3 0 0 1 0 6 2 2 0 0 0 2 2h6a2 2 0 0 0 2-2 3 3 0 0 1 0-6V5zm0 2a2 2 0 0 0 0 4 2 2 0 0 0 0-4zm10 0a2 2 0 0 0 0 4 2 2 0 0 0 0-4z" />
-    </svg>
-  );
-}
-
 export function OssStatusSuccessIcon({
   size = 16,
   className,
@@ -284,50 +195,6 @@ export function OssStatusErrorIcon({
       {...resolveAriaProps(ariaHidden, rest)}
     >
       <path d="M8 1a7 7 0 0 0 0 14A7 7 0 0 0 8 1zM5.172 3.758 8 6.586l2.828-2.828 1.414 1.414L9.414 8l2.828 2.828-1.414 1.414L8 9.414l-2.828 2.828-1.414-1.414L6.586 8 3.758 5.172l1.414-1.414z" />
-    </svg>
-  );
-}
-
-export function OssStatusWarningIcon({
-  size = 16,
-  className,
-  'aria-hidden': ariaHidden,
-  ...rest
-}: OssIconProps) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 16 16"
-      width={size}
-      height={size}
-      fill="currentColor"
-      className={joinClassName(className)}
-      {...rest}
-      {...resolveAriaProps(ariaHidden, rest)}
-    >
-      <path d="M8 1a7 7 0 0 0 0 14A7 7 0 0 0 8 1zM7 3h2v7H7zm0 8h2v2H7z" />
-    </svg>
-  );
-}
-
-export function OssCommandPaletteIcon({
-  size = 16,
-  className,
-  'aria-hidden': ariaHidden,
-  ...rest
-}: OssIconProps) {
-  return (
-    <svg
-      xmlns="http://www.w3.org/2000/svg"
-      viewBox="0 0 16 16"
-      width={size}
-      height={size}
-      fill="currentColor"
-      className={joinClassName(className)}
-      {...rest}
-      {...resolveAriaProps(ariaHidden, rest)}
-    >
-      <path d="M3 1a2 2 0 0 0-2 2v1h14V3a2 2 0 0 0-2-2zm9 1h1v1h-1zM1 5v8a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V5zm6 2h3l-1 3h2l-4 4 1-3H6z" />
     </svg>
   );
 }

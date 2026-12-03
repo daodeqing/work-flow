@@ -178,6 +178,11 @@ pub fn save_github_repo_snapshot(
            fetched_at = excluded.fetched_at",
         params![key, json, snapshot.fetched_at],
     )?;
+    let _ = crate::verifications::ingest_github_ci_runs_for_repo(
+        conn,
+        &snapshot.repo.full_name,
+        &snapshot.ci_runs,
+    );
     Ok(())
 }
 

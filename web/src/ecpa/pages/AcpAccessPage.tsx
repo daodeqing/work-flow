@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, CircleCheck, Code2, Copy, ExternalLink, LoaderCircle, LockKeyhole, LogIn, LogOut, Pencil, Plus, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Terminal, Trash2, Unplug, Users, X, Zap } from 'lucide-react';
+import { ChevronDown, CircleCheck, Code2, Copy, ExternalLink, LoaderCircle, LockKeyhole, LogIn, LogOut, Pencil, Plus, RefreshCw, RotateCcw, ShieldCheck, SlidersHorizontal, Terminal, Trash2, Unplug, Users, X, Zap } from '../../assets/work-flow-action-icons';
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import { Dialog } from '../components/Dialog';
 import { useConfirmation } from '../components/ConfirmationDialog';

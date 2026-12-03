@@ -929,3 +929,126 @@ pub struct SessionResumeItemDto {
 pub struct ClientSessionModelBreakdownDto {
     pub by_client: BTreeMap<String, u32>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GuardrailTemplateDto {
+    pub client: String,
+    pub file_name: String,
+    pub markdown: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ResolveEffectiveRulesRequest {
+    pub client: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub workspace_path: Option<String>,
+    #[serde(default)]
+    pub sub_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EffectiveRuleSourceDto {
+    pub source_path: String,
+    pub rel_path: String,
+    pub scope: String,
+    pub line_start: usize,
+    pub line_end: usize,
+    pub byte_size: usize,
+    pub matched: bool,
+    pub match_reason: String,
+    #[serde(default)]
+    pub always_apply: Option<bool>,
+    #[serde(default)]
+    pub globs: Vec<String>,
+    #[serde(default)]
+    pub trigger: Option<String>,
+    #[serde(default)]
+    pub duplicate_of: Option<String>,
+    #[serde(default)]
+    pub legacy: bool,
+    pub preview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct EffectiveRuleConflictDto {
+    pub kind: String,
+    pub message: String,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ResolveEffectiveRulesResponse {
+    pub client: String,
+    pub workspace_path: Option<String>,
+    pub active_sub_path: String,
+    pub detected_subdirs: Vec<String>,
+    /// Honest runtime load state: "confirmed_loaded" ONLY when Codex rollout log proves AGENTS.md injection;
+    /// otherwise "simulated_match" (never falsely claimed loaded).
+    pub load_status: String,
+    pub load_status_detail: String,
+    #[serde(default)]
+    pub verified_session_id: Option<String>,
+    pub matched_count: usize,
+    pub rules: Vec<EffectiveRuleSourceDto>,
+    pub conflicts: Vec<EffectiveRuleConflictDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpInventoryItemDto {
+    pub id: String,
+    pub name: String,
+    pub client: String,
+    /// "global" | "workspace"
+    pub scope: String,
+    /// "stdio" | "http" | "sse"
+    pub transport: String,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub env_keys: Vec<String>,
+    pub config_path: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpInventoryResponse {
+    pub project_id: Option<String>,
+    pub servers: Vec<McpInventoryItemDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct McpProbeRequest {
+    pub server_id: String,
+    #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
+    pub confirm_workspace_exec: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpToolInfoDto {
+    pub name: String,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct McpProbeResultDto {
+    pub ok: bool,
+    pub latency_ms: u64,
+    pub server_name: Option<String>,
+    pub server_version: Option<String>,
+    pub protocol_version: Option<String>,
+    pub tools: Vec<McpToolInfoDto>,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub requires_confirmation: bool,
+}

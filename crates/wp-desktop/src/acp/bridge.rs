@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 const PROVIDER: &str = "ecpa-antigravity-acp";
 pub(super) const MAX_BODY: usize = 1024 * 1024;
+pub(super) const MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
 pub(super) const IMAGE_UNSUPPORTED: &str = "The connected ACP CLI does not advertise image input; remove the image or use an image-capable CLI";
 pub(super) fn has_images(prompt: &[PromptBlock]) -> bool {
     prompt
@@ -1248,8 +1249,8 @@ fn plan_prompt(
     let size = prompt.iter().fold(system.len(), |size, block| {
         size.saturating_add(block.body_len())
     });
-    if size > MAX_BODY {
-        return Err("ACP prompt and system instructions exceed 1 MiB".into());
+    if size > MAX_REQUEST_BODY {
+        return Err("ACP prompt and system instructions exceed 16 MiB".into());
     }
     Ok((prompt, system))
 }
@@ -1490,9 +1491,9 @@ impl Completion {
             .prompt
             .iter()
             .fold(context.len(), |n, b| n.saturating_add(b.body_len()))
-            > MAX_BODY
+            > MAX_REQUEST_BODY
         {
-            return Err("ACP framed prompt exceeds 1 MiB".into());
+            return Err("ACP framed prompt exceeds 16 MiB".into());
         }
         self.prompt.insert(0, PromptBlock::Text { text: context });
         self.system.clear();
@@ -1547,6 +1548,7 @@ fn is_non_retryable_upstream(message: &str) -> bool {
         || lower.contains("request cancelled")
         || lower.contains("stopped reading")
         || lower.contains("exceeds 1 mib")
+        || lower.contains("exceeds 16 mib")
 }
 
 fn record_attempt_failure(
@@ -1667,16 +1669,22 @@ async fn handle_inner<R: tauri::Runtime>(
     };
     let bytes = match tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        Limited::new(request.into_body(), MAX_BODY).collect(),
+        Limited::new(request.into_body(), MAX_REQUEST_BODY).collect(),
     )
     .await
     {
         Ok(Ok(body)) => body.to_bytes(),
-        Ok(Err(_)) => {
-            return error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "ACP request exceeds 1 MiB or could not be read",
-            )
+        Ok(Err(err)) => {
+            if err
+                .downcast_ref::<http_body_util::LengthLimitError>()
+                .is_some()
+            {
+                return error(
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "ACP request exceeds 16 MiB",
+                );
+            }
+            return error(StatusCode::BAD_REQUEST, "ACP request body could not be read");
         }
         Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "ACP request body timed out"),
     };

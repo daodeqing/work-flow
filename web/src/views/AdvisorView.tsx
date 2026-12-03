@@ -1,6 +1,9 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -33,19 +36,25 @@ import {
   Trash2,
   X,
   Zap,
-} from 'lucide-react';
+} from '../assets/work-flow-action-icons';
 import { toast } from 'sonner';
 import { advisorApi } from '../api/advisor';
 import { intelligenceApi } from '../api/intelligence';
-import { AdvisorMarkdown } from '../components/AdvisorMarkdown';
+import { subscribeWorkflowSse, workflowsApi } from '../api/workflows';
 import {
   AdvisorModelToolbar,
   formatReasoningEffortLabel,
 } from '../components/AdvisorModelToolbar';
 import { AdvisorThinkingTrace } from '../components/AdvisorThinkingTrace';
-import { EvidenceCapsules } from '../components/EvidenceCapsules';
+
+const AdvisorMarkdown = lazy(() =>
+  import('../components/AdvisorMarkdown').then((m) => ({ default: m.AdvisorMarkdown })),
+);
+const EvidenceCapsules = lazy(() =>
+  import('../components/EvidenceCapsules').then((m) => ({ default: m.EvidenceCapsules })),
+);
 import { PROJECT_STATUS_THEMES } from '../components/StatusBadge';
-import { Button } from '../components/ui/Button';
+import { Button, IconButton } from '../components/ui/Button';
 import { ViewSkeleton } from '../components/ui/Skeleton';
 import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
@@ -63,6 +72,8 @@ import {
   type AdvisorMode,
   type AdvisorPreferences,
 } from '../lib/advisorPrefs';
+import { buildDeterministicLocalBrief, startAdvisorStream } from '../lib/advisorStream';
+import { loadSavedAdvisorSubTab, saveAdvisorSubTab } from '../lib/uiPrefs';
 import type {
   AdvisorBackendDto,
   AdvisorBudgetMode,
@@ -74,42 +85,49 @@ import type {
   AdvisorReportDto,
   AdvisorScenario,
   ConfigSnapshotDto,
-  FrictionReportDto,
-  IdeaRadarResponseDto,
+  CustomClientEntry,
   InstructionAuditOverviewDto,
-  PortfolioBriefDto,
   ProjectDto,
-  SessionResumeGroupDto,
   SkillAuditOverviewDto,
-  WeeklyRetroDto,
   WorkModeProfileDto,
   WorkflowHabitsDto,
 } from '../types/api';
-import { HabitsPanel } from './advisor/HabitsPanel';
-import { InstructionsAuditPanel } from './advisor/InstructionsAuditPanel';
 import { PipelinePanel } from './advisor/PipelinePanel';
-import { PortfolioPanel } from './advisor/PortfolioPanel';
-import { SkillAuditPanel } from './advisor/SkillAuditPanel';
-import { ToolsRetroPanel } from './advisor/ToolsRetroPanel';
 
-export type AdvisorSubTab =
-  | 'chat'
-  | 'pipeline'
-  | 'portfolio'
-  | 'habits'
-  | 'skills'
-  | 'instructions'
-  | 'tools';
+const HabitsPanel = lazy(() =>
+  import('./advisor/HabitsPanel').then((m) => ({ default: m.HabitsPanel })),
+);
+const InstructionsAuditPanel = lazy(() =>
+  import('./advisor/InstructionsAuditPanel').then((m) => ({ default: m.InstructionsAuditPanel })),
+);
+const SkillAuditPanel = lazy(() =>
+  import('./advisor/SkillAuditPanel').then((m) => ({ default: m.SkillAuditPanel })),
+);
+
+export type AdvisorSubTab = 'chat' | 'pipeline' | 'habits' | 'skills' | 'instructions';
 type LeftHistoryTab = 'chats' | 'reports';
+
+const advisorSubTabCache: {
+  habits: WorkflowHabitsDto | null;
+  workModes: WorkModeProfileDto[];
+  habitsLoaded: boolean;
+  skillsAudit: SkillAuditOverviewDto | null;
+  instrAudit: InstructionAuditOverviewDto | null;
+  snapshots: ConfigSnapshotDto[];
+} = {
+  habits: null,
+  workModes: [],
+  habitsLoaded: false,
+  skillsAudit: null,
+  instrAudit: null,
+  snapshots: [],
+};
 
 interface AdvisorViewProps {
   projects: ProjectDto[];
   selectedProject: ProjectDto | null;
   initialSubTab?: AdvisorSubTab | null;
   onConsumeInitialSubTab?: () => void;
-  onOpenProject?: (projectId: string) => void;
-  onDiagnoseProject?: (projectId: string) => void;
-  onRefreshApp?: () => void;
   onNotice: (msg: string) => void;
 }
 
@@ -119,67 +137,6 @@ const STACK_TRACE_RE =
 function looksLikeErrorStack(text: string): boolean {
   if (text.length < 28) return false;
   return STACK_TRACE_RE.test(text);
-}
-
-function splitCompactMarkdownLines(raw: string, maxChars = 240): string[] {
-  const out: string[] = [];
-  for (const line of raw.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      out.push('');
-      continue;
-    }
-    if (trimmed.length <= maxChars || trimmed.startsWith('#') || trimmed.startsWith('|')) {
-      out.push(trimmed);
-      continue;
-    }
-    const isBullet = /^[-*•]\s+/.test(trimmed);
-    const body = isBullet ? trimmed.replace(/^[-*•]\s+/, '') : trimmed;
-    let cursor = 0;
-    while (cursor < body.length) {
-      const slice = body.slice(cursor, cursor + maxChars).trim();
-      if (slice) out.push(`- ${slice}`);
-      cursor += maxChars;
-    }
-  }
-  return out;
-}
-
-function buildDeterministicLocalBrief(
-  ctx: AdvisorContextBundleDto | null,
-  prompt: string,
-  tx: (zh: string, en: string) => string,
-): string {
-  const lines: string[] = [];
-  lines.push(`### ${tx('本地确定性只读简报', 'Local Deterministic Brief')}`);
-  if (prompt.trim()) {
-    lines.push(`> ${tx('聚焦问题', 'Focus')}: ${prompt.trim().slice(0, 140)}`);
-  }
-
-  const capsules = ctx?.evidence_capsules ?? [];
-  if (capsules.length > 0) {
-    lines.push('');
-    lines.push(`#### ${tx('关键证据快照', 'Evidence Snapshot')}`);
-    for (const c of capsules.slice(0, 8)) {
-      const detail = c.detail ? ` — ${c.detail.slice(0, 180)}` : '';
-      lines.push(`- **${c.label}**${detail}`);
-    }
-  }
-
-  const rawMd = (ctx?.context_markdown ?? '').trim();
-  if (rawMd) {
-    lines.push('');
-    lines.push(`#### ${tx('本地态势摘录', 'Local Telemetry Digest')}`);
-    const compact = splitCompactMarkdownLines(rawMd, 230).slice(0, 46);
-    lines.push(...compact);
-  } else if (capsules.length === 0) {
-    lines.push('');
-    lines.push(
-      `- ${tx('当前工作区尚无足够本地会话与项目遥测记录，可先同步项目后重试。', 'No local session or project telemetry yet; sync projects and retry.')}`,
-    );
-  }
-
-  return lines.join('\n').trim();
 }
 
 function extractShortTitle(markdown: string, fallback: string): string {
@@ -206,13 +163,16 @@ export function AdvisorView({
   selectedProject,
   initialSubTab,
   onConsumeInitialSubTab,
-  onOpenProject,
-  onDiagnoseProject,
-  onRefreshApp,
   onNotice,
 }: AdvisorViewProps) {
   const { tx } = useI18n();
-  const [subTab, setSubTab] = useState<AdvisorSubTab>(() => initialSubTab ?? 'chat');
+  const [subTab, setSubTab] = useState<AdvisorSubTab>(
+    () => initialSubTab ?? loadSavedAdvisorSubTab(),
+  );
+
+  useEffect(() => {
+    saveAdvisorSubTab(subTab);
+  }, [subTab]);
 
   useEffect(() => {
     if (initialSubTab) {
@@ -256,6 +216,7 @@ export function AdvisorView({
   const [bundle, setBundle] = useState<AdvisorContextBundleDto | null>(null);
   const [loadingContext, setLoadingContext] = useState(false);
   const [backends, setBackends] = useState<AdvisorBackendDto[]>([]);
+  const [customClients, setCustomClients] = useState<CustomClientEntry[]>([]);
   const [showConfigPanel, setShowConfigPanel] = useState(false);
   const [cliKindInput, setCliKindInput] = useState('codex');
   const [cliPathInput, setCliPathInput] = useState('');
@@ -292,23 +253,27 @@ export function AdvisorView({
   const activeSessionRef = useRef<{ streamId: string; dispose: () => void } | null>(null);
   const initialLoadedRef = useRef(false);
 
-  // Lazy-loaded subtab datasets
-  const [portfolio, setPortfolio] = useState<PortfolioBriefDto | null>(null);
-  const [habits, setHabits] = useState<WorkflowHabitsDto | null>(null);
-  const [workModes, setWorkModes] = useState<WorkModeProfileDto[]>([]);
-  const [skillsAudit, setSkillsAudit] = useState<SkillAuditOverviewDto | null>(null);
-  const [instrAudit, setInstrAudit] = useState<InstructionAuditOverviewDto | null>(null);
-  const [snapshots, setSnapshots] = useState<ConfigSnapshotDto[]>([]);
-  const [retroDays, setRetroDays] = useState<7 | 30>(7);
-  const [retro, setRetro] = useState<WeeklyRetroDto | null>(null);
-  const [friction, setFriction] = useState<FrictionReportDto | null>(null);
-  const [ideaRadar, setIdeaRadar] = useState<IdeaRadarResponseDto | null>(null);
-  const [resumeGroups, setResumeGroups] = useState<SessionResumeGroupDto[]>([]);
+  // Lazy-loaded subtab datasets (hydrated from module-level SWR cache to avoid blank flash)
+  const [habits, setHabits] = useState<WorkflowHabitsDto | null>(() => advisorSubTabCache.habits);
+  const [workModes, setWorkModes] = useState<WorkModeProfileDto[]>(
+    () => advisorSubTabCache.workModes,
+  );
+  const [skillsAudit, setSkillsAudit] = useState<SkillAuditOverviewDto | null>(
+    () => advisorSubTabCache.skillsAudit,
+  );
+  const [instrAudit, setInstrAudit] = useState<InstructionAuditOverviewDto | null>(
+    () => advisorSubTabCache.instrAudit,
+  );
+  const [snapshots, setSnapshots] = useState<ConfigSnapshotDto[]>(
+    () => advisorSubTabCache.snapshots,
+  );
   const [loadingSubTab, setLoadingSubTab] = useState(false);
   const [stickyTopOffset, setStickyTopOffset] = useState(0);
   const [pageScrolled, setPageScrolled] = useState(false);
 
-  const { fieldClass, triggerError, clearError } = useFieldShake<'composer'>();
+  const { fieldClass, triggerError, clearError, errors } = useFieldShake<'composer'>();
+  const composerErrorId = useId();
+  const configPanelId = useId();
 
   useEffect(() => {
     const updateOffset = () => {
@@ -353,14 +318,16 @@ export function AdvisorView({
     [budgetMode, includeSections, scenario, selectedProjectIds, targetId],
   );
 
-  // Initial load: backends + conversations + reports
+  // Initial load: backends + custom clients + conversations + reports
   const loadBackendsAndHistory = useCallback(async () => {
-    const [bks, convs, reps] = await Promise.all([
+    const [bks, ccs, convs, reps] = await Promise.all([
       advisorApi.listBackends().catch(() => []),
+      workflowsApi.listCustomClients().catch(() => []),
       intelligenceApi.listAdvisorConversations().catch(() => []),
       intelligenceApi.listAdvisorReports().catch(() => []),
     ]);
     setBackends(bks);
+    setCustomClients(ccs);
     setConversations(convs);
     setReports(reps);
     setActiveConvId((prev) => prev ?? convs[0]?.id ?? null);
@@ -371,6 +338,21 @@ export function AdvisorView({
     initialLoadedRef.current = true;
     void loadBackendsAndHistory();
   }, [loadBackendsAndHistory]);
+
+  // Refresh backends & custom clients when custom models/clients change via registry_updated SSE
+  useEffect(() => {
+    return subscribeWorkflowSse({
+      onRegistryUpdated: () => {
+        void Promise.all([
+          advisorApi.listBackends().catch(() => []),
+          workflowsApi.listCustomClients().catch(() => []),
+        ]).then(([bks, ccs]) => {
+          setBackends(bks);
+          setCustomClients(ccs);
+        });
+      },
+    });
+  }, []);
 
   // Debounced context rebuild whenever scope / dimensions / budget / scenario changes
   const refreshContextOnly = useCallback(async () => {
@@ -441,51 +423,49 @@ export function AdvisorView({
     }
   }, [messages.length, streamDraft, thinkingDraft, toolSteps.length, isStreaming]);
 
-  // Lazy-load secondary subtabs
+  // Lazy-load secondary subtabs with SWR cache hydration
   const loadSubTabData = useCallback(
-    async (tab: AdvisorSubTab) => {
-      if (tab === 'chat') return;
-      setLoadingSubTab(true);
+    async (tab: AdvisorSubTab, opts?: { force?: boolean }) => {
+      if (tab === 'chat' || tab === 'pipeline') return;
+      const needsSkeleton =
+        (tab === 'habits' && !advisorSubTabCache.habitsLoaded) ||
+        (tab === 'skills' && !advisorSubTabCache.skillsAudit) ||
+        (tab === 'instructions' && !advisorSubTabCache.instrAudit);
+      if (needsSkeleton) setLoadingSubTab(true);
       try {
-        if (tab === 'portfolio') {
-          setPortfolio(await intelligenceApi.getPortfolioBrief());
-        } else if (tab === 'habits') {
+        if (tab === 'habits') {
           const [h, wm] = await Promise.all([
-            intelligenceApi.getHabits(30),
+            intelligenceApi.getHabits(30, Boolean(opts?.force)),
             intelligenceApi.listWorkModes(),
           ]);
+          advisorSubTabCache.habits = h;
+          advisorSubTabCache.workModes = wm;
+          advisorSubTabCache.habitsLoaded = true;
           setHabits(h);
           setWorkModes(wm);
         } else if (tab === 'skills') {
-          setSkillsAudit(await intelligenceApi.getSkillsAudit());
+          const sa = await intelligenceApi.getSkillsAudit();
+          advisorSubTabCache.skillsAudit = sa;
+          setSkillsAudit(sa);
         } else if (tab === 'instructions') {
           const [ia, sn] = await Promise.all([
             intelligenceApi.getInstructionsAudit(),
             intelligenceApi.listSnapshots(),
           ]);
+          advisorSubTabCache.instrAudit = ia;
+          advisorSubTabCache.snapshots = sn;
           setInstrAudit(ia);
           setSnapshots(sn);
-        } else if (tab === 'tools') {
-          const [rt, fr, ir, rg] = await Promise.all([
-            intelligenceApi.getWeeklyRetro(retroDays),
-            intelligenceApi.getFrictionReport(20),
-            intelligenceApi.getIdeaRadar(),
-            intelligenceApi.listSessionResumeGroups(50),
-          ]);
-          setRetro(rt);
-          setFriction(fr);
-          setIdeaRadar(ir);
-          setResumeGroups(rg);
         }
       } catch (err) {
         onNotice(
           err instanceof Error ? err.message : tx('加载子面板数据失败', 'Failed to load panel'),
         );
       } finally {
-        setLoadingSubTab(false);
+        if (needsSkeleton) setLoadingSubTab(false);
       }
     },
-    [onNotice, retroDays, tx],
+    [onNotice, tx],
   );
 
   useEffect(() => {
@@ -617,7 +597,7 @@ export function AdvisorView({
     promptText: string,
     reasonNotice?: string,
   ) => {
-    const briefMd = buildDeterministicLocalBrief(freshCtx, promptText, tx);
+    const briefMd = buildDeterministicLocalBrief({ ctx: freshCtx, prompt: promptText, tx });
     const meta: AdvisorMessageMetadata = {
       mode: 'local',
       backendLabel: tx('本地只读引擎', 'Local Deterministic'),
@@ -734,7 +714,7 @@ export function AdvisorView({
         mode: isCliBackend(added) ? 'cli' : 'api',
         modeExplicit: true,
         backendId: added.id,
-        modelId: added.models[0] ?? 'gpt-5.4',
+        modelId: added.models[0] ?? '',
       });
       setManualFilePath('');
       onNotice(tx(`已只读导入 ${added.label}`, `Imported ${added.label} (read-only)`));
@@ -913,9 +893,6 @@ export function AdvisorView({
         return;
       }
 
-      let answerBuf = '';
-      let reasoningBuf = '';
-      const toolsBuf: string[] = [];
       const startedAt = Date.now();
 
       setStreamDraft('');
@@ -924,7 +901,10 @@ export function AdvisorView({
       setIsStreaming(true);
 
       const historyMsgs = [...messages, userMsg].slice(-8).map((m) => ({
-        role: m.role,
+        role: (m.role === 'assistant' || m.role === 'system' ? m.role : 'user') as
+          | 'user'
+          | 'assistant'
+          | 'system',
         content: m.content,
       }));
 
@@ -934,99 +914,85 @@ export function AdvisorView({
       const finalCwd = scopeInfo.cwd ?? finalScopePaths[0] ?? null;
 
       try {
-        const session = await advisorApi.streamChat(
-          {
-            backendId: activeBackendId,
-            modelId: activeModelId,
-            systemPrompt: `${freshCtx?.system_prompt ?? ''}\n\n${freshCtx?.context_markdown ?? ''}`,
-            messages: historyMsgs,
-            maxTokens: 2400,
-            reasoningEffort: activeEffort || 'auto',
-            cwd: finalCwd,
-            scopePaths: finalScopePaths,
-          },
-          async (ev) => {
-            if (ev.kind === 'delta') {
-              answerBuf += ev.text;
-              setStreamDraft(answerBuf);
-            } else if (ev.kind === 'reasoning') {
-              reasoningBuf += ev.text;
-              setThinkingDraft(reasoningBuf);
-            } else if (ev.kind === 'tool') {
-              const stepText = (ev.text || '').trim();
-              if (stepText && toolsBuf[toolsBuf.length - 1] !== stepText) {
-                toolsBuf.push(stepText);
-                setToolSteps([...toolsBuf]);
-              }
-            } else if (ev.kind === 'done') {
-              const finalElapsed = Number(((Date.now() - startedAt) / 1000).toFixed(1));
-              setIsStreaming(false);
-              setStreamingId(null);
-              setStreamDraft('');
-              setThinkingDraft('');
-              setToolSteps([]);
-              session.dispose();
-              if (activeSessionRef.current?.streamId === session.streamId) {
-                activeSessionRef.current = null;
-              }
-              if (answerBuf.trim()) {
-                const meta: AdvisorMessageMetadata = {
-                  reasoning: reasoningBuf.trim() || undefined,
-                  tools: toolsBuf.length > 0 ? toolsBuf : undefined,
-                  mode: activeMode,
-                  backendId: activeBackendId,
-                  backendLabel: selectedBackend?.label ?? activeBackendId,
-                  modelId: activeModelId,
-                  reasoningEffort: activeEffort,
-                  elapsedSec: finalElapsed,
-                };
-                const assistantMsg = await intelligenceApi.appendAdvisorMessage(convId, {
-                  role: 'assistant',
-                  content: answerBuf,
-                  metadata_json: JSON.stringify(meta),
+        const session = await startAdvisorStream({
+          backendId: activeBackendId,
+          modelId: activeModelId,
+          ctx: freshCtx,
+          messages: historyMsgs,
+          maxTokens: 2400,
+          reasoningEffort: activeEffort || 'auto',
+          cwd: finalCwd,
+          scopePaths: finalScopePaths,
+          onAnswerUpdate: (acc) => setStreamDraft(acc),
+          onThinkingUpdate: (acc) => setThinkingDraft(acc),
+          onToolsUpdate: (nextTools) => setToolSteps(nextTools),
+          onDone: async ({ answer: answerBuf, reasoning: reasoningBuf, tools: toolsBuf }) => {
+            const finalElapsed = Number(((Date.now() - startedAt) / 1000).toFixed(1));
+            setIsStreaming(false);
+            setStreamingId(null);
+            setStreamDraft('');
+            setThinkingDraft('');
+            setToolSteps([]);
+            if (activeSessionRef.current?.streamId === session.streamId) {
+              activeSessionRef.current = null;
+            }
+            if (answerBuf.trim()) {
+              const meta: AdvisorMessageMetadata = {
+                reasoning: reasoningBuf.trim() || undefined,
+                tools: toolsBuf.length > 0 ? toolsBuf : undefined,
+                mode: activeMode,
+                backendId: activeBackendId,
+                backendLabel: selectedBackend?.label ?? activeBackendId,
+                modelId: activeModelId,
+                reasoningEffort: activeEffort,
+                elapsedSec: finalElapsed,
+              };
+              const assistantMsg = await intelligenceApi.appendAdvisorMessage(convId, {
+                role: 'assistant',
+                content: answerBuf,
+                metadata_json: JSON.stringify(meta),
+              });
+              setMessages((prev) => [...prev, assistantMsg]);
+              try {
+                const rep = await intelligenceApi.createAdvisorReport({
+                  report_kind: activeScenario,
+                  target_id: targetId || null,
+                  title: clean.slice(0, 48),
+                  backend_label: selectedBackend?.label ?? activeBackendId,
+                  model_id: activeModelId,
+                  prompt_fingerprint: freshCtx?.prompt_fingerprint ?? '',
+                  estimated_input_tokens: freshCtx?.estimated_input_tokens ?? 0,
+                  content_markdown: answerBuf,
                 });
-                setMessages((prev) => [...prev, assistantMsg]);
-                try {
-                  const rep = await intelligenceApi.createAdvisorReport({
-                    report_kind: activeScenario,
-                    target_id: targetId || null,
-                    title: clean.slice(0, 48),
-                    backend_label: selectedBackend?.label ?? activeBackendId,
-                    model_id: activeModelId,
-                    prompt_fingerprint: freshCtx?.prompt_fingerprint ?? '',
-                    estimated_input_tokens: freshCtx?.estimated_input_tokens ?? 0,
-                    content_markdown: answerBuf,
-                  });
-                  setReports((prev) => [rep, ...prev]);
-                } catch {
-                  // best-effort report persistence
-                }
-              }
-            } else if (ev.kind === 'error') {
-              setIsStreaming(false);
-              setStreamingId(null);
-              setStreamDraft('');
-              setThinkingDraft('');
-              setToolSteps([]);
-              session.dispose();
-              if (activeSessionRef.current?.streamId === session.streamId) {
-                activeSessionRef.current = null;
-              }
-              if (!answerBuf.trim()) {
-                await emitDeterministicBrief(
-                  convId,
-                  freshCtx,
-                  clean,
-                  ev.text
-                    ? `${truncateLabel(ev.text, 64)} · ${tx('已回退本地简报', 'Fell back to local brief')}`
-                    : tx('模型流中断，已自动回退为本地简报', 'Stream failed; fell back to local brief'),
-                );
-              } else {
-                onNotice(ev.text || tx('参谋回答中断', 'Advisor error'));
+                setReports((prev) => [rep, ...prev]);
+              } catch {
+                // best-effort report persistence
               }
             }
           },
-        );
+          onError: async ({ message, answer: answerBuf }) => {
+            setIsStreaming(false);
+            setStreamingId(null);
+            setStreamDraft('');
+            setThinkingDraft('');
+            setToolSteps([]);
+            if (activeSessionRef.current?.streamId === session.streamId) {
+              activeSessionRef.current = null;
+            }
+            if (!answerBuf.trim()) {
+              await emitDeterministicBrief(
+                convId,
+                freshCtx,
+                clean,
+                message
+                  ? `${truncateLabel(message, 64)} · ${tx('已回退本地简报', 'Fell back to local brief')}`
+                  : tx('模型流中断，已自动回退为本地简报', 'Stream failed; fell back to local brief'),
+              );
+            } else {
+              onNotice(message || tx('参谋回答中断', 'Advisor error'));
+            }
+          },
+        });
         activeSessionRef.current = session;
         setStreamingId(session.streamId);
       } catch {
@@ -1219,8 +1185,8 @@ export function AdvisorView({
       data-testid="advisor-view"
       className={
         subTab === 'chat'
-          ? 'lg:h-[calc(100vh-84px)] lg:min-h-[580px] flex flex-col gap-3'
-          : 'space-y-4'
+          ? 'md:h-[calc(100vh-84px)] md:min-h-[520px] flex flex-col gap-3 min-w-0 overflow-x-clip'
+          : 'space-y-4 min-w-0 overflow-x-clip'
       }
     >
       {/* Header matching Overview/Board masthead alignment */}
@@ -1228,7 +1194,7 @@ export function AdvisorView({
         style={{ top: stickyTopOffset }}
         className={`shrink-0 sticky z-20 flex flex-wrap items-center justify-between gap-3 transition-shadow duration-150 ${
           subTab === 'chat'
-            ? 'lg:static bg-[#F7F8FA] lg:bg-transparent py-1.5 lg:py-0'
+            ? 'md:static bg-[#F7F8FA] md:bg-transparent py-1.5 md:py-0'
             : `py-2 px-2 rounded-b-xl ${
                 pageScrolled
                   ? 'bg-white border-b border-[#CBD5E1] wp-sticky-header-scrolled'
@@ -1240,8 +1206,14 @@ export function AdvisorView({
           <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.02em] text-[#0F172A]">
             {tx('AI 参谋与工作流洞察', 'AI Advisor & Intelligence')}
           </h1>
-          <span className="rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[11.5px] font-medium text-[#1D4ED8]">
-            {tx('严格只读 · 零入侵', 'Read-Only')}
+          <span
+            title={tx(
+              '仅读取本机配置与记录做分析，不会修改任何项目源码或规则文件',
+              'Reads local workspace telemetry only; never modifies code or configs',
+            )}
+            className="rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[11.5px] font-medium text-[#1D4ED8]"
+          >
+            {tx('只读分析 · 不改代码', 'Read-Only')}
           </span>
         </div>
 
@@ -1249,17 +1221,16 @@ export function AdvisorView({
           {(
             [
               ['chat', tx('参谋对话', 'Chat')],
-              ['pipeline', tx('流水线', 'Pipeline')],
-              ['portfolio', tx('作战态势', 'Portfolio')],
+              ['pipeline', tx('工作流', 'Workflows')],
               ['habits', tx('习惯与模型', 'Habits')],
-              ['skills', tx('技能口碑', 'Skills')],
-              ['instructions', tx('指令审计', 'Rules')],
-              ['tools', tx('工具与复盘', 'Tools')],
+              ['skills', tx('技能体检', 'Skills')],
+              ['instructions', tx('规则对齐', 'Rules')],
             ] as [AdvisorSubTab, string][]
           ).map(([id, label]) => (
             <Button
               key={id}
               data-testid={`advisor-tab-${id}`}
+              aria-pressed={subTab === id}
               size="xs"
               variant={subTab === id ? 'primary' : 'secondary'}
               onClick={() => setSubTab(id)}
@@ -1271,41 +1242,44 @@ export function AdvisorView({
       </div>
 
       {subTab === 'chat' && (
-        <div className="flex-1 min-h-0 flex flex-col lg:flex-row gap-3.5">
-          {/* LEFT RAIL (292px): Project Scope, Dimensions, Setup & History */}
-          <aside className="surface-card w-full lg:w-[292px] lg:shrink-0 lg:h-full rounded-2xl border border-[#E3E8F0] p-3 flex flex-col gap-2.5 min-w-0 overflow-hidden">
+        <div className="flex-1 min-h-0 flex flex-col md:flex-row gap-3.5">
+          {/* LEFT RAIL (260px-292px): Project Scope, Dimensions, Setup & History */}
+          <aside className="surface-card w-full md:w-[260px] lg:w-[292px] md:shrink-0 md:h-full rounded-2xl border border-[#E3E8F0] p-3 flex flex-col gap-2.5 min-w-0 overflow-hidden">
             {/* 1. Checkable Project Scope */}
             <div className="shrink-0 space-y-1.5">
               <div className="flex items-center justify-between gap-1.5">
                 <div className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-[#334155]">
                   <FolderGit2 className="h-3.5 w-3.5 text-[#2563EB]" />
-                  <span>{tx('项目作用域', 'Project Scope')}</span>
+                  <span>{tx('分析范围 (项目)', 'Project Scope')}</span>
                   <span className="rounded-full bg-[#F1F5F9] px-1.5 py-0.2 text-[10.5px] font-semibold text-[#475569] tabular-nums">
                     {selectedProjectIds.length}/{projects.length}
                   </span>
                 </div>
-                <div className="flex items-center gap-1 text-[11px]">
-                  <button
-                    type="button"
+                <div className="flex items-center gap-0.5">
+                  <Button
+                    size="xs"
+                    variant="ghost"
                     onClick={() => handleScopePreset('active')}
-                    className="rounded px-1.5 py-0.5 font-medium text-[#2563EB] hover:bg-[#EFF6FF]"
+                    className="px-1"
                   >
-                    {tx('在途', 'Active')}
-                  </button>
-                  <button
-                    type="button"
+                    {tx('进行中', 'Active')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
                     onClick={() => handleScopePreset('all')}
-                    className="rounded px-1.5 py-0.5 font-medium text-[#475569] hover:bg-[#F1F5F9]"
+                    className="px-1"
                   >
                     {tx('全选', 'All')}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
                     onClick={() => handleScopePreset('clear')}
-                    className="rounded px-1.5 py-0.5 font-medium text-[#64748B] hover:bg-[#F1F5F9]"
+                    className="px-1"
                   >
                     {tx('清空', 'Clear')}
-                  </button>
+                  </Button>
                 </div>
               </div>
 
@@ -1338,7 +1312,7 @@ export function AdvisorView({
                           type="checkbox"
                           checked={checked}
                           onChange={() => handleToggleProject(p.id)}
-                          className="h-3.5 w-3.5 shrink-0 rounded border-[#CBD5E1] accent-[#2563EB]"
+                          className="size-4 shrink-0 accent-[var(--wf-control-blue)]"
                         />
                         <span
                           aria-hidden="true"
@@ -1379,19 +1353,15 @@ export function AdvisorView({
                 {dimensionPills.map((dim) => {
                   const active = includeSections.includes(dim.key);
                   return (
-                    <button
+                    <Button
                       key={dim.key}
-                      type="button"
+                      size="xs"
                       aria-pressed={active}
                       onClick={() => handleToggleSection(dim.key)}
-                      className={`tactile-press rounded-lg border px-1.5 py-1 text-[11px] font-medium truncate ${
-                        active
-                          ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
-                          : 'border-[#E2E8F0] bg-white text-[#64748B] hover:text-[#0F172A]'
-                      }`}
+                      className="min-w-0 px-1"
                     >
-                      {dim.label}
-                    </button>
+                      <span className="truncate">{dim.label}</span>
+                    </Button>
                   );
                 })}
               </div>
@@ -1419,23 +1389,22 @@ export function AdvisorView({
                       : tx('本地只读引擎', 'Local Engine')}
                   </span>
                 </div>
-                <button
-                  type="button"
+                <Button
+                  size="xs"
                   data-testid="advisor-setup-toggle"
+                  aria-expanded={showConfigPanel}
+                  aria-controls={showConfigPanel ? configPanelId : undefined}
                   onClick={() => setShowConfigPanel((v) => !v)}
-                  className={`tactile-press inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] font-semibold shrink-0 ${
-                    showConfigPanel
-                      ? 'border-[#93C5FD] bg-[#EFF6FF] text-[#1D4ED8]'
-                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]'
-                  }`}
+                  className="shrink-0"
+                  leadingIcon={<Settings2 />}
                 >
-                  <Settings2 className="h-3 w-3" />
-                  <span>{tx('接入配置', 'Setup')}</span>
-                </button>
+                  {tx('接入配置', 'Setup')}
+                </Button>
               </div>
 
               {showConfigPanel && (
                 <div
+                  id={configPanelId}
                   data-testid="advisor-config-panel"
                   className="panel-enter rounded-xl border border-[#DCE4F0] bg-[#F8FAFC] p-2.5 space-y-2.5 max-h-[230px] overflow-y-auto"
                 >
@@ -1470,19 +1439,48 @@ export function AdvisorView({
                             )}
                           </div>
                           {b.available && (
-                            <button
-                              type="button"
+                            <Button
+                              size="xs"
+                              variant="subtle"
                               disabled={testingConn}
                               onClick={() => void handleTestBackend(b.id, b.models[0] ?? 'default')}
-                              className="shrink-0 rounded border border-[#DBEAFE] bg-[#EFF6FF] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#1D4ED8]"
+                              className="shrink-0"
+                              leadingIcon={<Zap />}
                             >
                               {tx('测试', 'Test')}
-                            </button>
+                            </Button>
                           )}
                         </div>
                       ))
                     )}
                   </div>
+
+                  {/* Registered Custom Clients from Workflow Registry */}
+                  {customClients.length > 0 && (
+                    <div className="space-y-1 border-t border-[#E2E8F0] pt-2">
+                      <div className="text-[10.5px] font-semibold uppercase tracking-wide text-[#64748B]">
+                        {tx('工作流自定义客户端', 'Custom Clients')}
+                      </div>
+                      {customClients.map((cc) => (
+                        <div
+                          key={cc.id}
+                          className="flex items-center justify-between gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate font-semibold text-[#0F172A]">{cc.name}</div>
+                            {cc.cli_command && (
+                              <div className="truncate font-mono text-[10px] text-[#64748B]">
+                                {cc.cli_command}
+                              </div>
+                            )}
+                          </div>
+                          <span className="shrink-0 rounded bg-[#EFF6FF] px-1.5 py-0.5 text-[10px] font-medium text-[#1D4ED8]">
+                            {cc.id}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   {/* Register Custom CLI Path */}
                   <div className="space-y-1 border-t border-[#E2E8F0] pt-2">
@@ -1494,7 +1492,7 @@ export function AdvisorView({
                         aria-label={tx('CLI 类型', 'CLI kind')}
                         value={cliKindInput}
                         onChange={(e) => setCliKindInput(e.target.value)}
-                        className="rounded border border-[#D6DCE6] bg-white px-1.5 py-1 text-[11px] text-[#0F172A]"
+                        className="wf-input w-auto shrink-0 px-1.5 py-1 text-[12px]"
                       >
                         <option value="codex">Codex</option>
                         <option value="claude">Claude</option>
@@ -1505,8 +1503,9 @@ export function AdvisorView({
                         type="text"
                         value={cliPathInput}
                         onChange={(e) => setCliPathInput(e.target.value)}
+                        aria-label={tx('可执行文件路径', 'Binary path')}
                         placeholder={tx('可执行文件路径…', 'Binary path...')}
-                        className="min-w-0 flex-1 rounded border border-[#D6DCE6] bg-white px-2 py-1 text-[11px]"
+                        className="wf-input min-w-0 flex-1 px-2 py-1 text-[12px]"
                       />
                     </div>
                     <div className="flex items-center gap-1">
@@ -1514,12 +1513,16 @@ export function AdvisorView({
                         type="text"
                         value={cliLabelInput}
                         onChange={(e) => setCliLabelInput(e.target.value)}
+                        aria-label={tx('显示名称', 'Display name')}
                         placeholder={tx('显示名称（可选）', 'Label (optional)')}
-                        className="min-w-0 flex-1 rounded border border-[#D6DCE6] bg-white px-2 py-1 text-[11px]"
+                        className="wf-input min-w-0 flex-1 px-2 py-1 text-[12px]"
                       />
                       {advisorApi.isSupported() && (
-                        <button
-                          type="button"
+                        <IconButton
+                          size="xs"
+                          variant="secondary"
+                          label={tx('选择可执行文件', 'Browse binary')}
+                          icon={<FolderOpen />}
                           onClick={() =>
                             void advisorApi
                               .pickCliExecutable()
@@ -1528,11 +1531,7 @@ export function AdvisorView({
                               })
                               .catch(() => undefined)
                           }
-                          className="shrink-0 rounded border border-[#D6DCE6] bg-white px-1.5 py-1 text-[11px] text-[#475569] hover:text-[#0F172A]"
-                          title={tx('选择可执行文件', 'Browse binary')}
-                        >
-                          <FolderOpen className="h-3 w-3" />
-                        </button>
+                        />
                       )}
                       <Button
                         size="xs"
@@ -1549,22 +1548,23 @@ export function AdvisorView({
                   <div className="space-y-1 border-t border-[#E2E8F0] pt-2">
                     <div className="flex items-center justify-between text-[10.5px] font-semibold text-[#475569]">
                       <span>{tx('只读导入配置 (.toml/.json)', 'Import Config (.toml/.json)')}</span>
-                      <button
-                        type="button"
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        leadingIcon={<FilePlus2 />}
                         onClick={() => void handleImportFile()}
-                        className="inline-flex items-center gap-0.5 text-[#2563EB] hover:underline"
                       >
-                        <FilePlus2 className="h-3 w-3" />
-                        <span>{tx('浏览', 'Pick')}</span>
-                      </button>
+                        {tx('浏览', 'Pick')}
+                      </Button>
                     </div>
                     <div className="flex items-center gap-1">
                       <input
                         type="text"
                         value={manualFilePath}
                         onChange={(e) => setManualFilePath(e.target.value)}
+                        aria-label={tx('配置文件路径', 'Config file path')}
                         placeholder="~/.codex/config.toml"
-                        className="min-w-0 flex-1 rounded border border-[#D6DCE6] bg-white px-2 py-1 font-mono text-[10.5px]"
+                        className="wf-input min-w-0 flex-1 px-2 py-1 font-mono text-[12px]"
                       />
                       <Button
                         size="xs"
@@ -1582,77 +1582,68 @@ export function AdvisorView({
             {/* 4. History & Reports (fills remaining left-rail height via flex-1) */}
             <div className="flex-1 min-h-0 border-t border-[#EEF2F7] pt-2.5 flex flex-col gap-1.5">
               <div className="shrink-0 flex items-center justify-between gap-1.5">
-                <div className="inline-flex items-center rounded-lg bg-[#F1F5F9] p-0.5 border border-[#E2E8F0]">
-                  <button
-                    type="button"
+                <div
+                  role="group"
+                  aria-label={tx('历史内容类型', 'History type')}
+                  className="inline-flex items-center gap-0.5 rounded-lg bg-[var(--wf-control-hover)] p-0.5"
+                >
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-pressed={historyTab === 'chats'}
                     onClick={() => setHistoryTab('chats')}
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                      historyTab === 'chats'
-                        ? 'bg-white text-[#0F172A] shadow-xs'
-                        : 'text-[#64748B] hover:text-[#0F172A]'
-                    }`}
                   >
                     {tx('对话', 'Chats')} {conversations.length > 0 ? conversations.length : ''}
-                  </button>
-                  <button
-                    type="button"
+                  </Button>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    aria-pressed={historyTab === 'reports'}
                     onClick={() => setHistoryTab('reports')}
-                    className={`rounded-md px-2 py-0.5 text-[11px] font-semibold ${
-                      historyTab === 'reports'
-                        ? 'bg-white text-[#0F172A] shadow-xs'
-                        : 'text-[#64748B] hover:text-[#0F172A]'
-                    }`}
                   >
                     {tx('报告', 'Reports')} {sortedReports.length > 0 ? sortedReports.length : ''}
-                  </button>
+                  </Button>
                 </div>
 
-                <button
-                  type="button"
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  leadingIcon={<Plus />}
                   onClick={() => {
                     setActiveConvId(null);
                     setMessages([]);
                     setInspectedReport(null);
                     setHistoryTab('chats');
                   }}
-                  className="tactile-press inline-flex items-center gap-0.5 rounded-lg px-2 py-0.5 text-[11px] font-semibold text-[#2563EB] hover:bg-[#EFF6FF]"
                 >
-                  <Plus className="h-3 w-3" />
-                  <span>{tx('新对话', 'New')}</span>
-                </button>
+                  {tx('新对话', 'New')}
+                </Button>
               </div>
 
               <div className="flex-1 min-h-0 overflow-y-auto space-y-1 pr-0.5">
                 {historyTab === 'chats' ? (
                   conversations.length > 0 ? (
                     conversations.map((c) => (
-                      <div
-                        key={c.id}
-                        className={`group flex items-center gap-1 rounded-lg px-2 py-1 ${
-                          activeConvId === c.id
-                            ? 'bg-[#EFF6FF] text-[#1D4ED8]'
-                            : 'text-[#475569] hover:bg-[#F8FAFC]'
-                        }`}
-                      >
-                        <MessageSquare className="h-3 w-3 shrink-0 opacity-70" />
-                        <button
-                          type="button"
+                      <div key={c.id} className="flex items-center gap-1">
+                        <Button
+                          size="xs"
+                          variant="ghost"
                           title={c.title}
+                          aria-label={c.title}
+                          aria-pressed={activeConvId === c.id}
                           onClick={() => setActiveConvId(c.id)}
-                          className={`min-w-0 flex-1 py-0.5 text-left text-[11.5px] truncate ${
-                            activeConvId === c.id ? 'font-semibold' : ''
-                          }`}
+                          className="min-w-0 flex-1 justify-start text-left"
+                          leadingIcon={<MessageSquare />}
                         >
-                          {truncateLabel(c.title, 26)}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={tx('删除对话', 'Delete')}
+                          <span className="truncate">{c.title}</span>
+                        </Button>
+                        <IconButton
+                          size="xs"
+                          variant="danger"
+                          label={tx(`删除对话：${c.title}`, `Delete conversation: ${c.title}`)}
+                          icon={<Trash2 />}
                           onClick={() => void handleDeleteConversation(c.id)}
-                          className="shrink-0 rounded p-1 text-[#94A3B8] hover:bg-[#FFF1F2] hover:text-[#BE123C]"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
+                        />
                       </div>
                     ))
                   ) : (
@@ -1670,20 +1661,20 @@ export function AdvisorView({
                           </span>
                         </div>
                         <div className="flex items-center justify-between">
-                          <span>{tx('Agent CLI', 'Agent CLIs')}</span>
+                          <span>{tx('本地工具 (CLI)', 'Local CLI')}</span>
                           <span className="font-mono font-semibold text-[#0F172A] tabular-nums">
                             {cliBackends.filter((b) => b.available).length}/{cliBackends.length}
                           </span>
                         </div>
                         <div className="flex items-center justify-between">
-                          <span>{tx('ECPA / API', 'ECPA / API')}</span>
+                          <span>{tx('API 模型代理', 'API Proxy')}</span>
                           <span className="font-mono font-semibold text-[#0F172A] tabular-nums">
                             {apiBackends.filter((b) => b.available).length}/{apiBackends.length}
                           </span>
                         </div>
                       </div>
                       <div className="rounded-lg bg-white border border-[#E2E8F0] px-2 py-1.5 text-[11px] text-[#64748B]">
-                        {tx('全程只读沙箱，绝不修改源码与配置文件。', 'Strictly read-only sandbox; source files untouched.')}
+                        {tx('全程只读分析，绝不修改源码与配置文件。', 'Strictly read-only analysis; source files untouched.')}
                       </div>
                     </div>
                   )
@@ -1691,42 +1682,33 @@ export function AdvisorView({
                   sortedReports.map((r) => {
                     const selected = inspectedReport?.id === r.id;
                     return (
-                      <div
-                        key={r.id}
-                        className={`flex items-center gap-1 rounded-lg px-2 py-1 ${
-                          selected
-                            ? 'bg-[#EFF6FF] text-[#1D4ED8]'
-                            : 'text-[#475569] hover:bg-[#F8FAFC]'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          aria-label={r.pinned ? tx('取消置顶', 'Unpin') : tx('置顶', 'Pin')}
+                      <div key={r.id} className="flex items-center gap-1">
+                        <IconButton
+                          size="xs"
+                          variant="ghost"
+                          label={r.pinned ? tx('取消置顶', 'Unpin') : tx('置顶', 'Pin')}
+                          icon={r.pinned ? <PinOff /> : <Pin />}
+                          aria-pressed={r.pinned}
                           onClick={() => void handleTogglePinReport(r)}
-                          className={`shrink-0 rounded p-0.5 ${
-                            r.pinned ? 'text-[#2563EB]' : 'text-[#94A3B8] hover:text-[#475569]'
-                          }`}
-                        >
-                          <Pin className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
+                        />
+                        <Button
+                          size="xs"
+                          variant="ghost"
                           title={r.title}
+                          aria-label={r.title}
+                          aria-pressed={selected}
                           onClick={() => setInspectedReport(selected ? null : r)}
-                          className={`min-w-0 flex-1 py-0.5 text-left text-[11.5px] truncate ${
-                            selected ? 'font-semibold' : ''
-                          }`}
+                          className="min-w-0 flex-1 justify-start px-1 text-left"
                         >
-                          {truncateLabel(r.title, 24)}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={tx('删除报告', 'Delete')}
+                          <span className="truncate">{r.title}</span>
+                        </Button>
+                        <IconButton
+                          size="xs"
+                          variant="danger"
+                          label={tx(`删除报告：${r.title}`, `Delete report: ${r.title}`)}
+                          icon={<Trash2 />}
                           onClick={() => void handleDeleteReport(r.id)}
-                          className="shrink-0 rounded p-1 text-[#94A3B8] hover:bg-[#FFF1F2] hover:text-[#BE123C]"
-                        >
-                          <Trash2 className="h-3 w-3" />
-                        </button>
+                        />
                       </div>
                     );
                   })
@@ -1745,7 +1727,7 @@ export function AdvisorView({
           </aside>
 
           {/* MAIN CHAT DESK: Top Bar + Evidence + Feed/Executive Empty State + Multi-Line Composer */}
-          <section className="surface-card flex-1 min-w-0 lg:h-full flex flex-col min-h-[540px] rounded-2xl border border-[#E3E8F0] overflow-hidden">
+          <section className="surface-card flex-1 min-w-0 md:h-full md:min-h-0 flex flex-col min-h-[420px] rounded-2xl border border-[#E3E8F0] overflow-hidden">
             {/* Compact Top Action Bar */}
             <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F7] bg-[#FAFBFD] px-3.5 py-2.5">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -1757,15 +1739,15 @@ export function AdvisorView({
                     setScenario(e.target.value as AdvisorScenario);
                     setIgnoredCacheFp(null);
                   }}
-                  className="rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1 text-[12px] font-semibold text-[#0F172A] focus:border-[#2563EB] focus:outline-none"
+                  className="wf-input w-auto px-2.5 py-1 text-[13px] font-semibold"
                 >
                   <option value="global">{tx('全局体检', 'Global')}</option>
                   <option value="project_brief">{tx('项目深挖', 'Project')}</option>
-                  <option value="habits">{tx('习惯模型', 'Habits')}</option>
-                  <option value="skill_audit">{tx('技能清理', 'Skills')}</option>
-                  <option value="instructions_audit">{tx('指令对齐', 'Rules')}</option>
+                  <option value="habits">{tx('习惯与模型', 'Habits')}</option>
+                  <option value="skill_audit">{tx('技能体检', 'Skills')}</option>
+                  <option value="instructions_audit">{tx('规则对齐', 'Rules')}</option>
                   <option value="weekly_retro">{tx('工程复盘', 'Retro')}</option>
-                  <option value="friction_distill">{tx('摩擦蒸馏', 'Friction')}</option>
+                  <option value="friction_distill">{tx('常见卡壳提炼', 'Friction')}</option>
                 </select>
 
                 {scenario === 'project_brief' && (
@@ -1776,7 +1758,7 @@ export function AdvisorView({
                       setTargetId(e.target.value);
                       setIgnoredCacheFp(null);
                     }}
-                    className="max-w-[200px] rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-1 text-[12px] font-medium text-[#1D4ED8] focus:outline-none"
+                    className="wf-input w-auto max-w-[200px] border-[var(--wf-control-selected-edge)] bg-[var(--wf-control-selected)] px-2 py-1 text-[13px] font-medium text-[var(--wf-control-selected-ink)]"
                   >
                     <option value="">{tx('选择项目…', 'Select project...')}</option>
                     {projects.map((p) => (
@@ -1853,8 +1835,11 @@ export function AdvisorView({
                   >
                     <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                       <Sparkles className="h-3.5 w-3.5 shrink-0 text-[#2563EB]" />
-                      <span className="font-semibold text-[#1D4ED8]">
-                        {tx('命中指纹缓存', 'Cache Hit')}
+                      <span
+                        title={tx('工作区内容未变化，可直接复用上次分析结果', 'Workspace unchanged since last run')}
+                        className="font-semibold text-[#1D4ED8]"
+                      >
+                        {tx('已有最新分析缓存', 'Cached Result Ready')}
                       </span>
                       <span className="text-[#334155] truncate max-w-[220px]">
                         {cachedReport.title}
@@ -1869,7 +1854,7 @@ export function AdvisorView({
                         variant="primary"
                         onClick={() => void handleLoadCachedReport(cachedReport)}
                       >
-                        {tx('加载缓存', 'Load')}
+                        {tx('加载结果', 'Load')}
                       </Button>
                       <Button
                         size="xs"
@@ -1880,14 +1865,16 @@ export function AdvisorView({
                           onNotice(tx('已忽略缓存，可重新生成', 'Cache bypassed'));
                         }}
                       >
-                        {tx('强制重算', 'Recompute')}
+                        {tx('重新分析', 'Recompute')}
                       </Button>
                     </div>
                   </div>
                 )}
 
                 {bundle && bundle.evidence_capsules.length > 0 && (
-                  <EvidenceCapsules capsules={bundle.evidence_capsules} />
+                  <Suspense fallback={null}>
+                    <EvidenceCapsules capsules={bundle.evidence_capsules} />
+                  </Suspense>
                 )}
 
                 {inspectedReport && (
@@ -1940,22 +1927,22 @@ export function AdvisorView({
                         >
                           {tx('删除', 'Delete')}
                         </Button>
-                        <button
-                          type="button"
-                          aria-label={tx('关闭预览', 'Close')}
+                        <IconButton
+                          size="xs"
+                          label={tx('关闭预览', 'Close preview')}
+                          icon={<X />}
                           onClick={() => setInspectedReport(null)}
-                          className="rounded p-1 text-[#64748B] hover:bg-[#E2E8F0] hover:text-[#0F172A]"
-                        >
-                          <X className="h-3.5 w-3.5" />
-                        </button>
+                        />
                       </div>
                     </div>
                     <div className="max-h-[220px] overflow-y-auto pr-1">
-                      <AdvisorMarkdown
-                        content={inspectedReport.content_markdown}
-                        compact
-                        onCopied={onNotice}
-                      />
+                      <Suspense fallback={null}>
+                        <AdvisorMarkdown
+                          content={inspectedReport.content_markdown}
+                          compact
+                          onCopied={onNotice}
+                        />
+                      </Suspense>
                     </div>
                   </div>
                 )}
@@ -1996,28 +1983,28 @@ export function AdvisorView({
                           ~{formatTokensCompact(estimatedTokens)}
                         </span>
                         <span className="text-[11px] font-medium text-[#2563EB] tabular-nums">
-                          {formatTokensCompact(tokenCap)} · {bundle?.evidence_capsules.length ?? 0} {tx('胶囊', 'caps')}
+                          {formatTokensCompact(tokenCap)} · {bundle?.evidence_capsules.length ?? 0} {tx('条依据', 'refs')}
                         </span>
                       </div>
                     </div>
 
                     <div className="rounded-xl border border-[#E3E8F0] bg-[#FAFBFD] px-3 py-2.5 space-y-1">
                       <div className="text-[11px] font-medium text-[#64748B]">
-                        {tx('推理引擎', 'Active Engine')}
+                        {tx('当前引擎', 'Active Engine')}
                       </div>
                       <div className="flex items-center justify-between gap-1.5 min-w-0">
                         <span className="text-[13px] font-semibold text-[#0F172A] truncate">
                           {selectedBackend ? truncateLabel(selectedBackend.label, 14) : tx('本地简报', 'Local')}
                         </span>
                         <span className="shrink-0 rounded bg-[#EFF6FF] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#1D4ED8]">
-                          {activeMode === 'cli' ? 'CLI' : 'ECPA'}
+                          {activeMode === 'cli' ? tx('本地 CLI', 'CLI') : tx('API 代理', 'API')}
                         </span>
                       </div>
                     </div>
 
                     <div className="rounded-xl border border-[#E3E8F0] bg-[#FAFBFD] px-3 py-2.5 space-y-1">
                       <div className="text-[11px] font-medium text-[#64748B]">
-                        {tx('当前焦点信号', 'Top Signal')}
+                        {tx('优先关注', 'Top Signal')}
                       </div>
                       <div className="text-[12.5px] font-semibold text-[#0F172A] truncate" title={topCapsule?.detail || topCapsule?.label}>
                         {topCapsule
@@ -2035,8 +2022,8 @@ export function AdvisorView({
                       </span>
                       <span className="text-[11px] text-[#64748B]">
                         {activeMode === 'cli'
-                          ? tx('Agent CLI 只读沙箱可实时检索选中仓库', 'Agent CLI inspects checked repos read-only')
-                          : tx('ECPA / API 模式支持多模型推理链', 'ECPA / API mode with live reasoning')}
+                          ? tx('本地命令行可只读检索选中项目，不改代码', 'Local CLI inspects checked repos read-only')
+                          : tx('API 代理模式支持多模型深度分析', 'API proxy mode with multi-model reasoning')}
                       </span>
                     </div>
 
@@ -2060,16 +2047,17 @@ export function AdvisorView({
                                   {card.title}
                                 </span>
                               </div>
-                              <button
-                                type="button"
+                              <Button
+                                size="xs"
+                                variant="subtle"
+                                leadingIcon={<Sparkles />}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   void runAdvisorPrompt(card.prompt, card.scenario);
                                 }}
-                                className="tactile-press shrink-0 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE]"
                               >
                                 {tx('启动', 'Run')}
-                              </button>
+                              </Button>
                             </div>
                             <div className="text-[12px] leading-snug text-[#64748B]">
                               {card.desc}
@@ -2090,8 +2078,8 @@ export function AdvisorView({
                     key={m.id}
                     className={
                       m.role === 'user'
-                        ? 'ml-6 lg:ml-14 rounded-2xl border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-2.5 text-[13px] text-[#0F172A] whitespace-pre-wrap break-words'
-                        : 'mr-1 lg:mr-8 rounded-2xl border border-[#E3E8F0] bg-[#FAFBFD] px-4 py-3 space-y-2.5'
+                        ? 'ml-6 md:ml-14 rounded-2xl border border-[#DBEAFE] bg-[#EFF6FF] px-3.5 py-2.5 text-[13px] text-[#0F172A] whitespace-pre-wrap break-words'
+                        : 'mr-1 md:mr-8 rounded-2xl border border-[#E3E8F0] bg-[#FAFBFD] px-4 py-3 space-y-2.5'
                     }
                   >
                     {m.role === 'assistant' && (meta.backendLabel || meta.modelId) && (
@@ -2111,7 +2099,7 @@ export function AdvisorView({
                         )}
                         {meta.reasoningEffort && meta.reasoningEffort !== 'auto' && meta.reasoningEffort !== 'none' && (
                           <span className="rounded bg-[#EFF6FF] px-1.5 py-0.2 text-[10.5px] font-medium text-[#1D4ED8]">
-                            {tx('推理', 'Effort')}: {formatReasoningEffortLabel(meta.reasoningEffort, tx)}
+                            {tx('思考', 'Effort')}: {formatReasoningEffortLabel(meta.reasoningEffort, tx)}
                           </span>
                         )}
                       </div>
@@ -2127,7 +2115,9 @@ export function AdvisorView({
                     )}
 
                     {m.role === 'assistant' ? (
-                      <AdvisorMarkdown content={m.content} onCopied={onNotice} />
+                      <Suspense fallback={null}>
+                        <AdvisorMarkdown content={m.content} onCopied={onNotice} />
+                      </Suspense>
                     ) : (
                       <div>{m.content}</div>
                     )}
@@ -2171,7 +2161,7 @@ export function AdvisorView({
               {isStreaming && (
                 <div
                   data-testid="advisor-streaming-card"
-                  className="mr-1 lg:mr-8 rounded-2xl border border-[#BFDBFE] bg-[#F8FAFF] px-4 py-3 space-y-2.5"
+                  className="mr-1 md:mr-8 rounded-2xl border border-[#BFDBFE] bg-[#F8FAFF] px-4 py-3 space-y-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#475569]">
                     <div className="flex items-center gap-1.5 min-w-0">
@@ -2203,7 +2193,9 @@ export function AdvisorView({
                   />
 
                   {streamDraft ? (
-                    <AdvisorMarkdown content={streamDraft} onCopied={onNotice} />
+                    <Suspense fallback={null}>
+                      <AdvisorMarkdown content={streamDraft} onCopied={onNotice} />
+                    </Suspense>
                   ) : (
                     <div className="text-[12px] text-[#64748B]">
                       {activeMode === 'cli'
@@ -2240,14 +2232,13 @@ export function AdvisorView({
                     >
                       {tx('脱敏提问', 'Sanitize')}
                     </Button>
-                    <button
-                      type="button"
-                      aria-label={tx('忽略', 'Dismiss')}
+                    <IconButton
+                      size="xs"
+                      variant="danger"
+                      label={tx('忽略报错栈提示', 'Dismiss stack trace notice')}
+                      icon={<X />}
                       onClick={() => setDismissedStackBanner(true)}
-                      className="rounded p-1 text-[#92400E] hover:bg-[#FEF3C7]"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                    />
                   </div>
                 </div>
               )}
@@ -2261,6 +2252,9 @@ export function AdvisorView({
                 <textarea
                   ref={textareaRef}
                   rows={2}
+                  aria-label={tx('向只读参谋提问', 'Ask the read-only advisor')}
+                  aria-invalid={errors.composer ? true : undefined}
+                  aria-describedby={errors.composer ? composerErrorId : undefined}
                   value={inputText}
                   onChange={(e) => {
                     setInputText(e.target.value);
@@ -2274,8 +2268,13 @@ export function AdvisorView({
                     '向只读参谋提问（Enter 发送 · Shift+Enter 换行，支持粘贴报错栈自动脱敏）…',
                     'Ask the read-only advisor (Enter to send, Shift+Enter for newline)...',
                   )}
-                  className="block w-full resize-none border-0 bg-transparent px-3.5 pt-2.5 pb-1.5 text-[13px] leading-relaxed text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none max-h-[150px] overflow-y-auto"
+                  className="block max-h-[150px] w-full resize-none overflow-y-auto rounded-t-xl border-0 bg-transparent px-3.5 pt-2.5 pb-1.5 text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus-visible:outline-offset-[-2px]"
                 />
+                {errors.composer && (
+                  <p id={composerErrorId} role="alert" className="px-3.5 pb-1 text-[12px] text-[var(--wf-field-error)]">
+                    {errors.composer}
+                  </p>
+                )}
 
                 {/* Bottom Pill Toolbar + Send/Stop */}
                 <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#EEF2F7] px-2.5 py-2">
@@ -2334,47 +2333,37 @@ export function AdvisorView({
       {subTab === 'pipeline' && (
         <PipelinePanel
           projects={projects}
-          selectedProject={selectedProject}
           backends={backends}
+          onRefreshBackends={loadBackendsAndHistory}
           onNotice={onNotice}
         />
       )}
 
-      {subTab !== 'chat' && subTab !== 'pipeline' && loadingSubTab ? (
+      {subTab !== 'chat' &&
+      subTab !== 'pipeline' &&
+      loadingSubTab &&
+      ((subTab === 'habits' && !habits) ||
+        (subTab === 'skills' && !skillsAudit) ||
+        (subTab === 'instructions' && !instrAudit)) ? (
         <ViewSkeleton
           variant="advisor"
           label={tx('正在加载参谋子面板…', 'Loading advisor panel...')}
         />
       ) : (
-        <>
-          {subTab === 'portfolio' && (
-            <PortfolioPanel
-              portfolio={portfolio}
-              projects={projects}
-              selectedProject={selectedProject}
-              loading={loadingSubTab}
-              onRefresh={() => void loadSubTabData('portfolio')}
-              onRefreshApp={onRefreshApp}
-              onOpenProject={onOpenProject}
-              onDiagnoseProject={(projectId) => {
-                if (onDiagnoseProject) {
-                  onDiagnoseProject(projectId);
-                } else {
-                  setTargetId(projectId);
-                  setScenario('project_brief');
-                  setSubTab('chat');
-                }
-              }}
-              onNotice={onNotice}
+        <Suspense
+          fallback={
+            <ViewSkeleton
+              variant="advisor"
+              label={tx('正在加载参谋子面板…', 'Loading advisor panel...')}
             />
-          )}
-
+          }
+        >
           {subTab === 'habits' && (
             <HabitsPanel
               habits={habits}
               workModes={workModes}
               loading={loadingSubTab}
-              onRefresh={() => void loadSubTabData('habits')}
+              onRefresh={() => void loadSubTabData('habits', { force: true })}
               onNotice={onNotice}
             />
           )}
@@ -2383,7 +2372,7 @@ export function AdvisorView({
             <SkillAuditPanel
               audit={skillsAudit}
               loading={loadingSubTab}
-              onRefresh={() => void loadSubTabData('skills')}
+              onRefresh={() => void loadSubTabData('skills', { force: true })}
               onNotice={onNotice}
             />
           )}
@@ -2392,29 +2381,13 @@ export function AdvisorView({
             <InstructionsAuditPanel
               audit={instrAudit}
               snapshots={snapshots}
-              loading={loadingSubTab}
-              onRefresh={() => void loadSubTabData('instructions')}
-              onNotice={onNotice}
-            />
-          )}
-
-          {subTab === 'tools' && (
-            <ToolsRetroPanel
               projects={projects}
-              retro={retro}
-              retroDays={retroDays}
-              onChangeRetroDays={setRetroDays}
-              friction={friction}
-              ideaRadar={ideaRadar}
-              resumeGroups={resumeGroups}
-              onRefresh={() => {
-                void loadSubTabData('tools');
-                onRefreshApp?.();
-              }}
+              loading={loadingSubTab}
+              onRefresh={() => void loadSubTabData('instructions', { force: true })}
               onNotice={onNotice}
             />
           )}
-        </>
+        </Suspense>
       )}
     </div>
   );

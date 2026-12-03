@@ -291,10 +291,37 @@ pub async fn get_auth_options(
     let oauth_client_id = state
         .run_core(|core| core.effective_github_oauth_client_id())
         .await?;
-    let (gh_cli_available, gh_cli_logged_in, gh_cli_username) =
-        tokio::task::spawn_blocking(probe_gh_cli_sync)
-            .await
-            .unwrap_or((false, false, None));
+    let cache_key = resolve_gh_bin();
+    let probe = if cache_key.is_none() {
+        crate::state::GhCliProbeResult {
+            gh_cli_available: false,
+            gh_cli_logged_in: false,
+            gh_cli_username: None,
+        }
+    } else if let Some(cached) = state.get_cached_gh_cli_probe(&cache_key) {
+        cached
+    } else {
+        let (gh_cli_available, gh_cli_logged_in, gh_cli_username) = match tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::task::spawn_blocking(probe_gh_cli_sync),
+        )
+        .await
+        {
+            Ok(Ok(res)) => res,
+            _ => (false, false, None),
+        };
+        let res = crate::state::GhCliProbeResult {
+            gh_cli_available,
+            gh_cli_logged_in,
+            gh_cli_username,
+        };
+        state.set_cached_gh_cli_probe(cache_key, res.clone());
+        res
+    };
+
+    let gh_cli_available = probe.gh_cli_available;
+    let gh_cli_logged_in = probe.gh_cli_logged_in;
+    let gh_cli_username = probe.gh_cli_username;
 
     let oauth_client_id_configured = oauth_client_id.is_some();
     let oauth_client_id_preview = oauth_client_id.as_deref().map(mask_client_id);
@@ -326,6 +353,7 @@ pub async fn connect_gh_cli(
         .await
         .map_err(|err| ApiError::internal(format!("gh CLI task failed: {err}")))??;
     let (status, _) = finalize_github_connection(&state, &token, true).await?;
+    state.invalidate_gh_cli_probe_cache();
     Ok(Json(status))
 }
 
@@ -844,6 +872,7 @@ pub async fn save_token(
     AppJson(req): AppJson<SaveGitHubTokenRequest>,
 ) -> Result<Json<GitHubAccountStatusDto>, ApiError> {
     let (status, _) = finalize_github_connection(&state, &req.token, false).await?;
+    state.invalidate_gh_cli_probe_cache();
     Ok(Json(status))
 }
 
@@ -851,6 +880,7 @@ pub async fn clear_token(
     State(state): State<AppState>,
 ) -> Result<Json<GitHubAccountStatusDto>, ApiError> {
     let status = state.run_core(|core| core.clear_github_account()).await?;
+    state.invalidate_gh_cli_probe_cache();
     Ok(Json(status))
 }
 

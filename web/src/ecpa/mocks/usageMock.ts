@@ -9,6 +9,10 @@ export function filterMockUsage(events: UsageRecord[], query: UsageQuery): Usage
       if (typeof query[key] === 'boolean' && event[key] !== query[key]) return false;
     }
     if (query.upstream && query.upstream !== `auth:${event.auth_index}`) return false;
+    if (query.request_id?.trim()) {
+      const needle = query.request_id.trim().toLowerCase();
+      if (!(event.request_id ?? '').toLowerCase().includes(needle)) return false;
+    }
     const timestamp = Date.parse(event.timestamp);
     return (!query.start || timestamp >= Date.parse(query.start))
       && (!query.end || timestamp <= Date.parse(query.end));

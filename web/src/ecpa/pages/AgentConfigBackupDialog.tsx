@@ -8,7 +8,7 @@ import {
 import type { AgentConfigBackupListing, AgentConfigBackupVersion, AgentConfigBackupPreview } from '../services/agents';
 import { MessageNotice } from '../appNotice';
 import { useEffect, useState } from 'react';
-import { ArchiveRestore, LoaderCircle, X } from 'lucide-react';
+import { ArchiveRestore, LoaderCircle, X } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { Dialog } from '../components/Dialog';
 import { useConfirmation } from '../components/ConfirmationDialog';

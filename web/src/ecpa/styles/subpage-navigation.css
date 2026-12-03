@@ -29,39 +29,37 @@
   white-space: nowrap;
   transition:
     background-color 150ms ease,
-    color 150ms ease,
-    box-shadow 150ms ease,
-    transform 120ms var(--ease-out);
+    color 150ms ease;
 }
 
-.tabs-control[data-variant='segmented'] > button:hover:not(:disabled) {
+.tabs-control[data-variant='segmented'] > button:hover:not(:disabled, [aria-selected='true']) {
   background: var(--bg-hover);
   color: var(--text-primary);
 }
 
-.tabs-control[data-variant] > button:active:not(:disabled) {
-  transform: scale(0.985);
-}
-
-.tabs-control[data-variant='segmented'] > button.active {
-  background: var(--bg-card);
-  color: var(--primary-color);
-  box-shadow: var(--shadow-xs);
+.tabs-control[data-variant='segmented'] > button[aria-selected='true'] {
+  background: var(--ecpa-control-selected);
+  color: var(--ecpa-control-focus);
   font-weight: var(--font-weight-semibold);
 }
 
+.tabs-control[data-variant='segmented'] > button:active:not(:disabled) {
+  background: var(--ecpa-control-selected-hover);
+}
+
 .tabs-control[data-variant] > button:focus-visible {
-  outline: 2px solid var(--ui-focus-ring);
+  outline: 2px solid var(--ecpa-control-focus);
   outline-offset: -2px;
+}
+
+.tabs-control[data-variant] > button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .tabs-control[data-variant] > button {
     transition: none;
-  }
-
-  .tabs-control[data-variant] > button:active:not(:disabled) {
-    transform: none;
   }
 }
 
@@ -110,7 +108,7 @@
   width: var(--tab-ind-width, 0px);
   height: 2px;
   border-radius: 1px;
-  background: var(--ui-accent);
+  background: var(--ecpa-control-focus);
   pointer-events: none;
   transition: left 200ms var(--ease-out), width 200ms var(--ease-out);
 }
@@ -141,26 +139,48 @@
   font-weight: var(--font-weight-medium);
   line-height: 1.5;
   white-space: nowrap;
-  transition: color 150ms ease, border-color 150ms ease, transform 120ms var(--ease-out);
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
 }
 
-.tabs-control.secondary-page-tabs > button:hover:not(:disabled) {
-  background: transparent;
+.tabs-control.secondary-page-tabs > button:hover:not(:disabled, [aria-selected='true']) {
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
 .tabs-control.secondary-page-tabs > button.active {
   margin-bottom: -1px;
-  border-bottom-color: var(--ui-accent);
+  border-bottom-color: var(--ecpa-control-focus);
   background: transparent;
-  color: var(--text-primary);
+  color: var(--ecpa-control-focus);
   box-shadow: none;
   font-weight: var(--font-weight-semibold);
+}
+
+.tabs-control.secondary-page-tabs > button:active:not(:disabled) {
+  background: var(--ecpa-control-selected);
 }
 
 .tabs-control.secondary-page-tabs[data-indicator-ready='true'] > button.active {
   margin-bottom: 0;
   border-bottom-color: transparent;
+}
+
+@media (forced-colors: active) {
+  .tabs-control[data-variant] > button:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .tabs-control.secondary-page-tabs[data-indicator-ready='true']::after {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+
+  .tabs-control[data-variant='segmented'] > button[aria-selected='true'] {
+    box-shadow: inset 0 0 0 1px Highlight;
+    forced-color-adjust: none;
+    color: Highlight;
+    background: Canvas;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

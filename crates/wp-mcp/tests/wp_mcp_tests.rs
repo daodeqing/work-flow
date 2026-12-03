@@ -242,11 +242,10 @@ fn wp_mcp_stdio_protocol_and_offline_wal_fallback_subsecond() {
             "handoff_update",
             "search_memory",
             "get_workflow_brief",
-            "pipeline_get_routing",
-            "pipeline_get_contract",
-            "pipeline_submit_evidence",
-            "pipeline_submit_review",
-            "pipeline_record_decision"
+            "workflow_list",
+            "workflow_get",
+            "workflow_get_for_project",
+            "project_record_verification"
         ]
     );
 
@@ -565,52 +564,50 @@ fn wp_mcp_get_workflow_brief_bounds_default_args_and_readonly_wal() {
 }
 
 #[test]
-fn wp_mcp_pipeline_5_tools_stdio_parity_works_end_to_end() {
+fn wp_mcp_workflow_3_tools_and_custom_handoff_offline_wal() {
     let tmp = TempDir::new().unwrap();
     let data_dir = tmp.path().join("data");
+    let proj_dir = tmp.path().join("my-repo");
+    let sub_dir = proj_dir.join("packages").join("app");
+    std::fs::create_dir_all(&sub_dir).unwrap();
+
     let core = WpCore::open_with_roots(&data_dir, ClientRootsConfig::isolated_empty()).unwrap();
-    let proj = core
+    let p1 = core
         .create_project(CreateProjectRequest {
-            name: "MCP Pipe Proj".to_string(),
-            slug: Some("mcp-pipe".to_string()),
+            name: "MCP Workflow Proj".to_string(),
+            slug: Some("mcp-wf".to_string()),
             description: None,
             status: None,
-            next_action: None,
-            local_path: Some(tmp.path().to_string_lossy().into_owned()),
+            next_action: Some("Check workflow".to_string()),
+            local_path: Some(proj_dir.to_string_lossy().into_owned()),
             quick_commands: vec![],
         })
         .unwrap();
-    let run_det = core
-        .create_pipeline_run(wp_core::dto::pipeline::CreatePipelineRunRequest {
-            project_id: proj.id,
-            title: "MCP Run".to_string(),
-            tier: None,
-            base_branch: Some("main".to_string()),
-            audit_cadence: Some(4),
-            plan_doc_path: None,
-        })
-        .unwrap();
-    let slice = core
-        .create_pipeline_slice(
-            &run_det.run.id,
-            wp_core::dto::pipeline::CreatePipelineSliceRequest {
-                title: "Design Slice".to_string(),
-                scope_kind: Some("design_mockup".to_string()),
-                contract_markdown: Some("Build layout".to_string()),
-                allowed_globs: None,
-                forbidden_globs: None,
-                depends_on: None,
-                guardrails: None,
-                acceptance_criteria: None,
-                design_options: Some(vec![wp_core::dto::pipeline::SliceDesignOptionDto {
-                    id: "opt-1".to_string(),
-                    label: "Editorial Grid".to_string(),
-                    preview_path: None,
-                    summary: "Clean layout".to_string(),
-                }]),
-                require_design_review: Some(true),
+    let custom_wf = core
+        .create_workflow(wp_core::dto::workflows::CreateWorkflowRequest {
+            name: "Offline MCP Custom WF".to_string(),
+            description: "Offline workflow test".to_string(),
+            planner: wp_core::dto::workflows::WorkflowPlannerConfig {
+                client_id: "claude".to_string(),
+                model_id: "claude-custom".to_string(),
+                reasoning_effort: "high".to_string(),
+                custom_params: String::new(),
+                responsibility: "Plan".to_string(),
             },
-        )
+            subagents: vec![wp_core::dto::workflows::WorkflowSubagentInput {
+                id: None,
+                sort_order: Some(1),
+                name: "只读审核".to_string(),
+                responsibility: "Readonly check".to_string(),
+                is_readonly: true,
+                client_id: "codex".to_string(),
+                model_id: "gpt-custom".to_string(),
+                reasoning_effort: "high".to_string(),
+                custom_params: String::new(),
+            }],
+            execution_rules: "1. Read only review.".to_string(),
+            bound_project_ids: vec![],
+        })
         .unwrap();
     drop(core);
 
@@ -618,7 +615,8 @@ fn wp_mcp_pipeline_5_tools_stdio_parity_works_end_to_end() {
     let closed_hub_url = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
 
-    let requests = vec![
+    // Phase 1: unbound project -> workflows: [] + default_workflow fallback; workflow_list; workflow_get; custom handoff
+    let requests_phase1 = vec![
         json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -635,7 +633,7 @@ fn wp_mcp_pipeline_5_tools_stdio_parity_works_end_to_end() {
             "id": 3,
             "method": "tools/call",
             "params": {
-                "name": "pipeline_get_routing",
+                "name": "workflow_list",
                 "arguments": {}
             }
         }),
@@ -644,8 +642,8 @@ fn wp_mcp_pipeline_5_tools_stdio_parity_works_end_to_end() {
             "id": 4,
             "method": "tools/call",
             "params": {
-                "name": "pipeline_get_contract",
-                "arguments": { "slice_id": slice.id }
+                "name": "workflow_get",
+                "arguments": { "workflow_id": custom_wf.id }
             }
         }),
         json!({
@@ -653,51 +651,105 @@ fn wp_mcp_pipeline_5_tools_stdio_parity_works_end_to_end() {
             "id": 5,
             "method": "tools/call",
             "params": {
-                "name": "pipeline_record_decision",
+                "name": "workflow_get",
+                "arguments": { "workflow_id": "missing-wf-id" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "workflow_get_for_project",
+                "arguments": { "project_id": p1.id }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "handoff_update",
                 "arguments": {
-                    "decision_kind": "design_mockup",
-                    "slice_id": slice.id,
-                    "selected_option": "opt-1",
-                    "decision_note": "Approved via MCP"
+                    "project_slug_or_path": "mcp-wf",
+                    "summary_lines": [
+                        "Custom client handoff 1",
+                        "Custom client handoff 2",
+                        "Custom client handoff 3"
+                    ],
+                    "next_action": "continue in opencode",
+                    "client_source": "my-custom-cli"
                 }
             }
         }),
     ];
 
-    let (resps, _stderr, _) =
-        spawn_wp_mcp_and_communicate(&data_dir, &closed_hub_url, &requests, &[]);
-    assert_eq!(resps.len(), 5);
+    let (resps1, _stderr, _) =
+        spawn_wp_mcp_and_communicate(&data_dir, &closed_hub_url, &requests_phase1, &[]);
+    assert_eq!(resps1.len(), 7);
 
-    let tools = resps[1]["result"]["tools"].as_array().unwrap();
-    for expected in [
-        "pipeline_get_routing",
-        "pipeline_get_contract",
-        "pipeline_submit_evidence",
-        "pipeline_submit_review",
-        "pipeline_record_decision",
-    ] {
-        assert!(
-            tools.iter().any(|t| t["name"] == expected),
-            "missing tool {expected} from tools/list"
-        );
-    }
+    // tools/list has no enum restriction on handoff_update.client_source
+    let tools = resps1[1]["result"]["tools"].as_array().unwrap();
+    let hu_schema = tools
+        .iter()
+        .find(|t| t["name"] == "handoff_update")
+        .unwrap();
+    assert!(hu_schema["inputSchema"]["properties"]["client_source"]
+        .get("enum")
+        .is_none());
 
-    assert_eq!(resps[2]["result"]["isError"], false);
+    assert_eq!(resps1[2]["result"]["isError"], false);
+    assert_eq!(resps1[2]["result"]["structuredContent"]["total"], 2);
+    assert_eq!(resps1[3]["result"]["isError"], false);
     assert_eq!(
-        resps[2]["result"]["structuredContent"]["roles"]
-            .as_array()
-            .unwrap()
-            .len(),
-        6
+        resps1[3]["result"]["structuredContent"]["workflow"]["name"],
+        "Offline MCP Custom WF"
     );
-    assert_eq!(resps[3]["result"]["isError"], false);
+    assert_eq!(resps1[4]["result"]["isError"], true);
+    assert_eq!(resps1[5]["result"]["isError"], false);
+    assert_eq!(resps1[5]["result"]["structuredContent"]["total"], 0);
     assert_eq!(
-        resps[3]["result"]["structuredContent"]["slice"]["title"],
-        "Design Slice"
+        resps1[5]["result"]["structuredContent"]["default_workflow"]["id"],
+        "builtin-master-fullstack-review"
     );
-    assert_eq!(resps[4]["result"]["isError"], false);
+    assert_eq!(resps1[6]["result"]["isError"], false);
+    assert!(resps1[6]["result"]["structuredContent"]["capsule"]
+        .as_str()
+        .unwrap()
+        .contains("my-custom-cli"));
+
+    // Phase 2: bind custom_wf to p1 and query via project_path subdirectory
+    let core = WpCore::open_with_roots(&data_dir, ClientRootsConfig::isolated_empty()).unwrap();
+    core.add_workflow_project(&custom_wf.id, &p1.id).unwrap();
+    drop(core);
+
+    let requests_phase2 = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "workflow_get_for_project",
+                "arguments": { "project_path": sub_dir.to_string_lossy() }
+            }
+        }),
+    ];
+    let (resps2, _, _) =
+        spawn_wp_mcp_and_communicate(&data_dir, &closed_hub_url, &requests_phase2, &[]);
+    assert_eq!(resps2.len(), 2);
+    assert_eq!(resps2[1]["result"]["isError"], false);
+    assert_eq!(resps2[1]["result"]["structuredContent"]["total"], 1);
     assert_eq!(
-        resps[4]["result"]["structuredContent"]["slice"]["design_selected_option"],
-        "opt-1"
+        resps2[1]["result"]["structuredContent"]["workflows"][0]["id"],
+        custom_wf.id
     );
+    assert!(resps2[1]["result"]["structuredContent"]
+        .get("default_workflow")
+        .is_none());
 }

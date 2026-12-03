@@ -1,6 +1,6 @@
 import { SegmentedControl } from './SegmentedControl';
-import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
-import { Check, FileArchive, FolderInput, FolderOpen, ImagePlus, Monitor, Moon, Palette, RefreshCw, Search, Sun, SunMoon, Trash2, Upload } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
+import { Check, FileArchive, FolderInput, FolderOpen, ImagePlus, Monitor, Moon, Palette, RefreshCw, Search, Sun, SunMoon, Trash2, Upload } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { open as openFileDialog } from '../services/platform';
 import {
@@ -69,6 +69,8 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
   registry?: ThemeRegistry;
 }) {
   const { t, locale } = useI18n();
+  const dialogId = useId();
+  const importMenuId = useId();
   const activeRegistry = useThemeRegistry();
   const registry = override ?? activeRegistry;
   const issue = useThemePreferenceIssue();
@@ -159,6 +161,7 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
     if (mode !== 'system') onChange(theme.id);
   };
   const handleImport = async (kind: 'zip' | 'folder') => {
+    importButtonRef.current?.focus();
     setImportMenuOpen(false);
     setOpenFailed(false);
     setImportFeedback(null);
@@ -269,7 +272,7 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
   return (
     <div className="theme-selector">
       <button className="theme-selector-trigger" type="button"
-        aria-haspopup="dialog" aria-expanded={open} aria-label={label}
+        aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? dialogId : undefined} aria-label={label}
         title={issueText ? `${label} — ${issueText}` : label} onClick={event => {
           if (!open) event.currentTarget.focus({ preventScroll: true });
           onOpenChange(!open);
@@ -278,7 +281,7 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
         <span>{t('app.theme.triggerLabel')}</span>
         {issueText ? <i className="theme-selector-warning" aria-hidden="true" /> : null}
       </button>
-      {open ? <Dialog className="theme-selector-menu surface-panel" title={t('app.theme.catalog.title')}
+      {open ? <Dialog id={dialogId} className="theme-selector-menu surface-panel" title={t('app.theme.catalog.title')}
         onClose={() => {
           if (importMenuOpen) {
             setImportMenuOpen(false);
@@ -419,13 +422,17 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
               <Palette size={15} aria-hidden="true" />{t('app.theme.diy.title')}
             </button>
             <div className="theme-selector-file-actions">
-              <div className="theme-selector-import" ref={importMenuRef}>
+              <div className="theme-selector-import" ref={importMenuRef} onBlur={event => {
+                if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setImportMenuOpen(false);
+              }}>
                 <button
                   ref={importButtonRef}
                   type="button"
                   className="secondary-button compact-button"
                   data-action="import-theme"
                   aria-expanded={importMenuOpen}
+                  aria-controls={importMenuOpen ? importMenuId : undefined}
+                  aria-busy={importing || undefined}
                   disabled={importing || custom.loading}
                   onClick={() => setImportMenuOpen(currentOpen => !currentOpen)}
                 >
@@ -433,7 +440,7 @@ export function ThemeSelector({ value, onChange, open, onOpenChange, registry: o
                   {importing ? t('app.theme.custom.importing') : t('app.theme.custom.import')}
                 </button>
                 {importMenuOpen ? (
-                  <div className="theme-selector-import-menu">
+                  <div id={importMenuId} className="theme-selector-import-menu">
                     <button
                       type="button"
                       className="theme-selector-import-option"

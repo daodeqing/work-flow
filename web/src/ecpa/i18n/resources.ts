@@ -4,11 +4,13 @@ import { themeDiyZhTW } from './themeDiy';
 import { agentSystemPromptsZhTW } from './agentSystemPrompts';
 import { authFileTagsZhTW } from './authFileList';
 import { jaOverrides } from './ja';
-import { en } from './locales/en';
+import { ru as ruStrict } from './ru';
+import { en as enStrict } from './locales/en';
 import { zhCN, type MessageKey } from './locales/zh-CN';
 
-export { en, zhCN };
-export { ru } from './ru';
+export const en: Record<MessageKey, string> = enStrict;
+export const ru: Record<MessageKey, string> = ruStrict;
+export { zhCN };
 export type { MessageKey };
 export type MessageVariables = Record<string, string | number>;
 
@@ -28,13 +30,13 @@ export const zhTW: Record<MessageKey, string> = {
   'config.sensitiveWords.invalidReplacements': '請填寫每條規則的原文；同一供應商的原文不能重複（不區分大小寫）。',
   'home.catalog.refresh': "重新整理模型目錄",
   'home.catalog.refreshing': "正在同步目錄…",
-  'home.catalog.hint': "立即同步遠端模型目錄和能力定義，無需重新啟動核心",
+  'home.catalog.hint': "立即同步遠端模型目錄與能力定義，無需重新啟動代理引擎",
   'home.catalog.success': "模型目錄同步成功。",
   'home.catalog.updated': "模型目錄同步成功，已更新：{providers}。",
   'home.catalog.failed': "模型目錄同步失敗：{error}",
-  'home.catalog.unsupported': "目前核心不支援重新整理模型目錄，請在版本管理中更新核心。",
-  'home.catalog.invalidResponse': "核心未傳回有效的模型目錄重新整理結果。",
-  'home.catalog.codexSyncFailed': '核心模型目錄已重新整理，但 Codex 模型目錄同步失敗：{error}',
+  'home.catalog.unsupported': "目前代理引擎不支援重新整理模型目錄，請在版本管理中更新引擎。",
+  'home.catalog.invalidResponse': "代理引擎未傳回有效的模型目錄重新整理結果。",
+  'home.catalog.codexSyncFailed': '代理引擎模型目錄已重新整理，但 Codex 模型目錄同步失敗：{error}',
   ...routingZhTW,
   ...themeDiyZhTW,
   ...agentSystemPromptsZhTW,
@@ -147,28 +149,28 @@ export const zhTW: Record<MessageKey, string> = {
   'oauth.vertex.cardHint': '透過匯入 Google 服務帳號 JSON 登入 Vertex AI。',
   'oauth.vertex.chooseFile': '選擇檔案',
   'oauth.vertex.noFile': '尚未選擇檔案',
-  'oauth.vertex.description': '上傳 Google 服務帳號 JSON，核心將儲存為 auth-dir/vertex-<project>.json。同一專案再次匯入會更新現有憑證。',
+  'oauth.vertex.description': '上傳 Google 服務帳號 JSON，代理引擎將儲存為 auth-dir/vertex-<project>.json。同一專案再次匯入會更新現有憑證。',
   'oauth.vertex.location': 'GCP 區域',
   'oauth.vertex.locationHint': '留空預設使用 us-central1，例如 asia-east1 或 global。',
   'oauth.vertex.file': '服務帳號 JSON 檔案',
   'oauth.vertex.fileRequired': '請選擇 Google 服務帳號 JSON 檔案。',
   'oauth.vertex.invalidFile': '請選擇包含 JSON 物件的 .json 檔案。',
-  'oauth.vertex.invalidResponse': '核心未傳回有效的 Vertex 匯入結果。',
+  'oauth.vertex.invalidResponse': '代理引擎未傳回有效的 Vertex 匯入結果。',
   'oauth.vertex.success': 'Vertex 憑證匯入成功',
   'oauth.vertex.project': '專案 ID',
   'oauth.vertex.email': '服務帳號信箱',
   'oauth.vertex.authFile': '憑證檔案',
   'oauth.vertex.import': '匯入 Vertex 憑證',
   'oauth.vertex.importing': '正在匯入…',
-  'authFiles.cooldown.resetButton': '清除冷卻',
-  'authFiles.cooldown.resetHint': '清除此憑證的本機路由冷卻狀態',
+  'authFiles.cooldown.resetButton': '清除限流冷卻',
+  'authFiles.cooldown.resetHint': '清除此憑證的本機分發限流冷卻狀態',
   'authFiles.cooldown.resetTitle': '清除憑證冷卻？',
-  'authFiles.cooldown.resetConfirm': '確定清除「{name}」的本機路由冷卻狀態嗎？清除後此憑證可能立即再次參與請求，但不會恢復上游額度。',
+  'authFiles.cooldown.resetConfirm': '確定清除「{name}」的本機限流冷卻狀態嗎？清除後此憑證可能立即再次參與請求，但不會恢復上游額度。',
   'authFiles.cooldown.resetSuccess': '已清除 {name} 的冷卻狀態。',
   'authFiles.cooldown.resetFailed': '無法清除 {name} 的冷卻狀態：{message}',
   'authFiles.cooldown.resetting': '正在清除…',
   'authFiles.cooldown.missingIndex': '憑證缺少有效的驗證索引，無法清除冷卻。請重新整理列表後重試。',
-  'authFiles.cooldown.invalidResponse': '核心未傳回有效的清除結果，請重新整理列表確認冷卻狀態。',
+  'authFiles.cooldown.invalidResponse': '代理引擎未傳回有效的清除結果，請重新整理列表確認冷卻狀態。',
   'app.contact.title': '加入 Discord 伺服器',
   'app.contact.label': '加入 Discord 伺服器',
   'config.diagnostics.description': '啟用後將記錄呼叫出錯的請求，成功的請求不會記錄，請及時關閉「**寫入日誌檔案**」，避免占用過多儲存空間。',
@@ -200,10 +202,10 @@ export const zhTW: Record<MessageKey, string> = {
   'appUpdate.notes.loading': '正在取得更新說明…',
   'appUpdate.notes.failed': '暫時無法取得更新說明，請稍後重新檢查。',
   'appUpdate.notes.notChecked': '檢查軟體更新後，將顯示最新版的更新說明。',
-  'home.runtime.unknown': '無法讀取核心狀態',
-  'home.runtime.unknownHint': '核心狀態未知，讀取成功前無法啟動或重新啟動。',
+  'home.runtime.unknown': '無法讀取代理引擎狀態',
+  'home.runtime.unknownHint': '代理引擎狀態未知，讀取成功前無法啟動或重新啟動。',
   'home.runtime.errorDetails': '錯誤詳細資訊',
-      'home.runtime.installHint': '安裝核心後即可啟動；鎖定的頁面會在核心執行後開放。',
+      'home.runtime.installHint': '安裝代理引擎後即可啟動；鎖定的頁面會在引擎執行後開放。',
     'usage.events.speedMode': '輸出速度計算方式',
     'usage.events.speedModeHint': '選擇請求明細中每秒 Token 數（t/s）的計算基準。',
     'usage.events.speedModeTotal': '按總耗時（端到端吞吐率）',
@@ -216,13 +218,13 @@ export const zhTW: Record<MessageKey, string> = {
   'quota.note.add': '新增備註',
   'quota.note.edit': '編輯備註',
   'quota.note.placeholder': '輸入帳號備註…',
-  'ecpaPlugins.title': 'ECPA 精選插件',
+  'ecpaPlugins.title': '精選插件',
   'ecpaPlugins.search': '搜尋插件 ID、名稱或描述',
   'ecpaPlugins.tagFilter': '依標籤篩選',
   'ecpaPlugins.tagAll': '全部',
   'ecpaPlugins.token.invalid': 'Token 無效或已過期',
   'ecpaPlugins.tokenSettings': '前往設定配置 GitHub Token',
-  'ecpaPlugins.sourceAutoHint': 'ECPA 精選目錄會自動註冊為插件來源：',
+  'ecpaPlugins.sourceAutoHint': '精選插件目錄會自動註冊為插件來源：',
   'ecpaPlugins.author': '作者：{author}',
   'ecpaPlugins.license': '協議：{license}',
   'ecpaPlugins.openRepo': '開啟連結',

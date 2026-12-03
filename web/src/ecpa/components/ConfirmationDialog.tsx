@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
 import { Dialog } from './Dialog';

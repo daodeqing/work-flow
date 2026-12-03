@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowUpRight, Check, Copy, Eye, EyeOff } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Eye, EyeOff } from '../../assets/work-flow-action-icons';
 import openaiIcon from '../assets/icons/openai-light.svg';
 import claudeIcon from '../assets/icons/claude.svg';
 import geminiIcon from '../assets/icons/gemini.svg';

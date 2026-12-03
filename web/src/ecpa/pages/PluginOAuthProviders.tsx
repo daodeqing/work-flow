@@ -1,7 +1,7 @@
 import { Notice } from '../components/Notice';
 import { getPluginSupport, pluginsApi, type PluginListEntry } from '../services/plugins';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronRight, LogIn, RefreshCw, UserRound } from 'lucide-react';
+import { ChevronRight, LogIn, RefreshCw, UserRound } from '../../assets/work-flow-action-icons';
 import { PluginLogo } from '../components/ProviderLogo';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
@@ -123,6 +123,7 @@ export function PluginOAuthProviders({ builtInProviderIds, browser = 'default', 
                 className="oauth-account-count has-accounts"
                 onClick={() => onOpenAuthFiles?.(providerAccounts[0]?.provider ?? provider)}
                 disabled={!onOpenAuthFiles}
+                aria-label={t('oauth.accounts.view', { provider: getPluginTitle(plugin) })}
                 title={t('oauth.accounts.view', { provider: getPluginTitle(plugin) })}
               >
                 <UserRound size={13} aria-hidden="true" />

@@ -402,7 +402,7 @@ def t3_pair_03(ctx: TestContext) -> None:
     for rel, expected_hdr in (
         ("AGENTS.md", "# Project AGENTS Rules"),
         ("GEMINI.md", "# Project GEMINI Rules"),
-        (".agents/rules/work-platform.md", None),
+        (".agent/rules/work-platform.md", None),
     ):
         fpath = ws.project_dir / rel
         assert fpath.is_file(), f"Missing synced project spec {fpath}"

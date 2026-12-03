@@ -25,9 +25,9 @@
 }
 .credential-tag-manager input:hover { border-color: var(--border-hover); }
 .credential-tag-manager :is(input, button):focus-visible {
-  outline: 2px solid var(--primary-color);
+  outline: 2px solid var(--ecpa-control-focus, var(--ui-focus-ring));
   outline-offset: 2px;
-  border-color: var(--primary-color);
+  border-color: var(--ecpa-control-focus, var(--ui-focus-ring));
 }
 .credential-tag-manager .filter-chip {
   display: inline-flex;
@@ -44,10 +44,13 @@
   cursor: pointer;
 }
 .credential-tag-manager .filter-chip:hover:not(:disabled) {
-  border-color: var(--primary-color);
+  border-color: var(--ecpa-control-selected-border, var(--border-hover));
   background: var(--bg-hover);
-  color: var(--primary-color);
 }
+.credential-tag-manager .filter-chip:active:not(:disabled) {
+  background: var(--ecpa-control-selected-hover, var(--bg-hover));
+}
+.credential-tag-manager .filter-chip:disabled { opacity: .62; cursor: not-allowed; }
 .credential-tag-manager .credential-tag-count {
   flex-shrink: 0;
   padding: 1px 6px;
@@ -171,8 +174,11 @@
 .auth-files-page .auth-files-toolbar .auth-files-filters select { appearance: none; -webkit-appearance: none; width: auto; min-width: 0; max-width: 100%; height: 32px; padding: 0 30px 0 11px; border: 1px solid var(--color-border-strong); border-radius: var(--radius-md); outline: 0; box-shadow: none; background-color: var(--color-surface); background-image: var(--select-arrow); background-repeat: no-repeat; background-position: right 9px center; background-size: 14px; color: var(--color-text-primary); font: inherit; font-size: 12px; font-weight: 650; line-height: 30px; cursor: pointer; }
 .auth-files-page .auth-files-toolbar .auth-files-filters select::-ms-expand { display: none; }
 .auth-files-page .auth-files-toolbar .auth-files-filters select:hover { border-color: var(--border-hover); }
-.auth-files-page .auth-files-toolbar .auth-files-filters select:focus,
-.auth-files-page .auth-files-toolbar .auth-files-filters select:focus-visible { border-color: var(--ui-accent); outline: 0; box-shadow: none; }
+.auth-files-page .auth-files-toolbar .auth-files-filters select:focus-visible {
+  border-color: var(--ecpa-control-focus, var(--ui-focus-ring));
+  outline: 2px solid var(--ecpa-control-focus, var(--ui-focus-ring));
+  outline-offset: 2px;
+}
 .auth-file-table-scroll { min-width: 0; overflow: visible; padding: 0 0 2px; }
 .auth-file-list-head { display: none; }
 .auth-file-card-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: 12px; align-items: stretch; min-width: 0; }
@@ -274,7 +280,8 @@
 }
 .auth-card-menu-item > svg { flex: none; }
 .auth-card-menu-item:hover:not(:disabled) { background: var(--bg-hover); }
-.auth-card-menu-item:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; background: var(--bg-hover); }
+.auth-card-menu-item:focus-visible { outline: 2px solid var(--ecpa-control-focus, var(--ui-focus-ring)); outline-offset: -2px; background: var(--bg-hover); }
+.auth-card-menu-item:active:not(:disabled) { background: var(--ecpa-control-selected-hover, var(--bg-hover)); }
 .auth-card-menu-item:disabled { opacity: .5; cursor: not-allowed; }
 .auth-card-menu-delete { margin-top: 4px; border-top: 1px solid var(--auth-border); border-radius: var(--radius-none); color: var(--failure-badge-text); }
 /* Keep readable labels at the smallest supported card widths. */
@@ -335,7 +342,6 @@
 .credential-quota-row.unknown strong { color: var(--text-tertiary); }
 .credential-quota-track { height: 6px; border-radius: var(--radius-sm); overflow: hidden; background: var(--border-color); }
 .credential-quota-track i { display: block; height: 100%; border-radius: inherit; background: var(--quota-color, var(--primary-color)); transition: width .25s ease; }
-.credential-quota-row.unknown .credential-quota-track { background: repeating-linear-gradient(115deg, var(--border-color) 0 4px, transparent 4px 8px); }
 .credential-quota small, .credential-quota-empty, .credential-quota-loading { font-size: var(--font-size-caption); line-height: 1.6; color: var(--text-tertiary); overflow-wrap: anywhere; }
 .credential-quota-empty { margin: 0; }
 .auth-files-page .credential-quota-dense .credential-quota-empty { color: var(--auth-text); font-size: 12px; font-weight: 600; }
@@ -400,7 +406,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.auth-files-page .credential-quota-dense .credential-quota-row:has(.credential-quota-row-detail) {
+.auth-files-page .credential-quota-dense .credential-quota-row.is-wide-row {
   grid-column: 1 / -1;
 }
 .auth-files-page .credential-quota-dense .credential-quota-row-detail {

@@ -1,5 +1,5 @@
 import { useId, useMemo, type AriaAttributes, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SyntheticEvent } from 'react';
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown } from '../../../assets/work-flow-action-icons';
 import { Dialog } from '../../components/Dialog';
 import { SelectMenu, type SelectMenuOption } from '../../components/SelectMenu';
 import { SettingsHelp } from '../../components/SettingsHelp';

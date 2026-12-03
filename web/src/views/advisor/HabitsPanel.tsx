@@ -12,7 +12,7 @@ import {
   Plus,
   RotateCcw,
   Trash2,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { intelligenceApi } from '../../api/intelligence';
 import { ClientSourceBadge } from '../../components/StatusBadge';
 import { Button } from '../../components/ui/Button';
@@ -76,14 +76,6 @@ function formatDurationMs(ms: number | null | undefined): string {
   return `${Math.round(v)}ms`;
 }
 
-function formatUsd(usd: number | null | undefined): string {
-  const v = safeNum(usd, 0);
-  if (v <= 0) return '$0.00';
-  if (v < 0.01) return '<$0.01';
-  if (v >= 100) return `$${v.toFixed(0)}`;
-  return `$${v.toFixed(2)}`;
-}
-
 function scoreThresholdMeta(score: number, tx: (zh: string, en: string) => string) {
   if (score >= 80) {
     return {
@@ -118,6 +110,168 @@ function scoreThresholdMeta(score: number, tx: (zh: string, en: string) => strin
     textCls: 'text-[#BE123C]',
     badgeCls: 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]',
     label: tx('偏低', 'Low'),
+  };
+}
+
+function localizeHealthPillar(
+  key: string,
+  fallbackLabel: string,
+  fallbackDetail: string,
+  lang: 'zh' | 'en',
+): { label: string; detail: string } {
+  if (lang !== 'zh') {
+    return { label: fallbackLabel, detail: fallbackDetail };
+  }
+  switch (key) {
+    case 'focus_wip': {
+      const m = fallbackDetail.match(/(\d+)\s+in progress,\s*(\d+)\s+stalled/i);
+      return {
+        label: '在研聚焦',
+        detail: m ? `${m[1]} 项推进中，${m[2]} 项停滞` : fallbackDetail,
+      };
+    }
+    case 'skill_hygiene': {
+      const m = fallbackDetail.match(/(\d+)\s+total skills\s*\((\d+)\s+single-client\)/i);
+      return {
+        label: '技能整洁度',
+        detail: m ? `共 ${m[1]} 个技能（${m[2]} 个仅单端）` : fallbackDetail,
+      };
+    }
+    case 'instruction_parity': {
+      const m = fallbackDetail.match(/(\d+)\s+clients present/i);
+      return {
+        label: '规则一致性',
+        detail: m ? `已接入 ${m[1]} 个客户端` : fallbackDetail,
+      };
+    }
+    case 'rhythm_balance': {
+      const m = fallbackDetail.match(/([\d.]+)%\s+late night/i);
+      return {
+        label: '作息节律',
+        detail: m ? `深夜占比 ${m[1]}%` : fallbackDetail,
+      };
+    }
+    default:
+      return { label: fallbackLabel, detail: fallbackDetail };
+  }
+}
+
+function localizeProviderLabel(provider: string | null | undefined, lang: 'zh' | 'en'): string {
+  const clean = (provider ?? '').trim();
+  if (!clean) return lang === 'zh' ? '本地' : 'local';
+  if (lang === 'zh') {
+    if (clean === 'session_log') return '会话日志';
+    if (clean === 'local') return '本地';
+  }
+  return clean;
+}
+
+function localizeExperienceCategory(
+  category: string | null | undefined,
+  tx: (zh: string, en: string) => string,
+): string {
+  switch ((category ?? '').trim().toLowerCase()) {
+    case 'routing':
+      return tx('模型路由', 'routing');
+    case 'rhythm':
+      return tx('工作节律', 'rhythm');
+    case 'wip':
+      return tx('在研聚焦', 'wip');
+    case 'project_model':
+      return tx('项目偏好', 'project_model');
+    case 'friction':
+      return tx('卡点避坑', 'friction');
+    case 'workflow':
+      return tx('工作流', 'workflow');
+    default:
+      return category ?? '';
+  }
+}
+
+function localizeExperienceCard(
+  exp: HabitExperienceCardDto,
+  lang: 'zh' | 'en',
+): {
+  title: string;
+  summary: string;
+  evidence: string[];
+  suggestedRule: string | null;
+} {
+  const evidence = exp.evidence ?? [];
+  const suggestedRule = exp.suggested_rule_text ?? null;
+  if (lang !== 'zh' || exp.source !== 'deterministic') {
+    return { title: exp.title, summary: exp.summary, evidence, suggestedRule };
+  }
+
+  let title = exp.title;
+  let summary = exp.summary;
+  let nextRule = suggestedRule;
+
+  const stackTitle = title.match(/^Primary stack:\s*(.+?)\s+\+\s+(.+)$/);
+  if (stackTitle) {
+    title = `主力组合：${stackTitle[1]} + ${stackTitle[2]}`;
+  } else if (title === 'High late-night coding share') {
+    title = '深夜编码占比较高';
+  } else {
+    const stalledMatch = title.match(/^(\d+)\s+stalled project\(s\) need triage$/);
+    if (stalledMatch) {
+      title = `${stalledMatch[1]} 个停滞项目待整理`;
+    } else {
+      const favorsMatch = title.match(/^(.+?)\s+favors\s+(.+)$/);
+      if (favorsMatch) {
+        title = `${favorsMatch[1]} 偏爱使用 ${favorsMatch[2]}`;
+      }
+    }
+  }
+
+  const acrossMatch = summary.match(
+    /^Across\s+(\d+)\s+recent sessions,\s+(.+?)\s+on\s+(.+?)\s+is your highest-frequency pairing\.$/,
+  );
+  if (acrossMatch) {
+    summary = `最近 ${acrossMatch[1]} 次会话中，你在 ${acrossMatch[3]} 上最高频使用的模型是 ${acrossMatch[2]}。`;
+  } else {
+    const nightSummary = summary.match(
+      /^([\d.]+)%\s+of sessions happen between 23:00 and 05:00; consider writing compact handoffs before sleep\.$/,
+    );
+    if (nightSummary) {
+      summary = `有 ${nightSummary[1]}% 的会话发生在 22:00–05:00，建议在休息前留一条简短交接记录。`;
+    } else if (
+      summary ===
+      'Close or archive stalled work before starting new incubating threads to keep context crisp.'
+    ) {
+      summary = '开启新探索前，建议先收口或归档长期未推进的项目，避免上下文分散。';
+    } else {
+      const projSummary = summary.match(/^(\d+)\s+of\s+(\d+)\s+sessions on\s+(.+?)\s+used\s+(.+)\.$/);
+      if (projSummary) {
+        summary = `项目「${projSummary[3]}」最近 ${projSummary[2]} 次会话中，有 ${projSummary[1]} 次使用了 ${projSummary[4]}。`;
+      }
+    }
+  }
+
+  if (
+    nextRule ===
+    'Before stopping after 23:00, run handoff_update with exact next verification command.'
+  ) {
+    nextRule = '夜间停手前，用 handoff_update 记下明天可直接执行的下一步验证命令。';
+  }
+
+  const localizedEvidence = evidence.map((item) => {
+    const m1 = item.match(/^(\d+)\s+sessions indexed$/);
+    if (m1) return `已统计 ${m1[1]} 次会话`;
+    const m2 = item.match(/^Late-night share:\s*([\d.]+%)$/);
+    if (m2) return `深夜占比：${m2[1]}`;
+    const m3 = item.match(/^Stalled projects:\s*(\d+)$/);
+    if (m3) return `停滞项目：${m3[1]} 个`;
+    const m4 = item.match(/^Project:\s*(.+)$/);
+    if (m4) return `项目：${m4[1]}`;
+    return item;
+  });
+
+  return {
+    title,
+    summary,
+    evidence: localizedEvidence,
+    suggestedRule: nextRule,
   };
 }
 
@@ -197,7 +351,7 @@ export function HabitsPanel({
   onRefresh,
   onNotice,
 }: HabitsPanelProps) {
-  const { tx } = useI18n();
+  const { tx, lang } = useI18n();
   const [newExpTitle, setNewExpTitle] = useState('');
   const [newExpSummary, setNewExpSummary] = useState('');
   const [newModeName, setNewModeName] = useState('');
@@ -355,9 +509,10 @@ export function HabitsPanel({
   };
 
   const handleCopyRule = async (exp: HabitExperienceCardDto) => {
-    if (!exp.suggested_rule_text) return;
+    const ruleText = localizeExperienceCard(exp, lang).suggestedRule;
+    if (!ruleText) return;
     try {
-      await navigator.clipboard?.writeText(exp.suggested_rule_text);
+      await navigator.clipboard?.writeText(ruleText);
       setCopiedRuleId(exp.id);
       onNotice(tx('已复制规则文本', 'Copied rule text'));
       window.setTimeout(() => {
@@ -416,9 +571,12 @@ export function HabitsPanel({
             <h2 className="text-[14.5px] font-semibold text-[#0F172A]">
               {tx('工作流健康分', 'Workflow Health')}
             </h2>
-            <p className="mt-0.5 text-[12px] text-[#64748B] tabular-nums">
+            <p
+              title={tx('深夜占比统计 22:00–05:00 时段的会话比例', 'Late-night covers sessions between 22:00 and 05:00')}
+              className="mt-0.5 text-[12px] text-[#64748B] tabular-nums"
+            >
               {tx(
-                `近 ${safeNum(habits.window_days)} 天共 ${safeNum(habits.total_sessions_analyzed)} 次会话 · 深夜占比 ${safeNum(habits.late_night_share_pct).toFixed(0)}% · 日均切换 ${safeNum(habits.context_switch_avg_projects_per_day).toFixed(1)} 项目`,
+                `近 ${safeNum(habits.window_days)} 天共 ${safeNum(habits.total_sessions_analyzed)} 次会话 · 深夜(22-5点)占比 ${safeNum(habits.late_night_share_pct).toFixed(0)}% · 日均切换 ${safeNum(habits.context_switch_avg_projects_per_day).toFixed(1)} 个项目`,
                 `${safeNum(habits.total_sessions_analyzed)} sessions (${safeNum(habits.window_days)}d) · Late-night ${safeNum(habits.late_night_share_pct).toFixed(0)}% · ${safeNum(habits.context_switch_avg_projects_per_day).toFixed(1)} proj/day`,
               )}
             </p>
@@ -442,6 +600,7 @@ export function HabitsPanel({
             {habits.health_score.pillars.map((pillar) => {
               const pScore = Math.round(clampPct(pillar.score));
               const meta = scoreThresholdMeta(pScore, tx);
+              const localized = localizeHealthPillar(pillar.key, pillar.label, pillar.detail, lang);
               return (
                 <div
                   key={pillar.key}
@@ -449,7 +608,7 @@ export function HabitsPanel({
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2 text-[12.5px] font-semibold text-[#0F172A]">
-                      <span className="truncate">{pillar.label}</span>
+                      <span className="truncate">{localized.label}</span>
                       <span className={`shrink-0 tabular-nums ${meta.textCls}`}>
                         {pScore}
                         <span className="text-[10.5px] font-normal text-[#64748B]">/100</span>
@@ -461,7 +620,7 @@ export function HabitsPanel({
                       aria-valuenow={pScore}
                       aria-valuemin={0}
                       aria-valuemax={100}
-                      aria-label={pillar.label}
+                      aria-label={localized.label}
                     >
                       <div
                         className={`h-full rounded-full transition-[width] duration-300 ${meta.barCls}`}
@@ -470,7 +629,7 @@ export function HabitsPanel({
                     </div>
                   </div>
                   <div className="mt-2 text-[11.5px] leading-snug text-[#64748B] line-clamp-2">
-                    {pillar.detail}
+                    {localized.detail}
                   </div>
                 </div>
               );
@@ -485,8 +644,11 @@ export function HabitsPanel({
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <h3 className="text-[13.5px] font-semibold text-[#0F172A] inline-flex items-center gap-1.5">
               <Clock className="h-3.5 w-3.5 text-[#2563EB]" />
-              <span>{tx('7×24 编程节律热力图', '7×24 Coding Rhythm Heatmap')}</span>
+              <span>{tx('每周 24 小时工作节律', '7×24 Coding Rhythm Heatmap')}</span>
             </h3>
+            <span className="text-[11px] text-[#64748B]">
+              {tx('按星期与时段统计历史会话活跃度', 'Session activity by weekday and hour')}
+            </span>
             {sortedPeakHours.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-[11px] text-[#64748B]">{tx('高峰:', 'Peak:')}</span>
@@ -617,9 +779,14 @@ export function HabitsPanel({
 
       {/* 3. Client Boot Tax & Profile */}
       <section className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-3">
-        <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
-          {tx('客户端偏好与启动税 (Boot Tax)', 'Client Habits & Boot Tax')}
-        </h3>
+        <div className="space-y-0.5">
+          <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
+            {tx('各客户端使用习惯与基础规则占用', 'Client Habits & Rule Load')}
+          </h3>
+          <div className="text-[11px] text-[#64748B]">
+            {tx('每次开启新对话自动加载的规则与技能体积占比（24KB 为单端建议上限）', 'Rule & skill size pre-loaded on every new chat (24KB recommended cap)')}
+          </div>
+        </div>
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
           {habits.boot_taxes.map((bt) => {
             const prof = habits.client_profiles.find((p) => p.client === bt.client);
@@ -658,8 +825,8 @@ export function HabitsPanel({
                   </div>
                 </div>
                 <div className="text-[11.5px] text-[#475569] tabular-nums">
-                  {tx('启动估算', 'Boot')}: ~{formatTokens(bt.total_boot_tokens)} tok (
-                  {safeNum(bt.skill_count)} skills)
+                  {tx('开场预加载', 'Preload')}: ~{formatTokens(bt.total_boot_tokens)} {tx('词元', 'tok')} (
+                  {safeNum(bt.skill_count)} {tx('个技能', 'skills')})
                 </div>
                 {prof && (
                   <div className="text-[11.5px] text-[#64748B] truncate tabular-nums">
@@ -797,9 +964,14 @@ export function HabitsPanel({
       {/* 5. Model ROI & Feedback Full Telemetry Table */}
       <section className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
-            {tx('模型 ROI 与体感反馈', 'Model ROI & Feedback')}
-          </h3>
+          <div>
+            <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
+              {tx('模型使用效果与体感反馈', 'Model Effectiveness & Feedback')}
+            </h3>
+            <p className="text-[11px] text-[#64748B]">
+              {tx('按模型和账号的详细费用统计请前往「AI 模型代理 → 用量统计」查看', 'View per-model & account cost breakdown in ECPA → Usage')}
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#64748B]">
             <span className="inline-flex items-center gap-1">
               <span className="h-2 w-2 rounded-full bg-[#059669]" />
@@ -822,15 +994,19 @@ export function HabitsPanel({
           </p>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-[12px]">
+            <table className="w-full min-w-[600px] text-left text-[12px]">
               <thead className="border-b border-[#E3E8F0] text-[#64748B]">
                 <tr>
                   <th className="py-1.5 pr-3 font-medium">{tx('模型', 'Model')}</th>
                   <th className="py-1.5 px-2 font-medium text-right">{tx('成功率', 'Success')}</th>
-                  <th className="py-1.5 px-2 font-medium text-right">TTFT</th>
-                  <th className="py-1.5 px-2 font-medium text-right">{tx('均延', 'Latency')}</th>
+                  <th
+                    title={tx('首字响应延迟 (TTFT)', 'Time to First Token (TTFT)')}
+                    className="py-1.5 px-2 font-medium text-right"
+                  >
+                    {tx('首字延迟', 'TTFT')}
+                  </th>
+                  <th className="py-1.5 px-2 font-medium text-right">{tx('平均耗时', 'Latency')}</th>
                   <th className="py-1.5 px-2 font-medium text-right">{tx('缓存命中', 'Cache')}</th>
-                  <th className="py-1.5 px-2 font-medium text-right">{tx('估算成本', 'Cost')}</th>
                   <th className="py-1.5 pl-2 font-medium text-right">{tx('体感反馈', 'Feedback')}</th>
                 </tr>
               </thead>
@@ -858,8 +1034,8 @@ export function HabitsPanel({
                           {r.model}
                         </div>
                         <div className="text-[10.5px] text-[#64748B] tabular-nums">
-                          {r.provider || 'local'} · {safeNum(r.requests)} req ·{' '}
-                          {safeNum(r.sessions)} {tx('会话', 'sess')}
+                          {localizeProviderLabel(r.provider, lang)} · {safeNum(r.requests)} {tx('次请求', 'req')} ·{' '}
+                          {safeNum(r.sessions)} {tx('次会话', 'sess')}
                         </div>
                       </td>
                       <td className={`py-2 px-2 text-right align-middle font-semibold tabular-nums whitespace-nowrap ${okCls}`}>
@@ -883,9 +1059,6 @@ export function HabitsPanel({
                         >
                           {cacheRate > 0 ? `${cacheRate.toFixed(0)}%` : '—'}
                         </span>
-                      </td>
-                      <td className="py-2 px-2 text-right align-middle font-mono text-[11.5px] text-[#0F172A] tabular-nums whitespace-nowrap">
-                        {formatUsd(r.estimated_cost_usd)}
                       </td>
                       <td className="py-2 pl-2 text-right align-middle whitespace-nowrap">
                         {hasFeedback ? (
@@ -938,12 +1111,12 @@ export function HabitsPanel({
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-semibold text-[#0F172A] truncate">{b.title}</span>
                   <span className="shrink-0 font-mono text-[11px] text-[#92400E] tabular-nums">
-                    {safeNum(b.message_count)} msgs · ~{formatTokens(b.token_estimate)} tok
+                    {safeNum(b.message_count)} {tx('条消息', 'msgs')} · ~{formatTokens(b.token_estimate)} {tx('词元', 'tok')}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-2 text-[11px] text-[#64748B]">
                   <span className="truncate">
-                    {b.project_name || b.client} · {b.primary_model || 'unknown'}
+                    {b.project_name || b.client} · {b.primary_model || tx('未知模型', 'unknown')}
                   </span>
                   <span className="shrink-0 rounded-full bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-medium text-[#92400E]">
                     {b.flag === 'loop_suspect'
@@ -1028,7 +1201,8 @@ export function HabitsPanel({
           ) : (
             <div className="space-y-2">
               {visibleExperiences.map((exp) => {
-                const evidenceList = exp.evidence ?? [];
+                const localizedCard = localizeExperienceCard(exp, lang);
+                const evidenceList = localizedCard.evidence;
                 const isExpanded = Boolean(expandedEvidenceIds[exp.id]);
                 const isCopied = copiedRuleId === exp.id;
                 return (
@@ -1045,11 +1219,11 @@ export function HabitsPanel({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex flex-wrap items-center gap-1.5">
                         <span className="text-[12.5px] font-semibold text-[#0F172A] truncate">
-                          {exp.title}
+                          {localizedCard.title}
                         </span>
                         {exp.category && (
                           <span className="rounded-full border border-[#E3E8F0] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#64748B]">
-                            {exp.category}
+                            {localizeExperienceCategory(exp.category, tx)}
                           </span>
                         )}
                       </div>
@@ -1091,12 +1265,14 @@ export function HabitsPanel({
                       </div>
                     </div>
 
-                    <div className="text-[12px] leading-relaxed text-[#475569]">{exp.summary}</div>
+                    <div className="text-[12px] leading-relaxed text-[#475569]">
+                      {localizedCard.summary}
+                    </div>
 
-                    {exp.suggested_rule_text && (
+                    {localizedCard.suggestedRule && (
                       <div className="flex items-center justify-between gap-2 rounded-lg border border-[#DBEAFE] bg-[#EFF6FF]/60 px-2.5 py-1.5 text-[11.5px]">
                         <span className="font-mono text-[#1D4ED8] truncate">
-                          {exp.suggested_rule_text}
+                          {localizedCard.suggestedRule}
                         </span>
                         <Button
                           size="xs"
@@ -1157,7 +1333,7 @@ export function HabitsPanel({
         <section className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
-              {tx('工作模式 Profiles', 'Work Modes')}
+              {tx('常用工作模式', 'Work Modes')}
             </h3>
             <span className="inline-flex items-center gap-1 text-[11px] text-[#64748B] tabular-nums">
               <Eye className="h-3 w-3" />

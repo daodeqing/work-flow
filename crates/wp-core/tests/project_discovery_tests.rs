@@ -570,8 +570,9 @@ fn multi_client_project_discovery_merges_dedupes_filters_noise_and_imports_idemp
             "Enriched ProjectDto with 7-day sparklines".to_string(),
         ],
         next_action: Some("Wire UI modal".to_string()),
-        client_source: ClientSource::Claude,
+        client_source: ClientSource::Claude.as_str().to_string(),
         decision: None,
+        context: None,
     })
     .unwrap();
 

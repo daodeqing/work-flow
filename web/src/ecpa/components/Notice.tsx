@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Info, TriangleAlert, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, TriangleAlert, X } from '../../assets/work-flow-action-icons';
 import type { HTMLAttributes, ReactNode } from 'react';
 import { useI18n } from '../i18n';
 

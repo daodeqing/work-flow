@@ -34,7 +34,7 @@ import {
   Search,
   Settings2,
   X,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import claudeIcon from '../assets/icons/claude.svg';
 import codexIcon from '../assets/icons/codex.svg';
@@ -193,6 +193,7 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
   const [oauthModelError, setOauthModelError] = useState('');
   const quotas = useQuotaCache();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const oauthModelSearchRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
   const fileRequestRef = useRef(0);
   const cooldownResetPendingRef = useRef(new Set<string>());
@@ -645,7 +646,10 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
                   <div className="auth-credential-row">
                   <header className={`auth-card-header auth-list-cell ${identity ? '' : 'filename-only'}`}>
                     {icon.kind === 'builtin'
-                      ? <img src={icon.src} alt="" data-provider={providerKey(file)} data-brand-light-badge={icon.src === kimiIcon || providerKey(file) === 'kimi' || providerKey(file) === 'kimi-ai' ? 'true' : undefined} className={providerKey(file) === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />
+                      ? <img src={icon.src} alt="" data-provider={providerKey(file)}
+                        data-brand-light-badge={icon.src === kimiIcon || providerKey(file) === 'kimi' || providerKey(file) === 'kimi-ai' ? 'true' : undefined}
+                        data-brand-monochrome={icon.src === grokIcon ? 'true' : undefined}
+                        className={providerKey(file) === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} />
                       : <PluginLogo src={icon.kind === 'plugin' ? icon.src : ''} size={35} />}
                     <div className="auth-card-identity">
                       <strong title={identity || displayName}>{identity || displayName}</strong>
@@ -751,7 +755,7 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
       {modelViewName ? <AuthFileModelsDialog name={modelViewName} displayName={shownNameFor(modelViewName)} onClose={() => setModelViewName(null)} /> : null}
 
       {oauthModelTarget ? (
-        <Dialog className="model-discovery-dialog auth-model-dialog" backdropClassName="model-discovery-backdrop" labelledBy="oauth-model-title" onClose={closeOauthModels} closeDisabled={oauthModelSaving} dismissOnBackdrop>
+        <Dialog className="model-discovery-dialog auth-model-dialog" backdropClassName="model-discovery-backdrop" labelledBy="oauth-model-title" initialFocusRef={oauthModelSearchRef} onClose={closeOauthModels} closeDisabled={oauthModelSaving} dismissOnBackdrop>
           <div className="model-discovery-header">
             <div>
               <h2 id="oauth-model-title">{t(oauthModelTarget.scope === 'credential' ? 'authFiles.models.title' : 'authFiles.models.globalButton')}</h2>
@@ -776,18 +780,19 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
 
           <div className="model-discovery-search search-control" data-size="default">
             <Search size={16} aria-hidden="true" />
-            <input autoFocus value={oauthModelSearch} onChange={(event) => setOauthModelSearch(event.currentTarget.value)} placeholder={t('authFiles.models.search')} />
+            <input ref={oauthModelSearchRef} type="search" value={oauthModelSearch} onChange={(event) => setOauthModelSearch(event.currentTarget.value)}
+              aria-label={t('authFiles.models.search')} placeholder={t('authFiles.models.search')} />
           </div>
 
           <div className="model-discovery-toolbar">
-            <span>{t('authFiles.models.summary', { total: oauthModels.length, excluded: excludedOauthModelCount })}</span>
+            <span aria-live="polite">{t('authFiles.models.summary', { total: oauthModels.length, excluded: excludedOauthModelCount })}</span>
             <div>
               <button type="button" className="secondary-button small-button" onClick={() => setOauthModelsExcluded(oauthModels, true)} disabled={oauthModelLoading || oauthModelSaving || oauthModels.length === 0} title={t('authFiles.models.excludeAllHint')}>{t('authFiles.models.excludeAll')}</button>
               <button type="button" className="secondary-button small-button" onClick={() => setOauthModelsExcluded(oauthModels, false)} disabled={oauthModelLoading || oauthModelSaving || oauthModels.length === 0} title={t('authFiles.models.clearHint')}>{t('authFiles.models.clearSelected')}</button>
             </div>
           </div>
 
-          <div className="surface-section model-discovery-content">
+          <div className="surface-section model-discovery-content" aria-busy={oauthModelLoading || oauthModelSaving}>
             {oauthModelLoading ? (
               <div className="model-discovery-message"><LoaderCircle size={20} className="spin" />{t('authFiles.models.loading')}</div>
             ) : oauthModelError && !oauthModelSettings ? (
@@ -799,7 +804,7 @@ export function AuthFileManagementPage({ initialProvider }: { initialProvider?: 
                   {oauthModelSettings?.catalogError ? <MessageNotice tone="info" message={t('authFiles.models.catalogUnavailable')} /> : null}
                 </div>
                 {visibleOauthModels.length === 0 ? (
-                  <div className="model-discovery-message"><strong>{oauthModels.length ? t('authFiles.models.noMatch') : t('authFiles.models.empty')}</strong></div>
+                  <div className="model-discovery-message" role="status"><strong>{oauthModels.length ? t('authFiles.models.noMatch') : t('authFiles.models.empty')}</strong></div>
                 ) : (
                   <div className="model-discovery-list">
                     {visibleOauthModels.map((model) => {

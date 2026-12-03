@@ -5,38 +5,23 @@ import {
   maybeSaveScreenshot,
 } from "./dom_metrics.mjs";
 
-async function inspectLogoAndBrand(page, ecpaRoot) {
+async function inspectLogoAndBrand(page) {
   return page.evaluate(async () => {
+    const canonical = new URL("/icon.svg", window.location.origin).href;
     const checkIsWorkflowIconSrc = async (imgEl) => {
       if (!imgEl) return { present: false, ok: false, reason: "missing img" };
       const rawSrc = imgEl.getAttribute("src") || imgEl.currentSrc || "";
       const absSrc = imgEl.currentSrc || imgEl.src || rawSrc;
       const isLogo = /logo\.jpg|logo-/i.test(rawSrc) || /logo\.jpg|logo-/i.test(absSrc);
       const loaded = imgEl.complete && imgEl.naturalWidth > 0;
-      let hasWorkflowBlue = false;
-      try {
-        if (absSrc.startsWith("data:image/svg+xml")) {
-          hasWorkflowBlue = decodeURIComponent(absSrc).toLowerCase().includes("#2563eb");
-        } else if (absSrc) {
-          const resp = await fetch(absSrc);
-          if (resp.ok) {
-            const ctype = (resp.headers.get("content-type") || "").toLowerCase();
-            if (ctype.includes("svg") || absSrc.toLowerCase().includes(".svg")) {
-              const txt = await resp.text();
-              hasWorkflowBlue = txt.toLowerCase().includes("#2563eb");
-            }
-          }
-        }
-      } catch {
-        hasWorkflowBlue = false;
-      }
+      const usesWorkflowIcon = absSrc === canonical;
       return {
         present: true,
         src: rawSrc.slice(0, 120),
         loaded,
         isLogo,
-        hasWorkflowBlue,
-        ok: loaded && !isLogo && hasWorkflowBlue,
+        usesWorkflowIcon,
+        ok: loaded && !isLogo && usesWorkflowIcon,
       };
     };
 
@@ -138,7 +123,7 @@ export async function runIconsBrandAudit(browser, hubUrl, report, helpers, opts 
     await page.locator("section.simple-mode-page").waitFor({ state: "visible", timeout: 4000 });
     await helpers.waitSettle(page, 200);
     await auditCurrentView("ecpa:easy-mode");
-    const easyBrandRes = (await inspectLogoAndBrand(page, ecpaRoot)).easyBrand;
+    const easyBrandRes = (await inspectLogoAndBrand(page)).easyBrand;
     if (!easyBrandRes) {
       throw new Error("Missing EasyMode brand <img> (.simple-mode-brand img)");
     }
@@ -149,7 +134,7 @@ export async function runIconsBrandAudit(browser, hubUrl, report, helpers, opts 
     await exitBtn.click();
     await helpers.waitSettle(page, 200);
 
-    const brandRes = await inspectLogoAndBrand(page, ecpaRoot);
+    const brandRes = await inspectLogoAndBrand(page);
     brandRes.easyBrand = easyBrandRes;
 
     // 3. Dark theme icon visibility & overlap audit across ECPA subpages

@@ -1,0 +1,10 @@
+@layer pages {
+.workspace:has(.plugin-resource-page) { overflow: hidden; }
+.content:has(.plugin-resource-page) { display: flex; flex-direction: column; height: 100%; padding: 0; }
+.ecpa-page-stage:has(.plugin-resource-page) { display: flex; flex-direction: column; flex: 1 1 auto; height: 100%; min-height: 0; }
+.plugin-resource-page { display: flex; height: 100%; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.plugin-resource-host { position: relative; min-height: 0; flex: 1 1 auto; }
+@media (max-width: 900px) { .app-shell:has(.plugin-resource-page) { grid-template-rows: max-content minmax(0, 1fr); } }
+.plugin-resource-status { margin: 24px; }
+.plugin-resource-host > .plugin-banner { margin: 16px; }
+}

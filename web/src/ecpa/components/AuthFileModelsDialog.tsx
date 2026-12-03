@@ -1,6 +1,6 @@
 import { MessageNotice } from '../appNotice';
-import { useEffect, useState } from 'react';
-import { Check, Copy, LoaderCircle, Search, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Copy, LoaderCircle, Search, X } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { managementApi } from '../services/managementApi';
 import { oauthModelsFromPayload, type OAuthModelDefinition } from '../services/oauthModels';
@@ -20,6 +20,7 @@ export function AuthFileModelsDialog({ name, displayName = name, onClose }: Auth
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [copied, setCopied] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -47,7 +48,7 @@ export function AuthFileModelsDialog({ name, displayName = name, onClose }: Auth
   };
 
   return (
-    <Dialog className="model-discovery-dialog auth-model-dialog auth-model-view-dialog" backdropClassName="model-discovery-backdrop" labelledBy="auth-model-view-title" onClose={onClose} dismissOnBackdrop>
+    <Dialog className="model-discovery-dialog auth-model-dialog auth-model-view-dialog" backdropClassName="model-discovery-backdrop" labelledBy="auth-model-view-title" initialFocusRef={searchInput} onClose={onClose} dismissOnBackdrop>
       <div className="model-discovery-header">
         <div>
           <h2 id="auth-model-view-title">{t('authFiles.models.viewTitle')}</h2>
@@ -58,22 +59,26 @@ export function AuthFileModelsDialog({ name, displayName = name, onClose }: Auth
       </div>
       <div className="model-discovery-search search-control" data-size="default">
         <Search size={16} aria-hidden="true" />
-        <input autoFocus value={search} onChange={(event) => setSearch(event.currentTarget.value)} placeholder={t('authFiles.models.search')} />
+        <input ref={searchInput} type="search" value={search} onChange={(event) => setSearch(event.currentTarget.value)}
+          aria-label={t('authFiles.models.search')} placeholder={t('authFiles.models.search')} />
       </div>
-      <div className="surface-section model-discovery-content">
+      <div className="surface-section model-discovery-content" aria-busy={loading}>
         {loading ? (
           <div className="model-discovery-message"><LoaderCircle size={20} className="spin" />{t('authFiles.models.loading')}</div>
         ) : (
           <div className="model-discovery-results">
             <MessageNotice message={error} onDismiss={() => setError('')} />
             {visibleModels.length === 0 ? (
-              <div className="model-discovery-message">{t(models.length ? 'authFiles.models.noMatch' : 'authFiles.models.viewEmpty')}</div>
+              <div className="model-discovery-message" role="status">{t(models.length ? 'authFiles.models.noMatch' : 'authFiles.models.viewEmpty')}</div>
             ) : (
               <div className="model-discovery-list">
                 {visibleModels.map((model) => (
-                  <button type="button" className="model-discovery-row auth-model-view-row" key={model.id} onClick={() => void copyModel(model.id)} title={t('authFiles.models.copyModel')}>
+                  <button type="button" className="model-discovery-row auth-model-view-row" key={model.id}
+                    onClick={() => void copyModel(model.id)} title={t('authFiles.models.copyModel')}
+                    aria-label={`${t('authFiles.models.copyModel')}: ${model.id}`}
+                    data-copied={copied === model.id || undefined}>
                     <span><strong title={model.id}>{model.id}</strong>{model.displayName ? <small title={model.displayName}>{model.displayName}</small> : null}</span>
-                    {copied === model.id ? <Check size={16} /> : <Copy size={16} />}
+                    {copied === model.id ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
                   </button>
                 ))}
               </div>
@@ -81,6 +86,7 @@ export function AuthFileModelsDialog({ name, displayName = name, onClose }: Auth
           </div>
         )}
       </div>
+      <div className="sr-only" role="status">{copied ? `${t('easyMode.apiCopy.copied')}: ${copied}` : ''}</div>
       <div className="model-discovery-actions">
         <button type="button" className="secondary-button" onClick={onClose}>{t('common.close')}</button>
       </div>

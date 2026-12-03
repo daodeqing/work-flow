@@ -22,7 +22,7 @@ export function SegmentedControl<T extends string>({ items, value, onChange, dis
   const available = items.filter(item => !disabled && !item.disabled).map(item => item.value);
   const stop = available.includes(value) ? value : available[0];
   const navigation = useChoiceNavigation(value, available, onChange, true);
-  return <div {...props} role="radiogroup">
+  return <div {...props} role="radiogroup" data-ecpa-segments>
     {items.map(item => <button key={item.value} type="button" role="radio" aria-checked={value === item.value}
       aria-label={item['aria-label']} title={item.title} data-value={item.value}
       tabIndex={stop === item.value ? 0 : -1} className={[buttonClassName, value === item.value ? selectedClassName : ''].filter(Boolean).join(' ')}

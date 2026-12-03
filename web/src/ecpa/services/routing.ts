@@ -1,6 +1,8 @@
+import { invoke } from '@tauri-apps/api/core';
 import { isRecord, managementApi, readString, type ManagementJson } from './managementApi';
 import { providerEntries } from './providerEntries';
 import { cleanProviderGroup } from './providerGroups';
+import { remoteTargetRevision } from './remoteCpa';
 import { resolveApiAccessRemarks, type ApiAccessRemarkQuery, type ProviderSection } from './apiAccessRemarks';
 import { getCurrentLocale, translate } from '../i18n';
 
@@ -194,4 +196,30 @@ export async function applyRoutingPlan(plan: RoutingPlan, api: RoutingApi = mana
   try { for (const write of writes) await write(); }
   catch (error) { throw new Error(`${message('writeFailed')} ${String(error)}`); }
   return readRoutingBoard(api);
+}
+
+export type RoutingTestProbeResponse = {
+  requestId: string;
+  requestedModel: string;
+  ok: boolean;
+  httpStatus: number;
+  latencyMs: number;
+  failureStage: string | null;
+  errorMessage: string | null;
+  responseModel: string | null;
+  matchedUsageEvent: boolean;
+  resolvedProvider: string | null;
+  resolvedAccount: string | null;
+  resolvedModel: string | null;
+  attemptsCount: number;
+};
+
+export function probeRoutingTest(
+  model: string,
+  timeoutMs = 15_000,
+): Promise<RoutingTestProbeResponse> {
+  return invoke<RoutingTestProbeResponse>('probe_routing_test', {
+    targetRevision: remoteTargetRevision(),
+    request: { model, timeoutMs },
+  });
 }

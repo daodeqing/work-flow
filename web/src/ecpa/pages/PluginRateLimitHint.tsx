@@ -1,4 +1,4 @@
-import { KeyRound } from 'lucide-react';
+import { KeyRound } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { pluginText } from '../i18n/plugins';
 import { openConfigManagementField } from '../services/configManagementNavigation';

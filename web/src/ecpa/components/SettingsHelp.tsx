@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { getEcpaPortalContainer } from '../embedHost';
-import { CircleHelp } from 'lucide-react';
+import { CircleHelp } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 
 export function SettingsHelp({ label, children }: { label: string; children: ReactNode }) {

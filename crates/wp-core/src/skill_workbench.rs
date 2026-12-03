@@ -5,7 +5,10 @@ use std::time::SystemTime;
 use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use similar::TextDiff;
 use uuid::Uuid;
+use walkdir::WalkDir;
 
 use crate::config::ResolvedClientRoots;
 use crate::db::execute_batch_with_retry;
@@ -13,9 +16,11 @@ use crate::dto::common::ClientSource;
 use crate::dto::workbench::{
     BatchDeleteSkillFailure, BatchDeleteSkillsRequest, BatchDeleteSkillsResponse,
     DeleteWorkbenchSkillQuery, ExtraSkillFileInput, ManagedSkillDetailDto, ManagedSkillItemDto,
-    SkillLocationDto, SkillScopeKind, SkillSubfileDto, SkillWorkbenchDetailQuery,
-    SkillWorkbenchListQuery, SkillWorkbenchListResponse, SkillWorkbenchMutationResponse,
-    SyncWorkbenchSkillRequest, UpsertWorkbenchSkillRequest,
+    RestoreSkillBackupRequest, RestoreSkillBackupResponse, SkillBackupClientEntry,
+    SkillBackupDiffResponse, SkillBackupItemDto, SkillBackupManifestDto, SkillLocationDto,
+    SkillScopeKind, SkillSubfileDto, SkillWorkbenchDetailQuery, SkillWorkbenchListQuery,
+    SkillWorkbenchListResponse, SkillWorkbenchMutationResponse, SyncWorkbenchSkillRequest,
+    UpsertWorkbenchSkillRequest,
 };
 use crate::error::{WpError, WpResult};
 use crate::progress::parse_github_owner_repo;
@@ -2375,6 +2380,33 @@ fn lexical_key(p: &Path) -> String {
     s
 }
 
+fn dir_stats_and_sha256(dir: &Path) -> (usize, String) {
+    let mut files: Vec<(String, PathBuf)> = WalkDir::new(dir)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.file_type().is_file())
+        .filter_map(|e| {
+            let rel = e.path().strip_prefix(dir).ok()?;
+            Some((
+                rel.to_string_lossy().replace('\\', "/"),
+                e.path().to_path_buf(),
+            ))
+        })
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut hasher = Sha256::new();
+    for (rel, path) in &files {
+        hasher.update(rel.as_bytes());
+        hasher.update(b"\0");
+        if let Ok(bytes) = std::fs::read(path) {
+            hasher.update(&bytes);
+        }
+        hasher.update(b"\0");
+    }
+    (files.len(), hex::encode(hasher.finalize()))
+}
+
 fn backup_skill_dirs(
     data_root: &Path,
     slug: &str,
@@ -2389,23 +2421,43 @@ fn backup_skill_dirs(
         return Ok(None);
     }
 
-    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let now = Utc::now();
+    let stamp = now.format("%Y%m%dT%H%M%SZ").to_string();
     let short_id = &Uuid::new_v4().to_string()[..8];
-    let batch_dir = data_root
-        .join("backups")
-        .join("skills")
-        .join(format!("{stamp}_{operation}_{slug}_{short_id}"));
+    let backup_id = format!("{stamp}_{operation}_{slug}_{short_id}");
+    let batch_dir = data_root.join("backups").join("skills").join(&backup_id);
     std::fs::create_dir_all(&batch_dir)?;
 
+    let mut client_entries = Vec::new();
     for (idx, (client, src_dir)) in existing.iter().enumerate() {
         if std::fs::metadata(src_dir).is_ok_and(|m| m.is_dir()) {
-            let dst_bak = batch_dir.join(format!("{idx:02}_{}", client.as_str()));
+            let subdir = format!("{idx:02}_{}", client.as_str());
+            let dst_bak = batch_dir.join(&subdir);
             let mut active = HashSet::new();
             if let Ok(canon) = std::fs::canonicalize(src_dir) {
                 active.insert(normalize_path_key(&strip_verbatim_prefix(&canon)));
             }
             copy_dir_backup_no_reparse(src_dir, &dst_bak, &mut active)?;
+            let (file_count, sha256) = dir_stats_and_sha256(&dst_bak);
+            client_entries.push(SkillBackupClientEntry {
+                client: *client,
+                subdir,
+                source_path: strip_verbatim_prefix(src_dir),
+                file_count,
+                sha256,
+            });
         }
+    }
+
+    let manifest = SkillBackupManifestDto {
+        backup_id,
+        slug: slug.to_string(),
+        operation: operation.to_string(),
+        created_at: now.to_rfc3339(),
+        clients: client_entries,
+    };
+    if let Ok(json_str) = serde_json::to_string_pretty(&manifest) {
+        let _ = atomic_write(&batch_dir.join("manifest.json"), &json_str);
     }
 
     Ok(Some(strip_verbatim_prefix(&batch_dir)))
@@ -2525,6 +2577,316 @@ fn sync_copy_to_ssot(
         }
     }
     Ok(())
+}
+
+fn validate_safe_backup_id(raw: &str) -> WpResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.len() > 180
+    {
+        return Err(WpError::PathSafety(format!("invalid backup_id '{raw}'")));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn parse_legacy_backup_dir_meta(dir_name: &str, slug: &str) -> Option<(String, String)> {
+    let marker = format!("_{slug}_");
+    let idx = dir_name.find(&marker)?;
+    let prefix = &dir_name[..idx];
+    let (stamp, op) = prefix.split_once('_')?;
+    Some((stamp.to_string(), op.to_string()))
+}
+
+fn discover_backup_client_dirs(batch_dir: &Path) -> Vec<(ClientSource, PathBuf)> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(batch_dir) else {
+        return out;
+    };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        if !entry.path().is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some((_, client_str)) = name.split_once('_') {
+            if let Some(cs) = ClientSource::from_db_str(client_str) {
+                out.push((cs, entry.path()));
+            }
+        }
+    }
+    out
+}
+
+pub fn list_skill_backups(data_root: &Path, slug: &str) -> WpResult<Vec<SkillBackupItemDto>> {
+    validate_slug(slug)?;
+    let clean_slug = slug.trim().to_string();
+    let root = data_root.join("backups").join("skills");
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+
+    let mut items = Vec::new();
+    let Ok(rd) = std::fs::read_dir(&root) else {
+        return Ok(Vec::new());
+    };
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let dir_name = entry.file_name().to_string_lossy().into_owned();
+        let manifest_path = dir.join("manifest.json");
+        if manifest_path.is_file() {
+            if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+                if let Ok(m) = serde_json::from_str::<SkillBackupManifestDto>(&raw) {
+                    if m.slug == clean_slug {
+                        let clients = m.clients.iter().map(|c| c.client).collect();
+                        items.push(SkillBackupItemDto {
+                            backup_id: m.backup_id,
+                            slug: m.slug,
+                            operation: m.operation,
+                            created_at: m.created_at,
+                            clients,
+                            has_manifest: true,
+                        });
+                        continue;
+                    }
+                }
+            }
+        }
+        if let Some((created_at, operation)) = parse_legacy_backup_dir_meta(&dir_name, &clean_slug)
+        {
+            let clients = discover_backup_client_dirs(&dir)
+                .into_iter()
+                .map(|(cs, _)| cs)
+                .collect();
+            items.push(SkillBackupItemDto {
+                backup_id: dir_name,
+                slug: clean_slug.clone(),
+                operation,
+                created_at,
+                clients,
+                has_manifest: false,
+            });
+        }
+    }
+
+    items.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.backup_id.cmp(&a.backup_id))
+    });
+    Ok(items)
+}
+
+fn collect_relative_files_map(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut map = BTreeMap::new();
+    if !dir.is_dir() {
+        return map;
+    }
+    for entry in WalkDir::new(dir).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        if let Ok(rel) = entry.path().strip_prefix(dir) {
+            let key = rel.to_string_lossy().replace('\\', "/");
+            if let Ok(bytes) = std::fs::read(entry.path()) {
+                map.insert(key, bytes);
+            }
+        }
+    }
+    map
+}
+
+fn resolve_backup_client_subdir(
+    data_root: &Path,
+    slug: &str,
+    backup_id: &str,
+    requested_client: Option<ClientSource>,
+) -> WpResult<(ClientSource, PathBuf)> {
+    validate_slug(slug)?;
+    let clean_slug = slug.trim().to_string();
+    let safe_id = validate_safe_backup_id(backup_id)?;
+    let batch_dir = data_root.join("backups").join("skills").join(&safe_id);
+    if !batch_dir.is_dir() {
+        return Err(WpError::NotFound(format!(
+            "backup '{safe_id}' for skill '{clean_slug}' not found"
+        )));
+    }
+
+    let manifest_path = batch_dir.join("manifest.json");
+    let client_dirs: Vec<(ClientSource, PathBuf)> = if manifest_path.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+            if let Ok(m) = serde_json::from_str::<SkillBackupManifestDto>(&raw) {
+                if m.slug != clean_slug {
+                    return Err(WpError::Validation(format!(
+                        "backup '{safe_id}' belongs to '{}', not '{clean_slug}'",
+                        m.slug
+                    )));
+                }
+                m.clients
+                    .into_iter()
+                    .map(|c| (c.client, batch_dir.join(c.subdir)))
+                    .collect()
+            } else {
+                discover_backup_client_dirs(&batch_dir)
+            }
+        } else {
+            discover_backup_client_dirs(&batch_dir)
+        }
+    } else {
+        if parse_legacy_backup_dir_meta(&safe_id, &clean_slug).is_none() {
+            return Err(WpError::Validation(format!(
+                "backup '{safe_id}' does not match skill '{clean_slug}'"
+            )));
+        }
+        discover_backup_client_dirs(&batch_dir)
+    };
+
+    if client_dirs.is_empty() {
+        return Err(WpError::NotFound(format!(
+            "backup '{safe_id}' contains no client skill snapshots"
+        )));
+    }
+
+    if let Some(wanted) = requested_client {
+        client_dirs
+            .into_iter()
+            .find(|(cs, p)| *cs == wanted && p.is_dir())
+            .ok_or_else(|| {
+                WpError::NotFound(format!(
+                    "backup '{safe_id}' does not contain client '{}'",
+                    wanted.as_str()
+                ))
+            })
+    } else {
+        Ok(client_dirs.into_iter().next().unwrap())
+    }
+}
+
+pub fn diff_skill_backup(
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    slug: &str,
+    backup_id: &str,
+    client_opt: Option<ClientSource>,
+) -> WpResult<SkillBackupDiffResponse> {
+    validate_slug(slug)?;
+    let clean_slug = slug.trim().to_string();
+    let (client, bak_dir) =
+        resolve_backup_client_subdir(data_root, &clean_slug, backup_id, client_opt)?;
+    let cur_dir = resolve_upsert_target_dir(data_root, roots, client, &clean_slug)?;
+
+    let bak_skill = std::fs::read_to_string(bak_dir.join("SKILL.md")).unwrap_or_default();
+    let cur_skill = std::fs::read_to_string(cur_dir.join("SKILL.md")).unwrap_or_default();
+    let unified_diff = TextDiff::from_lines(&bak_skill, &cur_skill)
+        .unified_diff()
+        .context_radius(3)
+        .header("backup/SKILL.md", "current/SKILL.md")
+        .to_string();
+
+    let bak_files = collect_relative_files_map(&bak_dir);
+    let cur_files = collect_relative_files_map(&cur_dir);
+    let mut changed_files = Vec::new();
+    for (k, v) in &bak_files {
+        if cur_files.get(k) != Some(v) {
+            changed_files.push(k.clone());
+        }
+    }
+    for k in cur_files.keys() {
+        if !bak_files.contains_key(k) {
+            changed_files.push(k.clone());
+        }
+    }
+    changed_files.sort();
+
+    Ok(SkillBackupDiffResponse {
+        backup_id: backup_id.trim().to_string(),
+        slug: clean_slug,
+        client,
+        unified_diff,
+        changed_files,
+    })
+}
+
+pub fn restore_skill_backup(
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    slug: &str,
+    req: RestoreSkillBackupRequest,
+) -> WpResult<RestoreSkillBackupResponse> {
+    validate_slug(slug)?;
+    let clean_slug = slug.trim().to_string();
+    let safe_id = validate_safe_backup_id(&req.backup_id)?;
+    let targets: Vec<(ClientSource, PathBuf)> = if let Some(cs) = req.client {
+        let (c, dir) = resolve_backup_client_subdir(data_root, &clean_slug, &safe_id, Some(cs))?;
+        vec![(c, dir)]
+    } else {
+        let batch_dir = data_root.join("backups").join("skills").join(&safe_id);
+        let manifest_path = batch_dir.join("manifest.json");
+        let list = if manifest_path.is_file() {
+            serde_json::from_str::<SkillBackupManifestDto>(
+                &std::fs::read_to_string(&manifest_path).unwrap_or_default(),
+            )
+            .map(|m| {
+                if m.slug == clean_slug {
+                    m.clients
+                        .into_iter()
+                        .map(|c| (c.client, batch_dir.join(c.subdir)))
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                }
+            })
+            .unwrap_or_default()
+        } else {
+            discover_backup_client_dirs(&batch_dir)
+        };
+        if list.is_empty() {
+            return Err(WpError::NotFound(format!(
+                "backup '{safe_id}' for skill '{clean_slug}' not found"
+            )));
+        }
+        list
+    };
+
+    let mut restore_pairs: Vec<(ClientSource, PathBuf, PathBuf)> = Vec::new();
+    let mut existing_dsts: Vec<(ClientSource, PathBuf)> = Vec::new();
+    for (cs, bak_dir) in targets {
+        validate_primary_client(cs)?;
+        let dst_dir = resolve_upsert_target_dir(data_root, roots, cs, &clean_slug)?;
+        validate_deletable_skill_dir(data_root, roots, cs, &dst_dir)?;
+        if std::fs::symlink_metadata(&dst_dir).is_ok() {
+            existing_dsts.push((cs, dst_dir.clone()));
+        }
+        restore_pairs.push((cs, bak_dir, dst_dir));
+    }
+
+    let pre_restore_backup_path =
+        backup_skill_dirs(data_root, &clean_slug, "pre_restore", &existing_dsts)?;
+    let tmp_root = data_root.join("tmp");
+    std::fs::create_dir_all(&tmp_root)?;
+
+    let mut restored_clients = Vec::new();
+    let mut restored_paths = Vec::new();
+    for (cs, bak_dir, dst_dir) in restore_pairs {
+        let canon_bak = std::fs::canonicalize(&bak_dir)?;
+        stage_and_replace_dir(&canon_bak, &dst_dir, &tmp_root)?;
+        restored_clients.push(cs);
+        restored_paths.push(strip_verbatim_prefix(&dst_dir));
+    }
+
+    Ok(RestoreSkillBackupResponse {
+        slug: clean_slug,
+        backup_id: safe_id,
+        restored_clients,
+        restored_paths,
+        pre_restore_backup_path,
+    })
 }
 
 #[cfg(test)]
@@ -2674,5 +3036,102 @@ mod tests {
             Some("https://github.com/git-org/plugin-skills")
         );
         assert_eq!(gs.source_repo.as_deref(), Some("git-org/plugin-skills"));
+    }
+
+    #[test]
+    fn skill_backup_manifest_diff_and_restore_preserves_pre_restore_snapshot() {
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let clients = tmp.path().join("clients");
+        let codex_home = clients.join(".codex");
+        let claude_home = clients.join(".claude");
+        let agents_skills = clients.join(".agents").join("skills");
+        let gemini_root = clients.join(".gemini");
+        std::fs::create_dir_all(codex_home.join("skills")).unwrap();
+        std::fs::create_dir_all(claude_home.join("skills")).unwrap();
+        std::fs::create_dir_all(&agents_skills).unwrap();
+        std::fs::create_dir_all(gemini_root.join("config").join("skills")).unwrap();
+
+        let roots = ResolvedClientRoots {
+            use_system_defaults: false,
+            agents_skills_dir: Some(agents_skills),
+            gemini_root: Some(gemini_root),
+            codex_home: Some(codex_home),
+            claude_home: Some(claude_home),
+            ..Default::default()
+        };
+        let conn = crate::db::open_connection(&data_root.join("hub.db")).unwrap();
+
+        upsert_workbench_skill(
+            &conn,
+            &data_root,
+            &roots,
+            UpsertWorkbenchSkillRequest {
+                slug: "demo-restore".to_string(),
+                name: "demo-restore".to_string(),
+                description: "v1 desc".to_string(),
+                body_markdown: "# v1 body\nStep 1\n".to_string(),
+                target_clients: vec![ClientSource::Codex],
+                extra_files: vec![],
+            },
+        )
+        .unwrap();
+
+        upsert_workbench_skill(
+            &conn,
+            &data_root,
+            &roots,
+            UpsertWorkbenchSkillRequest {
+                slug: "demo-restore".to_string(),
+                name: "demo-restore".to_string(),
+                description: "v2 desc".to_string(),
+                body_markdown: "# v2 body\nStep 2 changed\n".to_string(),
+                target_clients: vec![ClientSource::Codex],
+                extra_files: vec![],
+            },
+        )
+        .unwrap();
+
+        let backups = list_skill_backups(&data_root, "demo-restore").unwrap();
+        assert_eq!(backups.len(), 1);
+        assert!(backups[0].has_manifest);
+        assert_eq!(backups[0].clients, vec![ClientSource::Codex]);
+
+        let diff = diff_skill_backup(
+            &data_root,
+            &roots,
+            "demo-restore",
+            &backups[0].backup_id,
+            Some(ClientSource::Codex),
+        )
+        .unwrap();
+        assert!(diff.unified_diff.contains("v1 body"));
+        assert!(diff.unified_diff.contains("v2 body"));
+
+        let restored = restore_skill_backup(
+            &data_root,
+            &roots,
+            "demo-restore",
+            RestoreSkillBackupRequest {
+                backup_id: backups[0].backup_id.clone(),
+                client: Some(ClientSource::Codex),
+            },
+        )
+        .unwrap();
+        assert!(restored.pre_restore_backup_path.is_some());
+
+        let cur = get_workbench_skill_detail(
+            &data_root,
+            &roots,
+            "demo-restore",
+            SkillWorkbenchDetailQuery {
+                client: Some(ClientSource::Codex),
+            },
+        )
+        .unwrap();
+        assert!(cur.body_markdown.contains("v1 body"));
+
+        let backups_after = list_skill_backups(&data_root, "demo-restore").unwrap();
+        assert_eq!(backups_after.len(), 2);
     }
 }

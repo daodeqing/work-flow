@@ -115,7 +115,7 @@ pub fn update_client_instruction(
         data_root,
         "instruction_write",
         &[BackupTargetSpec {
-            client: spec.client,
+            client: spec.client.as_str().to_string(),
             target_path: spec.path.clone(),
         }],
     )?;
@@ -208,7 +208,7 @@ pub fn sync_client_instructions(
     let backup_specs: Vec<BackupTargetSpec> = prepared
         .iter()
         .map(|(s, _)| BackupTargetSpec {
-            client: s.client,
+            client: s.client.as_str().to_string(),
             target_path: s.path.clone(),
         })
         .collect();

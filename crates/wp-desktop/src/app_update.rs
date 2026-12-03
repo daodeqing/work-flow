@@ -387,21 +387,45 @@ pub(crate) fn app_update_availability(
     }
 }
 
+const EMBEDDED_APP_UPDATE_DISABLED_REASON: &str =
+    "Standalone EasyCLIProxyAPI self-updates are disabled in Work Flow";
+
+fn disabled_embedded_app_update_info(config: &GuiConfigFile) -> AppUpdateInfo {
+    let package_version = env!("CARGO_PKG_VERSION").to_string();
+    let update_channel = normalize_update_channel(&config.update_channel);
+    AppUpdateInfo {
+        current_version: Some(package_version.clone()),
+        latest_series_version: Some(package_version.clone()),
+        latest_version: package_version,
+        installed_series: local_app_version_baselines().installed_series,
+        comparison_newer: false,
+        update_available: false,
+        install_available: false,
+        release_url: String::new(),
+        release_notes: HashMap::new(),
+        skipped_release_notes: Vec::new(),
+        published_at: String::new(),
+        current_build_at: None,
+        latest_build_at: None,
+        auto_update_supported: false,
+        preserve_core_supported: false,
+        download_url: None,
+        download_file_name: None,
+        download_size_bytes: None,
+        unsupported_reason: Some(EMBEDDED_APP_UPDATE_DISABLED_REASON.to_string()),
+        update_channel,
+    }
+}
+
 #[tauri::command]
 pub(crate) async fn check_app_update(
     state: tauri::State<'_, AppUpdateState>,
     gui_config_state: tauri::State<'_, GuiConfigState>,
 ) -> Result<AppUpdateInfo, String> {
     let config = gui_config_state.snapshot()?;
-    let (info, _) = resolve_app_update(&config).await?;
+    let info = disabled_embedded_app_update_info(&config);
     state.set_available(AppUpdateTask {
-        phase: if info.update_available {
-            "available".to_string()
-        } else {
-            "idle".to_string()
-        },
-        target_version: info.update_available.then(|| info.latest_version.clone()),
-        total_bytes: info.download_size_bytes,
+        phase: "idle".to_string(),
         ..AppUpdateTask::default()
     });
     Ok(info)
@@ -422,7 +446,7 @@ pub(crate) async fn check_app_version_display(
     series: String,
 ) -> Result<AppUpdateInfo, String> {
     let config = app_display_config(gui_config_state.snapshot()?, &series)?;
-    resolve_app_update(&config).await.map(|(info, _)| info)
+    Ok(disabled_embedded_app_update_info(&config))
 }
 
 pub(crate) async fn resolve_app_update(
@@ -1231,87 +1255,13 @@ pub(crate) fn cancel_app_update(state: tauri::State<'_, AppUpdateState>) -> Resu
 
 #[tauri::command]
 pub(crate) async fn start_app_update(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, AppUpdateState>,
-    preserve_core: Option<bool>,
-    expected_channel: String,
-    expected_version: String,
+    _app: tauri::AppHandle,
+    _state: tauri::State<'_, AppUpdateState>,
+    _preserve_core: Option<bool>,
+    _expected_channel: String,
+    _expected_version: String,
 ) -> Result<(), String> {
-    let preserve_core = preserve_core.unwrap_or(false);
-    let update_operation = app.state::<auto_update::AutoUpdateState>().try_operation()?;
-    if preserve_core && !cfg!(any(windows, target_os = "macos")) {
-        return Err("Updating without restarting the kernel is not supported on this platform".to_string());
-    }
-    if portable_update_platform_key().is_none() {
-        return Err("The current platform does not support in-app automatic upgrades".to_string());
-    }
-    let token = CancellationToken::new();
-    state.start(token.clone())?;
-    state.update_task(|task| task.preserve_core = preserve_core);
-    let task = state.snapshot();
-    let _ = app.emit(APP_UPDATE_PROGRESS_EVENT, task);
-    let update_app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let _update_operation = update_operation;
-        let outcome = async {
-            let state = update_app.state::<AppUpdateState>();
-            let gui_config_state = update_app.state::<GuiConfigState>();
-            // Pin the source for the whole operation, including manifest refresh
-            // and archive download, even if settings change while checking.
-            let config = gui_config_state.snapshot()?;
-            // The confirmation names the explicitly displayed target. Never save
-            // that choice as the channel for background updates.
-            let config = if matches!(expected_channel.as_str(), "stable" | "preview") {
-                app_display_config(config, &expected_channel)?
-            } else if normalize_update_channel(&config.update_channel) == expected_channel {
-                config
-            } else {
-                return Err("The selected application update channel changed. Check for updates again".to_string());
-            };
-            let pending = refresh_app_update_for_install(state.inner(), &token, async {
-                let (info, pending) =
-                    resolve_app_update(&config).await?;
-                if info.latest_version != expected_version {
-                    return Err("The application update target changed. Check for updates again".to_string());
-                }
-                pending.ok_or_else(|| {
-                    if info.install_available {
-                        info.unsupported_reason
-                            .unwrap_or_else(|| "The current version does not support automatic updates".to_string())
-                    } else {
-                        "No application update is currently available to install. Check for updates again".to_string()
-                    }
-                })
-            })
-            .await?;
-            let _ = update_app.emit(APP_UPDATE_PROGRESS_EVENT, state.snapshot());
-            download_and_stage_portable_app_update(
-                &update_app,
-                &pending,
-                &token,
-                &config.proxy_url,
-                config.selected_download_candidate(),
-                preserve_core,
-                None,
-            )
-            .await
-        }
-        .await;
-        if let Err(error) = outcome {
-            let state = update_app.state::<AppUpdateState>();
-            let cancelled = token.is_cancelled();
-            let task = state.finish(
-                if cancelled { "cancelled" } else { "failed" },
-                Some(if cancelled {
-                    "Application update download canceled".to_string()
-                } else {
-                    error
-                }),
-            );
-            let _ = update_app.emit(APP_UPDATE_PROGRESS_EVENT, task);
-        }
-    });
-    Ok(())
+    Err(EMBEDDED_APP_UPDATE_DISABLED_REASON.to_string())
 }
 
 pub(crate) async fn refresh_app_update_for_install<F>(

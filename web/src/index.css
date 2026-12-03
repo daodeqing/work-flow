@@ -1,5 +1,6 @@
 @layer ecpa-reset, theme, base, ecpa-primitives, components, ecpa-pages, ecpa-theme, utilities;
 @import "tailwindcss";
+@import "./styles/work-flow-controls.css";
 
 :root {
   --bg-canvas: #F7F8FA;
@@ -414,16 +415,13 @@
   border-color: rgb(148 163 184 / 0.16);
 }
 
-.wf-embedded-dark input,
-.wf-embedded-dark textarea,
-.wf-embedded-dark select {
+.wf-embedded-dark :is(input, textarea, select):where(:not(.wf-input)) {
   background-color: rgb(15 23 42 / 0.76);
   border-color: rgb(148 163 184 / 0.26);
   color: #F1F5F9;
 }
 
-.wf-embedded-dark input::placeholder,
-.wf-embedded-dark textarea::placeholder {
+.wf-embedded-dark :is(input, textarea):where(:not(.wf-input))::placeholder {
   color: #64748B;
 }
 

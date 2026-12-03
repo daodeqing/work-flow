@@ -1,7 +1,7 @@
 import { Notice } from '../components/Notice';
 import { openExternalUrl } from '../services/appSettings';
 import { useEffect, useRef, useState } from 'react';
-import { ExternalLink, X } from 'lucide-react';
+import { ExternalLink, X } from '../../assets/work-flow-action-icons';
 import { Dialog } from '../components/Dialog';
 import { useI18n } from '../i18n';
 import { pluginText } from '../i18n/plugins';

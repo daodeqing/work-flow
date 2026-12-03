@@ -1,7 +1,7 @@
 import { Notice } from '../components/Notice';
 import { getOAuthStatus, startOAuthLogin, openOAuthUrl, submitOAuthCallback } from '../services/oauth';
 import { useEffect, useId, useRef, useState } from 'react';
-import { CheckCircle2, Copy, ExternalLink, LoaderCircle, LogIn, X } from 'lucide-react';
+import { CheckCircle2, Copy, ExternalLink, LoaderCircle, LogIn, X } from '../../assets/work-flow-action-icons';
 import { Dialog } from '../components/Dialog';
 import { Select } from '../components/Select';
 import { pluginsApi } from '../services/plugins';
@@ -39,6 +39,7 @@ export function PluginOAuthDialog({ plugin, targetProvider, browser = 'default',
   const [callbackInvalid, setCallbackInvalid] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [opening, setOpening] = useState(false);
+  const callbackInput = useRef<HTMLInputElement>(null);
   const callbackPending = useRef(false);
   const openPending = useRef(false);
   const generation = useRef(0);
@@ -161,7 +162,12 @@ export function PluginOAuthDialog({ plugin, targetProvider, browser = 'default',
     try {
       const url = new URL(redirectUrl);
       if (url.searchParams.get('state') !== session.state || !(url.searchParams.get('code')?.trim() || url.searchParams.get('error')?.trim() || url.searchParams.get('error_description')?.trim())) throw new Error();
-    } catch { setCallbackInvalid(true); setError(text('callbackInvalid')); return; }
+    } catch {
+      setCallbackInvalid(true);
+      setError('');
+      callbackInput.current?.focus();
+      return;
+    }
     const current = generation.current;
     callbackPending.current = true; setSubmitting(true); setCallbackInvalid(false); setError(''); setNotice('');
     try {
@@ -194,11 +200,19 @@ export function PluginOAuthDialog({ plugin, targetProvider, browser = 'default',
       ) : null}
       {session && phase === 'waiting' ? <>
         <div className="plugin-oauth-field"><label htmlFor={`${id}-link`}>{text('link')}</label><textarea id={`${id}-link`} rows={3} readOnly value={session.url} spellCheck={false} /></div>
-        <div className="plugin-oauth-link-actions"><button type="button" className="primary-button compact-button" disabled={opening} onClick={() => void open()}>{opening ? <LoaderCircle className="spin" size={16} /> : <ExternalLink size={16} />}{text('open')}</button><button type="button" className="secondary-button compact-button" onClick={() => void copy(session.url)}><Copy size={16} />{text('copy')}</button></div>
+        <div className="plugin-oauth-link-actions"><button type="button" className="primary-button compact-button" disabled={opening} aria-busy={opening || undefined} onClick={() => void open()}>{opening ? <LoaderCircle className="spin" size={16} /> : <ExternalLink size={16} />}{text('open')}</button><button type="button" className="secondary-button compact-button" onClick={() => void copy(session.url)}><Copy size={16} />{text('copy')}</button></div>
         {session.code ? <div className="plugin-oauth-code surface-frame surface-muted"><span>{text('code')}</span><strong>{session.code}</strong><p>{text('deviceHint')}</p><button type="button" className="secondary-button compact-button" onClick={() => void copy(session.code)}><Copy size={16} />{text('copyCode')}</button></div> : null}
         {!session.device ? <form onSubmit={event => { event.preventDefault(); void submit(); }} noValidate>
-          <div className="plugin-oauth-field"><label htmlFor={`${id}-callback`}>{text('callback')}</label><input id={`${id}-callback`} type="url" value={callback} disabled={submitting} autoComplete="off" spellCheck={false} aria-invalid={callbackInvalid} aria-describedby={`${id}-callback-hint`} onChange={event => { setCallback(event.currentTarget.value); setCallbackInvalid(false); setError(''); setNotice(''); }} /><small id={`${id}-callback-hint`}>{text('callbackHint')}</small></div>
-          <button type="submit" className="secondary-button compact-button" disabled={submitting || !callback.trim()}>{submitting ? <LoaderCircle className="spin" size={16} /> : null}{text(submitting ? 'submitting' : 'submit')}</button>
+          <div className="plugin-oauth-field">
+            <label htmlFor={`${id}-callback`}>{text('callback')}</label>
+            <input ref={callbackInput} id={`${id}-callback`} type="url" value={callback} readOnly={submitting}
+              autoComplete="off" spellCheck={false} aria-invalid={callbackInvalid || undefined}
+              aria-describedby={callbackInvalid ? `${id}-callback-hint ${id}-callback-error` : `${id}-callback-hint`}
+              onChange={event => { setCallback(event.currentTarget.value); setCallbackInvalid(false); setError(''); setNotice(''); }} />
+            <small id={`${id}-callback-hint`}>{text('callbackHint')}</small>
+            {callbackInvalid ? <Notice id={`${id}-callback-error`} tone="error" variant="text">{text('callbackInvalid')}</Notice> : null}
+          </div>
+          <button type="submit" className="secondary-button compact-button" disabled={submitting || !callback.trim()} aria-busy={submitting || undefined}>{submitting ? <LoaderCircle className="spin" size={16} /> : null}{text(submitting ? 'submitting' : 'submit')}</button>
         </form> : null}
         <p className="plugin-oauth-expiry">{text('expires')} {formatDate(session.expires, { hour: '2-digit', minute: '2-digit' })}</p>
       </> : null}

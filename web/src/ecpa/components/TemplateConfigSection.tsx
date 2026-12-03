@@ -22,7 +22,7 @@ import { settingsMessages } from '../services/settingsNavigation';
 import { openExternalUrl } from '../services/appSettings';
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { open } from '../services/platform';
-import { Check, ChevronRight, ExternalLink, Eye, EyeOff, RotateCcw } from 'lucide-react';
+import { Check, ChevronRight, ExternalLink, Eye, EyeOff, RotateCcw } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { templateMessages, templateText } from '../i18n/templateConfig';
 import { useCoreRuntime } from '../coreRuntime';

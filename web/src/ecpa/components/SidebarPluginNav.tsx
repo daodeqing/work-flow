@@ -4,7 +4,7 @@ import { SortableContext, useSortable, sortableKeyboardCoordinates, rectSortingS
 import { CSS } from '@dnd-kit/utilities';
 import { pluginText } from '../i18n/plugins';
 import { readPluginNavOrder, writePluginNavOrder, orderPluginNavEntries, mergePluginNavOrder } from '../services/pluginNavigation';
-import { AppWindow, ChevronRight, Lock, GripVertical } from 'lucide-react';
+import { AppWindow, ChevronRight, Lock, GripVertical } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import type { PluginNavEntry } from '../services/pluginNavigation';
 

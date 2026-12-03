@@ -133,6 +133,8 @@ pub enum HubEvent {
         handoff_id: String,
         project_id: String,
         client_source: ClientSource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_label: Option<String>,
     },
     SyncCompleted {
         synced_targets: Vec<String>,
@@ -154,6 +156,13 @@ pub enum HubEvent {
         session_title: String,
         session_id: String,
         detected_at: String,
+    },
+    WorkflowUpdated {
+        workflow_id: String,
+        action: String,
+    },
+    RegistryUpdated {
+        kind: String,
     },
 }
 

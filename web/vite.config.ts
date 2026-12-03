@@ -219,9 +219,6 @@ export default defineConfig(({ mode }) => ({
           ) {
             return 'vendor-react';
           }
-          if (normalized.includes('/node_modules/lucide-react/')) {
-            return 'vendor-icons';
-          }
           if (
             normalized.includes('/node_modules/animejs/') ||
             normalized.includes('/node_modules/motion/') ||
@@ -233,9 +230,6 @@ export default defineConfig(({ mode }) => ({
           }
           if (normalized.includes('/node_modules/lottie-web/')) {
             return 'vendor-lottie';
-          }
-          if (normalized.includes('/node_modules/three/')) {
-            return 'vendor-three';
           }
           if (normalized.includes('/node_modules/konva/')) {
             return 'vendor-konva';

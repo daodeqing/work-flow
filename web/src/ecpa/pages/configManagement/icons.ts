@@ -13,5 +13,5 @@ export {
   SlidersHorizontal as IconSlidersHorizontal,
   Trash2 as IconTrash2,
   X as IconX,
-  type LucideProps as IconProps,
-} from 'lucide-react';
+  type ActionIconProps as IconProps,
+} from '../../../assets/work-flow-action-icons';

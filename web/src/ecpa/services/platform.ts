@@ -17,7 +17,7 @@ export const isEmbeddedBrowserMock = (): boolean => browserMockInstalled;
  * debug toolbar into `document.body`.
  */
 export async function ensureEcpaBrowserMock(): Promise<boolean> {
-  if (startedInNativeTauri) return false;
+  if (startedInNativeTauri || nativeIsTauri()) return false;
   if (browserMockInstalled) return true;
   if (browserMockInitPromise) return browserMockInitPromise;
 

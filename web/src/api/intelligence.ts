@@ -10,13 +10,12 @@ import type {
   ConfigSnapshotDto,
   CreateAdvisorConversationRequest,
   CreateAdvisorReportRequest,
-  DevPortItemDto,
   ErrorTriageRequest,
   ErrorTriageResponseDto,
-  FrictionReportDto,
   GitWorktreeItemDto,
+  GuardrailClient,
+  GuardrailTemplateDto,
   HabitExperienceCardDto,
-  IdeaRadarResponseDto,
   InstructionAuditOverviewDto,
   OpenDirResponse,
   PatchExperienceCardRequest,
@@ -25,30 +24,24 @@ import type {
   ProjectHoverTagDto,
   RefreshSkillReputationRequest,
   SanitizeTextResponse,
-  SecretScanResponseDto,
-  SessionFeedbackTagDto,
   SessionResumeGroupDto,
-  SessionSnippetHitDto,
   SimulateSkillTriggerRequest,
   SimulateSkillTriggerResponse,
   SkillAuditOverviewDto,
   SkillReputationDto,
   SkillUserReviewDto,
-  SnippetSearchQuery,
-  TaskRouteRecommendationDto,
-  TaskRouteRequest,
   UpsertExperienceCardRequest,
-  UpsertSessionFeedbackRequest,
   UpsertSkillReviewRequest,
   UpsertWorkModeRequest,
-  WeeklyRetroDto,
   WorkModeProfileDto,
   WorkflowHabitsDto,
 } from '../types/api';
 
 export const intelligenceApi = {
-  getHabits: (days = 30) =>
-    requestJson<WorkflowHabitsDto>(`/api/v1/intelligence/habits?days=${days}`),
+  getHabits: (days = 30, refresh = false) =>
+    requestJson<WorkflowHabitsDto>(
+      `/api/v1/intelligence/habits?days=${days}${refresh ? '&refresh=true' : ''}`,
+    ),
 
   getProjectHoverTags: () =>
     requestJson<Record<string, ProjectHoverTagDto>>('/api/v1/intelligence/project-tags'),
@@ -98,15 +91,6 @@ export const intelligenceApi = {
       method: 'DELETE',
     }),
 
-  upsertSessionFeedback: (sessionId: string, body: UpsertSessionFeedbackRequest) =>
-    requestJson<SessionFeedbackTagDto>(
-      `/api/v1/intelligence/sessions/${encodeURIComponent(sessionId)}/feedback`,
-      {
-        method: 'PUT',
-        body: JSON.stringify(body),
-      },
-    ),
-
   listSessionResumeGroups: (limit = 50) =>
     requestJson<SessionResumeGroupDto[]>(
       `/api/v1/intelligence/sessions/resume-groups?limit=${limit}`,
@@ -141,6 +125,11 @@ export const intelligenceApi = {
 
   getInstructionsAudit: () =>
     requestJson<InstructionAuditOverviewDto>('/api/v1/intelligence/instructions/audit'),
+
+  getGuardrailTemplate: (client: GuardrailClient) =>
+    requestJson<GuardrailTemplateDto>(
+      `/api/v1/intelligence/instructions/guardrail-template?client=${encodeURIComponent(client)}`,
+    ),
 
   listSnapshots: () =>
     requestJson<ConfigSnapshotDto[]>('/api/v1/intelligence/snapshots'),
@@ -178,51 +167,17 @@ export const intelligenceApi = {
       },
     ),
 
-  secretScanProject: (projectId: string) =>
-    requestJson<SecretScanResponseDto>(
-      `/api/v1/intelligence/projects/${encodeURIComponent(projectId)}/secret-scan`,
-      { method: 'POST' },
-    ),
-
   sanitizeText: (text: string) =>
     requestJson<SanitizeTextResponse>('/api/v1/intelligence/sanitize', {
       method: 'POST',
       body: JSON.stringify({ text }),
     }),
 
-  getFrictionReport: (limit = 20) =>
-    requestJson<FrictionReportDto>(`/api/v1/intelligence/friction?limit=${limit}`),
-
-  getIdeaRadar: () =>
-    requestJson<IdeaRadarResponseDto>('/api/v1/intelligence/idea-radar'),
-
-  searchSnippets: (query: SnippetSearchQuery) => {
-    const params = new URLSearchParams();
-    if (query.q) params.set('q', query.q);
-    if (query.language) params.set('language', query.language);
-    if (query.kind) params.set('kind', query.kind);
-    if (query.client) params.set('client', query.client);
-    if (query.limit) params.set('limit', String(query.limit));
-    const qs = params.toString();
-    return requestJson<SessionSnippetHitDto[]>(
-      `/api/v1/intelligence/snippets${qs ? `?${qs}` : ''}`,
-    );
-  },
-
   triageError: (body: ErrorTriageRequest) =>
     requestJson<ErrorTriageResponseDto>('/api/v1/intelligence/error-triage', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-
-  recommendTaskRoute: (body: TaskRouteRequest) =>
-    requestJson<TaskRouteRecommendationDto>('/api/v1/intelligence/task-route', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  getWeeklyRetro: (days: 7 | 30 = 7) =>
-    requestJson<WeeklyRetroDto>(`/api/v1/intelligence/retro?days=${days}`),
 
   buildAdvisorContext: (body: BuildAdvisorContextRequest) =>
     requestJson<AdvisorContextBundleDto>('/api/v1/intelligence/advisor/context', {
@@ -289,5 +244,25 @@ export const intelligenceApi = {
       },
     ),
 
-  getDevPorts: () => requestJson<DevPortItemDto[]>('/api/v1/system/dev-ports'),
+  resolveEffectiveRules: (body: import('../types/intelligence').ResolveEffectiveRulesRequest) =>
+    requestJson<import('../types/intelligence').ResolveEffectiveRulesResponse>(
+      '/api/v1/intelligence/rules/resolve',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
+
+  listMcpInventory: (projectId?: string | null) => {
+    const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : '';
+    return requestJson<import('../types/intelligence').McpInventoryResponse>(
+      `/api/v1/mcp/inventory${qs}`,
+    );
+  },
+
+  probeMcpServer: (body: import('../types/intelligence').McpProbeRequest) =>
+    requestJson<import('../types/intelligence').McpProbeResultDto>('/api/v1/mcp/probe', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 };

@@ -1627,7 +1627,7 @@ async fn regression_t5_hub_preflight_markers_search_limits_and_mcp_protocol_vers
     let data_dir = tmp.path().join("data");
     let block_repo = tmp.path().join("block_repo");
     std::fs::create_dir_all(&block_repo).unwrap();
-    std::fs::write(block_repo.join(".agents"), "regular-file").unwrap();
+    std::fs::write(block_repo.join(".agent"), "regular-file").unwrap();
 
     let cfg = wp_core::config::AppConfig {
         client_roots: wp_core::config::ClientRootsConfig::isolated_empty(),
@@ -1647,7 +1647,7 @@ async fn regression_t5_hub_preflight_markers_search_limits_and_mcp_protocol_vers
         .unwrap();
     let app = build_router(AppState::new(core, None, true));
 
-    // T5-GAP-01 HTTP: regular `.agents` returns 422 Validation and leaves 0 persisted handoffs
+    // T5-GAP-01 HTTP: regular `.agent` returns 422 Validation and leaves 0 persisted handoffs
     let (st_ho, ho_err) = send_req(
         &app,
         Method::POST,
@@ -1905,7 +1905,7 @@ async fn regression_t5_iter2_http_rollback_dir_targets_markers_and_analytics() {
     std::fs::create_dir_all(&codex_dir).unwrap();
     std::fs::create_dir_all(&cindy_dir).unwrap();
     std::fs::create_dir_all(&t3_dir).unwrap();
-    std::fs::create_dir_all(repo_dir.join(".agents").join("rules")).unwrap();
+    std::fs::create_dir_all(repo_dir.join(".agent").join("rules")).unwrap();
 
     // Directory targets for T5-ITER2-02 & T5-ITER2-03
     std::fs::create_dir_all(t3_dir.join("work-platform-rules.md")).unwrap();
@@ -1921,7 +1921,7 @@ async fn regression_t5_iter2_http_rollback_dir_targets_markers_and_analytics() {
     let repo_agents = repo_dir.join("AGENTS.md");
     let repo_gemini = repo_dir.join("GEMINI.md");
     let repo_rules = repo_dir
-        .join(".agents")
+        .join(".agent")
         .join("rules")
         .join("work-platform.md");
     let orig_repo_agents = b"# Orig Repo AGENTS\n";
@@ -4069,6 +4069,12 @@ impl ScopedEnvVar {
         std::env::set_var(key, value.as_ref());
         Self { key, prev }
     }
+
+    fn remove(key: &'static str) -> Self {
+        let prev = std::env::var(key).ok();
+        std::env::remove_var(key);
+        Self { key, prev }
+    }
 }
 
 impl Drop for ScopedEnvVar {
@@ -4632,6 +4638,8 @@ async fn http_github_client_tunnels_through_http_connect_and_socks5_proxies() {
 
     let _g_api = ScopedEnvVar::set("WP_GITHUB_API_BASE", format!("http://{api_addr}"));
     let _g_iso = ScopedEnvVar::set("WP_ISOLATED_CLIENTS", "1");
+    let _g_no_proxy = ScopedEnvVar::remove("NO_PROXY");
+    let _g_no_proxy_lower = ScopedEnvVar::remove("no_proxy");
 
     let tmp = TempDir::new().unwrap();
     let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
@@ -4914,8 +4922,6 @@ async fn hub_intelligence_advisor_dev_ports_and_mcp_workflow_brief() {
             &format!("/api/v1/intelligence/projects/{}/worktrees", proj.id),
             None,
         ),
-        (Method::GET, "/api/v1/intelligence/retro?days=7", None),
-        (Method::GET, "/api/v1/system/dev-ports", None),
         (
             Method::POST,
             "/api/v1/intelligence/advisor/context",
@@ -4951,4 +4957,949 @@ async fn hub_intelligence_advisor_dev_ports_and_mcp_workflow_brief() {
         mcp_res["result"]["structuredContent"]["project_slug"],
         "intel-alpha"
     );
+}
+
+#[tokio::test]
+async fn workflows_crud_clone_reset_builtin_and_project_bindings_roundtrip() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let p1 = core
+        .create_project(wp_core::dto::projects::CreateProjectRequest {
+            name: "WF Bind 1".to_string(),
+            slug: Some("wf-bind-1".to_string()),
+            description: None,
+            status: None,
+            next_action: None,
+            local_path: None,
+            quick_commands: vec![],
+        })
+        .unwrap();
+    let p2 = core
+        .create_project(wp_core::dto::projects::CreateProjectRequest {
+            name: "WF Bind 2".to_string(),
+            slug: Some("wf-bind-2".to_string()),
+            description: None,
+            status: None,
+            next_action: None,
+            local_path: None,
+            quick_commands: vec![],
+        })
+        .unwrap();
+
+    let state = AppState::new(core, None, true);
+    let mut rx = state.events.subscribe();
+    let app = build_router(state);
+
+    // 1. Built-in seed present on GET /api/v1/workflows
+    let (st, list_val) = send_req(&app, Method::GET, "/api/v1/workflows", None).await;
+    assert_eq!(st, StatusCode::OK);
+    let arr = list_val.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["id"], "builtin-master-fullstack-review");
+    assert_eq!(arr[0]["is_builtin"], true);
+    assert_eq!(arr[0]["subagents"].as_array().unwrap().len(), 5);
+
+    // 2. Edit & reset-builtin
+    let (st_upd, upd_val) = send_req(
+        &app,
+        Method::PUT,
+        "/api/v1/workflows/builtin-master-fullstack-review",
+        Some(json!({ "name": "临时改名模板" })),
+    )
+    .await;
+    assert_eq!(st_upd, StatusCode::OK);
+    assert_eq!(upd_val["name"], "临时改名模板");
+
+    let (st_rst, rst_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows/builtin-master-fullstack-review/reset-builtin",
+        None,
+    )
+    .await;
+    assert_eq!(st_rst, StatusCode::OK);
+    assert!(rst_val["name"].as_str().unwrap().contains("主控统筹"));
+
+    // 3. Create, clone, bind/unbind M:N, delete
+    let (st_cr, cr_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({
+            "name": "REST Custom WF",
+            "description": "Created via REST",
+            "planner": {
+                "client_id": "claude",
+                "model_id": "future-claude-v9",
+                "reasoning_effort": "high",
+                "custom_params": "",
+                "responsibility": "Plan everything"
+            },
+            "subagents": [
+                {
+                    "name": "Impl Agent",
+                    "responsibility": "Write code",
+                    "is_readonly": false,
+                    "client_id": "codex",
+                    "model_id": "future-codex-v9",
+                    "reasoning_effort": "high"
+                },
+                {
+                    "name": "Review Agent",
+                    "responsibility": "Readonly audit",
+                    "is_readonly": true,
+                    "client_id": "antigravity",
+                    "model_id": "future-gemini-v9",
+                    "reasoning_effort": "high"
+                }
+            ],
+            "execution_rules": "1. Work in worktrees.",
+            "bound_project_ids": [p1.id]
+        })),
+    )
+    .await;
+    assert_eq!(st_cr, StatusCode::CREATED);
+    let wf_id = cr_val["id"].as_str().unwrap().to_string();
+    assert_eq!(cr_val["subagents"].as_array().unwrap().len(), 2);
+
+    let (st_cl, cl_val) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{wf_id}/clone"),
+        None,
+    )
+    .await;
+    assert_eq!(st_cl, StatusCode::CREATED);
+    let clone_id = cl_val["id"].as_str().unwrap().to_string();
+    assert_eq!(cl_val["name"], "REST Custom WF (副本)");
+
+    // Non-builtin reset -> 422
+    let (st_bad_rst, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{wf_id}/reset-builtin"),
+        None,
+    )
+    .await;
+    assert_eq!(st_bad_rst, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // M:N bindings: bind p1 & p2 to wf_id, and p1 to clone_id
+    let (st_set, set_val) = send_req(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/workflows/{wf_id}/projects"),
+        Some(json!({ "project_ids": [p1.id, p2.id] })),
+    )
+    .await;
+    assert_eq!(st_set, StatusCode::OK);
+    assert_eq!(set_val["bound_project_ids"].as_array().unwrap().len(), 2);
+
+    let (st_add, add_val) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{clone_id}/projects/{}", p1.id),
+        None,
+    )
+    .await;
+    assert_eq!(st_add, StatusCode::OK);
+    assert_eq!(add_val["bound_project_ids"].as_array().unwrap().len(), 1);
+
+    let (st_p1, p1_wfs) = send_req(
+        &app,
+        Method::GET,
+        &format!("/api/v1/projects/{}/workflows", p1.id),
+        None,
+    )
+    .await;
+    assert_eq!(st_p1, StatusCode::OK);
+    assert_eq!(p1_wfs.as_array().unwrap().len(), 2);
+
+    // Unbind p1 from wf_id -> returns 200 OK with updated WorkflowConfig
+    let (st_unb, unb_val) = send_req(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/workflows/{wf_id}/projects/{}", p1.id),
+        None,
+    )
+    .await;
+    assert_eq!(st_unb, StatusCode::OK);
+    assert_eq!(unb_val["bound_project_ids"], json!([p2.id]));
+
+    // Delete clone -> 204
+    let (st_del, _) = send_req(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/workflows/{clone_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_del, StatusCode::NO_CONTENT);
+
+    // Verify SSE event emitted
+    let mut saw_wf_event = false;
+    while let Ok(ev) = rx.try_recv() {
+        if matches!(ev, wp_core::dto::common::HubEvent::WorkflowUpdated { .. }) {
+            saw_wf_event = true;
+            break;
+        }
+    }
+    assert!(saw_wf_event, "expected WorkflowUpdated SSE event");
+}
+
+#[tokio::test]
+async fn registry_custom_models_and_clients_crud_and_workflow_sync_and_launch_prompt() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, gemini_root, codex_home, _cindy_home, claude_json, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let repo_dir = tmp.path().join("sync-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let proj = core
+        .create_project(wp_core::dto::projects::CreateProjectRequest {
+            name: "Sync Hub Proj".to_string(),
+            slug: Some("sync-hub".to_string()),
+            description: None,
+            status: Some(wp_core::dto::common::ProjectStatus::InProgress),
+            next_action: Some("Sync rules".to_string()),
+            local_path: Some(repo_dir.to_string_lossy().into_owned()),
+            quick_commands: vec![],
+        })
+        .unwrap();
+    core.add_workflow_project("builtin-master-fullstack-review", &proj.id)
+        .unwrap();
+
+    let state = AppState::new(core, None, true);
+    let app = build_router(state);
+
+    // 1. Custom models CRUD
+    let (st_m, m_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/registry/models",
+        Some(json!({
+            "client_id": "opencode",
+            "model_id": "custom/next-gen-model-x1",
+            "display_name": "Next Gen X1",
+            "reasoning_effort": "max",
+            "params_json": "{\"max_tokens\":32768}"
+        })),
+    )
+    .await;
+    assert_eq!(st_m, StatusCode::CREATED);
+    let model_entry_id = m_val["id"].as_str().unwrap().to_string();
+
+    let (st_ml, ml_val) = send_req(&app, Method::GET, "/api/v1/registry/models", None).await;
+    assert_eq!(st_ml, StatusCode::OK);
+    assert_eq!(ml_val.as_array().unwrap().len(), 1);
+
+    let (st_mu, mu_val) = send_req(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/registry/models/{model_entry_id}"),
+        Some(json!({
+            "model_id": "custom/next-gen-model-x2",
+            "display_name": "Next Gen X2"
+        })),
+    )
+    .await;
+    assert_eq!(st_mu, StatusCode::OK);
+    assert_eq!(mu_val["model_id"], "custom/next-gen-model-x2");
+
+    // 2. Custom clients CRUD
+    let custom_rule = tmp.path().join("clients").join("opencode").join("RULES.md");
+    let custom_mcp = tmp.path().join("clients").join("opencode").join("mcp.json");
+    let (st_c, c_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/registry/clients",
+        Some(json!({
+            "id": "opencode",
+            "name": "OpenCode CLI",
+            "cli_command": "opencode",
+            "launch_args_template": "--prompt {prompt}",
+            "rule_file_path": custom_rule,
+            "rule_format": "markdown_managed",
+            "mcp_config_path": custom_mcp,
+            "mcp_config_format": "json_mcp_servers"
+        })),
+    )
+    .await;
+    assert_eq!(st_c, StatusCode::CREATED);
+    assert_eq!(c_val["id"], "opencode");
+
+    // 3. Seed user files & run workflow sync across antigravity, codex, claude, t3, opencode
+    std::fs::write(gemini_root.join("GEMINI.md"), "# Existing Gemini\n").unwrap();
+    std::fs::write(codex_home.join("AGENTS.md"), "# Existing Codex\n").unwrap();
+    std::fs::write(&claude_json, "{\"existingFlag\":true}\n").unwrap();
+
+    let (st_sync, sync_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows/builtin-master-fullstack-review/sync",
+        Some(json!({
+            "client_ids": ["antigravity", "codex", "claude", "t3", "opencode"],
+            "dry_run": false,
+            "register_mcp": true,
+            "command_path": "/usr/bin/wp-mcp"
+        })),
+    )
+    .await;
+    assert_eq!(st_sync, StatusCode::OK, "resp={sync_val}");
+    assert!(!sync_val["backup_id"].as_str().unwrap().is_empty());
+    assert_eq!(sync_val["synced_clients"].as_array().unwrap().len(), 5);
+    assert!(std::fs::read_to_string(gemini_root.join("GEMINI.md"))
+        .unwrap()
+        .contains("# Existing Gemini"));
+    assert!(repo_dir
+        .join(".agent")
+        .join("rules")
+        .join("work-platform.md")
+        .is_file());
+    assert!(custom_rule.is_file());
+    assert!(custom_mcp.is_file());
+
+    // 4. Launch prompt generation
+    let (st_lp, lp_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows/builtin-master-fullstack-review/launch-prompt",
+        Some(json!({
+            "project_id": proj.id,
+            "client_id": "opencode"
+        })),
+    )
+    .await;
+    assert_eq!(st_lp, StatusCode::OK);
+    let prompt = lp_val["prompt"].as_str().unwrap();
+    assert!(prompt.contains("Sync Hub Proj"));
+    assert!(prompt.contains("workflow_get_for_project"));
+    assert!(prompt.contains("\"opencode\""));
+
+    // 5. Delete model & client -> 204
+    let (st_dm, _) = send_req(
+        &app,
+        Method::DELETE,
+        &format!("/api/v1/registry/models/{model_entry_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(st_dm, StatusCode::NO_CONTENT);
+    let (st_dc, _) = send_req(
+        &app,
+        Method::DELETE,
+        "/api/v1/registry/clients/opencode",
+        None,
+    )
+    .await;
+    assert_eq!(st_dc, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mcp_http_sse_and_stdio_workflow_tools_parity_and_custom_handoff_client() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let data_dir = tmp.path().join("data");
+    let proj_dir = tmp.path().join("parity-repo");
+    std::fs::create_dir_all(&proj_dir).unwrap();
+
+    let core = WpCore::open_with_roots(&data_dir, roots).unwrap();
+    let proj = core
+        .create_project(wp_core::dto::projects::CreateProjectRequest {
+            name: "Parity Proj".to_string(),
+            slug: Some("parity-proj".to_string()),
+            description: None,
+            status: Some(wp_core::dto::common::ProjectStatus::InProgress),
+            next_action: Some("Verify MCP parity".to_string()),
+            local_path: Some(proj_dir.to_string_lossy().into_owned()),
+            quick_commands: vec![],
+        })
+        .unwrap();
+    core.add_workflow_project("builtin-master-fullstack-review", &proj.id)
+        .unwrap();
+
+    let (addr, server_handle) = spawn_live_hub(AppState::new(core, None, true)).await;
+
+    // 1. Streamable HTTP POST /mcp: tools/list + workflow_list + workflow_get + workflow_get_for_project + custom handoff_update
+    let list_resp = http_raw_request(
+        addr,
+        "POST",
+        "/mcp",
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list"
+        })),
+    );
+    assert!(list_resp.starts_with("HTTP/1.1 200"));
+    let list_body = list_resp.split("\r\n\r\n").nth(1).unwrap();
+    let list_json: Value = serde_json::from_str(list_body).unwrap();
+    let http_tools = list_json["result"]["tools"].as_array().unwrap();
+    let http_names: Vec<&str> = http_tools
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(http_names.contains(&"workflow_list"));
+    assert!(http_names.contains(&"workflow_get"));
+    assert!(http_names.contains(&"workflow_get_for_project"));
+    let hu_tool = http_tools
+        .iter()
+        .find(|t| t["name"] == "handoff_update")
+        .unwrap();
+    assert!(hu_tool["inputSchema"]["properties"]["client_source"]
+        .get("enum")
+        .is_none());
+
+    let wf_proj_http = http_raw_request(
+        addr,
+        "POST",
+        "/mcp",
+        Some(&json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "workflow_get_for_project",
+                "arguments": { "project_path": proj_dir.to_string_lossy() }
+            }
+        })),
+    );
+    assert!(wf_proj_http.starts_with("HTTP/1.1 200"));
+    let wf_proj_http_body = wf_proj_http.split("\r\n\r\n").nth(1).unwrap();
+    let wf_proj_http_json: Value = serde_json::from_str(wf_proj_http_body).unwrap();
+    assert_eq!(wf_proj_http_json["result"]["isError"], false);
+    assert_eq!(wf_proj_http_json["result"]["structuredContent"]["total"], 1);
+
+    // Custom handoff client via POST /api/v1/handoffs
+    let handoff_rest = http_raw_request(
+        addr,
+        "POST",
+        "/api/v1/handoffs",
+        Some(&json!({
+            "project_slug_or_path": "parity-proj",
+            "summary_lines": [
+                "REST custom client 1",
+                "REST custom client 2",
+                "REST custom client 3"
+            ],
+            "client_source": "opencode"
+        })),
+    );
+    assert!(handoff_rest.starts_with("HTTP/1.1 200"));
+    let handoff_body = handoff_rest.split("\r\n\r\n").nth(1).unwrap();
+    let handoff_json: Value = serde_json::from_str(handoff_body).unwrap();
+    assert!(handoff_json["capsule"]
+        .as_str()
+        .unwrap()
+        .contains("opencode"));
+
+    // Preserved guardrail template & actions runs endpoints
+    let guardrail_resp = http_raw_request(
+        addr,
+        "GET",
+        "/api/v1/intelligence/instructions/guardrail-template?client=claude",
+        None,
+    );
+    assert!(guardrail_resp.starts_with("HTTP/1.1 200"));
+    let gh_runs_resp = http_raw_request(
+        addr,
+        "GET",
+        "/api/v1/github/repos/octo/demo/actions/runs",
+        None,
+    );
+    assert!(!gh_runs_resp.starts_with("HTTP/1.1 404"));
+
+    // 2. Spawn real wp-mcp binary pointing at live wp-hub -> exact parity with HTTP /mcp
+    let wp_mcp_path = find_or_build_wp_mcp_bin();
+    let hub_url = format!("http://{addr}");
+    let inputs = [
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-03-26" }
+        }),
+        json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "workflow_get_for_project",
+                "arguments": { "project_id": proj.id }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "workflow_get",
+                "arguments": { "workflow_id": "builtin-master-fullstack-review" }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "workflow_list",
+                "arguments": { "project_id": proj.id }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "handoff_update",
+                "arguments": {
+                    "project_slug_or_path": "parity-proj",
+                    "summary_lines": ["Stdio online 1", "Stdio online 2", "Stdio online 3"],
+                    "client_source": "custom-stdio-agent"
+                }
+            }
+        }),
+    ];
+
+    let output = tokio::task::spawn_blocking(move || {
+        let mut child = Command::new(wp_mcp_path)
+            .arg("--data-dir")
+            .arg(&data_dir)
+            .arg("--hub-url")
+            .arg(&hub_url)
+            .env("WP_ISOLATED_CLIENTS", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            let mut stdin = child.stdin.take().unwrap();
+            for item in &inputs {
+                writeln!(stdin, "{}", serde_json::to_string(item).unwrap()).unwrap();
+            }
+            stdin.flush().unwrap();
+        }
+        child.wait_with_output().unwrap()
+    })
+    .await
+    .unwrap();
+
+    assert!(output.status.success());
+    let stdout_str = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<Value> = stdout_str
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 6);
+    assert_eq!(lines[1]["result"]["tools"], list_json["result"]["tools"]);
+    assert_eq!(
+        lines[2]["result"]["structuredContent"],
+        wf_proj_http_json["result"]["structuredContent"]
+    );
+    assert_eq!(
+        lines[3]["result"]["structuredContent"]["workflow"]["id"],
+        "builtin-master-fullstack-review"
+    );
+    assert_eq!(lines[4]["result"]["structuredContent"]["total"], 1);
+    assert_eq!(lines[5]["result"]["isError"], false);
+    assert!(lines[5]["result"]["structuredContent"]["capsule"]
+        .as_str()
+        .unwrap()
+        .contains("custom-stdio-agent"));
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn workflow_sync_http_rollback_roundtrip_409_and_404() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, gemini_root, codex_home, _cindy_home, _claude_json, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let repo_dir = tmp.path().join("rollback-repo");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    let proj = core
+        .create_project(wp_core::dto::projects::CreateProjectRequest {
+            name: "Rollback Proj".to_string(),
+            slug: Some("rollback-proj".to_string()),
+            description: None,
+            status: Some(wp_core::dto::common::ProjectStatus::InProgress),
+            next_action: None,
+            local_path: Some(repo_dir.to_string_lossy().into_owned()),
+            quick_commands: vec![],
+        })
+        .unwrap();
+    core.add_workflow_project("builtin-master-fullstack-review", &proj.id)
+        .unwrap();
+
+    let gemini_md = gemini_root.join("GEMINI.md");
+    let orig_gemini = "# User Gemini CRLF\r\nRule 1\r\n";
+    std::fs::write(&gemini_md, orig_gemini).unwrap();
+    let codex_toml = codex_home.join("config.toml");
+    let orig_toml = "# Comment preserved\r\n[mcp_servers.other]\r\ncommand = \"other\"\r\n";
+    std::fs::write(&codex_toml, orig_toml).unwrap();
+
+    let custom_ded_rule = tmp.path().join("clients").join("ded").join("WORKFLOW.md");
+    core.create_custom_client(wp_core::dto::workflows::UpsertCustomClientRequest {
+        id: Some("ded-client".to_string()),
+        name: "Dedicated Rollback".to_string(),
+        description: None,
+        cli_command: None,
+        launch_args_template: None,
+        rule_file_path: Some(custom_ded_rule.to_string_lossy().into_owned()),
+        rule_format: Some("dedicated_file".to_string()),
+        mcp_config_path: None,
+        mcp_config_format: None,
+    })
+    .unwrap();
+
+    let state = AppState::new(core, None, true);
+    let mut sse_rx = state.events.subscribe();
+    let app = build_router(state);
+
+    // 1. Sync creates backup_id & mutates disk
+    let (st_sync, sync_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows/builtin-master-fullstack-review/sync",
+        Some(json!({
+            "client_ids": ["antigravity", "codex", "ded-client"],
+            "dry_run": false,
+            "register_mcp": true,
+            "command_path": "/usr/bin/wp-mcp"
+        })),
+    )
+    .await;
+    assert_eq!(st_sync, StatusCode::OK, "sync={sync_val}");
+    let backup_id = sync_val["backup_id"].as_str().unwrap().to_string();
+    assert!(!backup_id.is_empty());
+    assert!(custom_ded_rule.is_file());
+    let proj_ag_rule = repo_dir
+        .join(".agent")
+        .join("rules")
+        .join("work-platform.md");
+    assert!(proj_ag_rule.is_file());
+
+    // Drain sync events
+    while sse_rx.try_recv().is_ok() {}
+
+    // 2. Rollback -> 200, restores exact CRLF bytes, deletes created files, emits SyncCompleted
+    let (st_rb, rb_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows/sync/rollback",
+        Some(json!({ "backup_id": backup_id })),
+    )
+    .await;
+    assert_eq!(st_rb, StatusCode::OK, "rollback={rb_val}");
+    let restored = rb_val["restored_files"].as_array().unwrap();
+    assert!(!restored.is_empty());
+    assert_eq!(std::fs::read_to_string(&gemini_md).unwrap(), orig_gemini);
+    assert_eq!(std::fs::read_to_string(&codex_toml).unwrap(), orig_toml);
+    assert!(!custom_ded_rule.exists());
+    assert!(!proj_ag_rule.exists());
+
+    let mut saw_sync_completed = false;
+    let mut saw_workflow_updated = false;
+    while let Ok(ev) = sse_rx.try_recv() {
+        match ev {
+            wp_core::dto::common::HubEvent::SyncCompleted {
+                synced_targets,
+                drift_count,
+            } => {
+                assert_eq!(drift_count, 0);
+                assert_eq!(synced_targets.len(), restored.len());
+                saw_sync_completed = true;
+            }
+            wp_core::dto::common::HubEvent::WorkflowUpdated {
+                workflow_id,
+                action,
+            } => {
+                assert_eq!(workflow_id, "builtin-master-fullstack-review");
+                assert_eq!(action, "sync_rolled_back");
+                saw_workflow_updated = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_sync_completed, "expected HubEvent::SyncCompleted");
+    assert!(saw_workflow_updated, "expected HubEvent::WorkflowUpdated");
+
+    // Verify GET /api/v1/workflows/{id} synced_clients reflects rollback state
+    let (st_wf_after_rb, wf_after_rb) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/workflows/builtin-master-fullstack-review",
+        None,
+    )
+    .await;
+    assert_eq!(st_wf_after_rb, StatusCode::OK);
+    assert_eq!(
+        wf_after_rb["synced_clients"].as_array().unwrap().len(),
+        0,
+        "expected synced_clients to be empty after rollback, got {wf_after_rb}"
+    );
+
+    // 3. Repeat same rollback -> 409 Conflict
+    let (st_409, err_409) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows/sync/rollback",
+        Some(json!({ "backup_id": backup_id })),
+    )
+    .await;
+    assert_eq!(st_409, StatusCode::CONFLICT);
+    assert_eq!(err_409["error"]["kind"], "conflict");
+
+    // 4. Unknown backup_id -> 404 NotFound
+    let (st_404, err_404) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows/sync/rollback",
+        Some(json!({ "backup_id": "unknown-backup-id" })),
+    )
+    .await;
+    assert_eq!(st_404, StatusCode::NOT_FOUND);
+    assert_eq!(err_404["error"]["kind"], "not_found");
+
+    // 5. Empty body when no pending workflow_sync backup -> 404 NotFound
+    let (st_empty_404, _) =
+        send_req(&app, Method::POST, "/api/v1/workflows/sync/rollback", None).await;
+    assert_eq!(st_empty_404, StatusCode::NOT_FOUND);
+
+    // 6. Whitespace backup_id -> 422 Validation
+    let (st_422, err_422) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows/sync/rollback",
+        Some(json!({ "backup_id": "   " })),
+    )
+    .await;
+    assert_eq!(st_422, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(err_422["error"]["kind"], "validation");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn workflow_sync_concurrent_http_requests_preserve_integrity() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, gemini_root, codex_home, _cindy_home, claude_json, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+
+    let gemini_md = gemini_root.join("GEMINI.md");
+    let codex_agents = codex_home.join("AGENTS.md");
+    let codex_toml = codex_home.join("config.toml");
+    std::fs::write(&gemini_md, "# Existing Gemini\nLine A\n").unwrap();
+    std::fs::write(&codex_agents, "# Existing Codex\nLine B\n").unwrap();
+    std::fs::write(
+        &codex_toml,
+        "[mcp_servers.sibling]\ncommand = \"sib\"\nargs = []\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &claude_json,
+        "{\"mcpServers\":{\"sibling\":{\"command\":\"npx\",\"args\":[]}}}\n",
+    )
+    .unwrap();
+
+    let state = AppState::new(core, None, true);
+    let app = build_router(state);
+
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..8 {
+        let app_clone = app.clone();
+        set.spawn(async move {
+            let clients = if i % 2 == 0 {
+                json!(["antigravity", "codex", "claude"])
+            } else {
+                json!(["codex", "claude", "t3"])
+            };
+            send_req(
+                &app_clone,
+                Method::POST,
+                "/api/v1/workflows/builtin-master-fullstack-review/sync",
+                Some(json!({
+                    "client_ids": clients,
+                    "dry_run": false,
+                    "register_mcp": true,
+                    "command_path": "/usr/bin/wp-mcp"
+                })),
+            )
+            .await
+        });
+    }
+
+    while let Some(res) = set.join_next().await {
+        let (st, val) = res.unwrap();
+        assert_eq!(st, StatusCode::OK, "concurrent sync failed: {val}");
+    }
+
+    assert!(std::fs::read_to_string(&gemini_md)
+        .unwrap()
+        .contains("# Existing Gemini"));
+    assert!(std::fs::read_to_string(&codex_agents)
+        .unwrap()
+        .contains("# Existing Codex"));
+    assert!(std::fs::read_to_string(&codex_toml)
+        .unwrap()
+        .contains("[mcp_servers.sibling]"));
+    let claude_val: Value =
+        serde_json::from_str(&std::fs::read_to_string(&claude_json).unwrap()).unwrap();
+    assert_eq!(claude_val["mcpServers"]["sibling"]["command"], "npx");
+
+    let (st_prev, prev_val) =
+        send_req(&app, Method::POST, "/api/v1/sync/preview", Some(json!({}))).await;
+    assert_eq!(st_prev, StatusCode::OK);
+    for t in prev_val["targets"].as_array().unwrap() {
+        assert_ne!(t["drift_status"], "corrupted_marker");
+    }
+}
+
+#[tokio::test]
+async fn custom_registry_http_validation_filter_and_subagent_conflict() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let app = build_router(AppState::new(core, None, true));
+
+    // (a) Traversal & relative paths rejected at registration with 400 (path_safety)
+    for bad in [
+        "../../etc/passwd",
+        "~/../../outside.md",
+        "~/",
+        "~//etc/passwd",
+        "relative/rules.md",
+    ] {
+        let (st, err) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/registry/clients",
+            Some(json!({
+                "id": "bad-client",
+                "name": "Bad",
+                "rule_file_path": bad
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "path='{bad}' err={err}");
+        assert_eq!(err["error"]["kind"], "path_safety");
+    }
+
+    let (st_ok, ok_client) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/registry/clients",
+        Some(json!({
+            "id": "good-tilde",
+            "name": "Good Tilde",
+            "rule_file_path": "~/custom/RULES.md"
+        })),
+    )
+    .await;
+    assert_eq!(st_ok, StatusCode::CREATED, "resp={ok_client}");
+
+    let (st_put_bad, err_put) = send_req(
+        &app,
+        Method::PUT,
+        "/api/v1/registry/clients/good-tilde",
+        Some(json!({
+            "name": "Good Tilde",
+            "rule_file_path": "~/custom/RULES.md",
+            "mcp_config_path": "../evil.json"
+        })),
+    )
+    .await;
+    assert_eq!(st_put_bad, StatusCode::BAD_REQUEST);
+    assert_eq!(err_put["error"]["kind"], "path_safety");
+
+    // (b) Non-object params_json rejected with 422 (validation)
+    for non_obj in ["123", "[1,2]", "true", "null"] {
+        let (st, err) = send_req(
+            &app,
+            Method::POST,
+            "/api/v1/registry/models",
+            Some(json!({
+                "model_id": "bad-model",
+                "params_json": non_obj
+            })),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "params={non_obj}");
+        assert_eq!(err["error"]["kind"], "validation");
+    }
+
+    // (c) Case-insensitive client_id filter
+    let (st_m, m_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/registry/models",
+        Some(json!({
+            "client_id": "Claude",
+            "model_id": "claude-next-z",
+            "params_json": "{\"temperature\":0.2}"
+        })),
+    )
+    .await;
+    assert_eq!(st_m, StatusCode::CREATED);
+    assert_eq!(m_val["client_id"], "claude");
+
+    for q in ["claude", "CLAUDE"] {
+        let (st_q, q_val) = send_req(
+            &app,
+            Method::GET,
+            &format!("/api/v1/registry/models?client_id={q}"),
+            None,
+        )
+        .await;
+        assert_eq!(st_q, StatusCode::OK);
+        assert_eq!(q_val.as_array().unwrap().len(), 1);
+    }
+
+    // (d) Cross-workflow subagent.id reuse returns 409 Conflict on POST and PUT
+    let (st_wf_c, err_wf_c) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({
+            "name": "Conflict Create",
+            "planner": { "client_id": "claude" },
+            "subagents": [{
+                "id": "builtin-sub-fullstack-impl",
+                "name": "Stolen",
+                "client_id": "codex"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_wf_c, StatusCode::CONFLICT, "resp={err_wf_c}");
+    assert_eq!(err_wf_c["error"]["kind"], "conflict");
+
+    let (st_wf_ok, wf_ok) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({
+            "name": "Clean WF",
+            "planner": { "client_id": "claude" },
+            "subagents": []
+        })),
+    )
+    .await;
+    assert_eq!(st_wf_ok, StatusCode::CREATED);
+    let clean_id = wf_ok["id"].as_str().unwrap();
+
+    let (st_wf_u, err_wf_u) = send_req(
+        &app,
+        Method::PUT,
+        &format!("/api/v1/workflows/{clean_id}"),
+        Some(json!({
+            "subagents": [{
+                "id": "builtin-sub-fullstack-impl",
+                "name": "Stolen Update",
+                "client_id": "codex"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_wf_u, StatusCode::CONFLICT, "resp={err_wf_u}");
+    assert_eq!(err_wf_u["error"]["kind"], "conflict");
 }

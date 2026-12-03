@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, Copy, Ellipsis, List, RefreshCw, Settings2, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Check, Copy, Ellipsis, List, RefreshCw, Settings2, SlidersHorizontal, Trash2 } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { Switch } from './Switch';
 
@@ -62,6 +62,7 @@ export function CredentialCardActions(props: CredentialCardActionsProps) {
   return <footer className="auth-card-actions auth-list-cell" data-label={t('authFiles.list.actions')}>
     <div className="auth-list-icon-actions">
       <button type="button" className="secondary-button small-button auth-action-refresh" onClick={props.onRefresh}
+        aria-busy={props.refreshing || undefined}
         disabled={props.busy || props.disabled || !props.canRefresh || props.refreshing} aria-label={t('authFiles.quota.refresh')} title={t('authFiles.quota.refresh')}>
         <RefreshCw size={14} className={props.refreshing ? 'spin' : ''} aria-hidden="true" />
       </button>
@@ -89,7 +90,7 @@ export function CredentialCardActions(props: CredentialCardActionsProps) {
             if (event.key === 'Tab') close(true);
           }}>
           {actions.map(action => <button type="button" role="menuitem" key={action.key} className={`auth-card-menu-item ${action.key === 'delete' ? 'auth-card-menu-delete' : ''}`}
-            disabled={action.disabled} onClick={() => { close(true); action.run(); }}><action.icon size={14} aria-hidden="true" />{action.label}</button>)}
+            tabIndex={-1} disabled={action.disabled} onClick={() => { close(true); action.run(); }}><action.icon size={14} aria-hidden="true" />{action.label}</button>)}
         </div> : null}
       </div>
     </div>

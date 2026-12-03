@@ -22,16 +22,10 @@
   transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease;
 }
 
-.select-menu-trigger:focus-visible {
-  border-color: var(--color-accent);
-  outline: 2px solid var(--ui-focus-ring);
-  outline-offset: 1px;
-}
-
 .select-menu-trigger:hover:not(:disabled),
 .select-menu.open .select-menu-trigger {
-  border-color: var(--text-tertiary);
-  background: var(--bg-secondary);
+  border-color: var(--color-border-hover);
+  background: var(--bg-hover);
 }
 
 .select-menu-trigger:disabled {
@@ -103,7 +97,7 @@
 }
 
 .select-menu-option:focus-visible {
-  outline: 2px solid var(--ui-focus-ring);
+  outline: 2px solid var(--ecpa-control-focus);
   outline-offset: -2px;
 }
 
@@ -114,13 +108,13 @@
   font-size: var(--font-size-meta);
 }
 
-.select-menu-option:hover,
-.select-menu-option.active {
-  background: var(--bg-secondary);
+.select-menu-option.selected {
+  background: color-mix(in srgb, var(--ecpa-control-focus) 11%, var(--bg-card));
+  font-weight: var(--font-weight-semibold);
 }
 
-.select-menu-option.selected {
-  background: color-mix(in srgb, var(--primary-color) 12%, var(--bg-card));
+.select-menu-option:is(:hover, .active):not(:disabled) {
+  background: color-mix(in srgb, var(--ecpa-control-focus) 16%, var(--bg-card));
 }
 
 .select-menu-option:disabled,
@@ -131,7 +125,7 @@
 }
 
 .select-menu-option > svg {
-  color: var(--primary-color);
+  color: var(--ecpa-control-focus);
 }
 
 .select-menu-group-label {
@@ -139,6 +133,17 @@
   color: var(--text-secondary);
   font-size: var(--font-size-caption);
   font-weight: 600;
+}
+
+@media (forced-colors: active) {
+  .select-menu-option:focus-visible {
+    outline-color: Highlight;
+  }
+
+  .select-menu-option:is(:hover, .active):not(:disabled) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

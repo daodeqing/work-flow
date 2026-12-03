@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Database, RefreshCw, TriangleAlert } from 'lucide-react';
+import { Database, RefreshCw, TriangleAlert } from '../../assets/work-flow-action-icons';
 import {
   AgentUsageActivity,
   AgentUsageChart,
@@ -335,7 +335,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: AgentUsageViewPr
               disabled: item === 'hour' && !hourAvailable,
               title: item === 'hour' && !hourAvailable ? t('usage.agentUsage.hourUnavailable') : undefined,
             }))} />
-          <button type="button" className="secondary-button compact-button agent-usage-sync" disabled={syncing} onClick={() => void runSync()}>
+          <button type="button" className="secondary-button compact-button agent-usage-sync" disabled={syncing} aria-busy={syncing || undefined} onClick={() => void runSync()}>
             <RefreshCw size={14} className={syncing ? 'agent-usage-spin' : ''} aria-hidden="true" />{t('usage.agentUsage.syncNow')}
           </button>
         </div>
@@ -486,7 +486,7 @@ export function AgentUsageView({ refreshKey, onLoadingChange }: AgentUsageViewPr
                 </table>
               </div>
               {models.length > MODEL_PREVIEW_COUNT ? (
-                <button type="button" className="link-button" onClick={() => setShowAllModels((current) => !current)}>
+                <button type="button" className="link-button" aria-expanded={showAllModels} onClick={() => setShowAllModels((current) => !current)}>
                   {showAllModels ? t('usage.agentUsage.showFewerModels') : t('usage.agentUsage.showAllModels', { count: models.length })}
                 </button>
               ) : null}

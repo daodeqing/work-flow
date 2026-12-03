@@ -6,10 +6,11 @@ import {
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from 'react';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy } from '../assets/work-flow-action-icons';
 import Markdown, { type Components } from 'react-markdown';
 import { openExternalUrl } from '../api/client';
 import { useI18n } from '../i18n';
+import { Button } from './ui/Button';
 
 type CellAlign = 'left' | 'center' | 'right';
 
@@ -222,18 +223,15 @@ function CodeBlockFrame({
         <span className="font-mono font-medium uppercase tracking-wide text-[#94A3B8]">
           {language || 'text'}
         </span>
-        <button
-          type="button"
+        <Button
+          size="xs"
+          variant="ghost"
+          leadingIcon={copied ? <Check className="text-[#6ee7b7]" /> : <Copy />}
           onClick={handleCopy}
-          className="tactile-press inline-flex items-center gap-1 rounded-md border border-[#334155] bg-[#1E293B] px-2 py-0.5 text-[11px] font-medium text-[#E2E8F0] hover:border-[#60A5FA] hover:text-white"
+          className="border-[#475569] text-[#e2e8f0] hover:bg-[#26364e] hover:text-white"
         >
-          {copied ? (
-            <Check className="h-3 w-3 text-[#34D399]" />
-          ) : (
-            <Copy className="h-3 w-3 text-[#94A3B8]" />
-          )}
-          <span>{copied ? tx('已复制', 'Copied') : tx('复制', 'Copy')}</span>
-        </button>
+          <span aria-live="polite">{copied ? tx('已复制', 'Copied') : tx('复制', 'Copy')}</span>
+        </Button>
       </div>
       <pre className="overflow-x-auto px-3 py-2.5 text-[12px] leading-relaxed font-mono text-[#E2E8F0] m-0">
         <code>{codeText}</code>

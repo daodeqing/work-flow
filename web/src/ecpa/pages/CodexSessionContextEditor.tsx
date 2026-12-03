@@ -29,7 +29,7 @@ import {
   User,
   Wrench,
   X,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { Dialog } from '../components/Dialog';
 import { APP_NAVIGATION_REQUEST_EVENT, type AppNavigationRequest } from '../navigation';
@@ -499,7 +499,7 @@ export function CodexSessionContextEditor({ sessionId, onBack, onSessionUpdated 
 
         <section className="context-messages-section">
           <div className="context-filter-toolbar">
-            <div className="context-role-filters">
+            <div className="context-role-filters" role="group" aria-label={t('agents.sessions.context.addMessageRole')}>
               {([
                 { role: 'all', label: 'filterAll', Icon: null, count: null },
                 { role: 'user', label: 'userRole', Icon: User, count: detail?.stats.userMessageCount ?? 0 },
@@ -508,6 +508,7 @@ export function CodexSessionContextEditor({ sessionId, onBack, onSessionUpdated 
                 { role: 'tool', label: 'toolRole', Icon: Wrench, count: detail?.stats.toolCount ?? 0 },
               ] as const).map(({ role, label, Icon, count }) => (
                 <button key={role} type="button" className={`filter-chip ${role} ${roleFilter === role ? 'active' : ''}`}
+                  aria-pressed={roleFilter === role}
                   onClick={() => setRoleFilter(role)}>
                   {Icon ? <Icon size={13} /> : null}
                   <span>{t(`agents.sessions.context.${label}`)}{count !== null ? ` (${count})` : ''}</span>
@@ -519,6 +520,7 @@ export function CodexSessionContextEditor({ sessionId, onBack, onSessionUpdated 
               <Search size={14} />
               <input
                 type="text"
+                aria-label={t('agents.sessions.context.searchPlaceholder')}
                 placeholder={t('agents.sessions.context.searchPlaceholder')}
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
@@ -724,10 +726,11 @@ export function CodexSessionContextEditor({ sessionId, onBack, onSessionUpdated 
                 <div className="surface-section context-add-message-card">
                   <div className="add-message-head">
                     <strong>{t('agents.sessions.context.addMessage')}</strong>
-                    <div className="add-message-role-select">
+                    <div className="add-message-role-select" role="group" aria-label={t('agents.sessions.context.addMessageRole')}>
                       <button
                         type="button"
                         className={`role-select-chip ${newRole === 'user' ? 'active' : ''}`}
+                        aria-pressed={newRole === 'user'}
                         disabled={saving}
                         onClick={() => setNewRole('user')}
                       >
@@ -737,6 +740,7 @@ export function CodexSessionContextEditor({ sessionId, onBack, onSessionUpdated 
                       <button
                         type="button"
                         className={`role-select-chip ${newRole === 'assistant' ? 'active' : ''}`}
+                        aria-pressed={newRole === 'assistant'}
                         disabled={saving}
                         onClick={() => setNewRole('assistant')}
                       >

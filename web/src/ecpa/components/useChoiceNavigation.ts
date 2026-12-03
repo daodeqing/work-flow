@@ -25,8 +25,9 @@ export function useChoiceNavigation<T extends string>(value: T, values: readonly
       const frame = window.requestAnimationFrame(() => {
         if (pending.current !== request) return;
         const active = document.activeElement;
+        const activeDialog = active?.closest('[aria-modal="true"]');
         if ((!active || active === document.body || selected?.parentElement?.contains(active))
-          && !active?.closest('[aria-modal="true"]')) selected?.focus();
+          && (!activeDialog || activeDialog === selected?.closest('[aria-modal="true"]'))) selected?.focus();
         pending.current = null;
       });
       return () => window.cancelAnimationFrame(frame);

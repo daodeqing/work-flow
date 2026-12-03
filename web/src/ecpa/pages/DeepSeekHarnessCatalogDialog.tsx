@@ -17,7 +17,7 @@ import {
 } from '../services/deepSeekHarnessCatalog';
 import { MessageNotice } from '../appNotice';
 import { useCallback, useEffect, useState } from 'react';
-import { LoaderCircle, RefreshCw, RotateCcw, Search, Settings2, X } from 'lucide-react';
+import { LoaderCircle, RefreshCw, RotateCcw, Search, Settings2, X } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { Dialog } from '../components/Dialog';
 import { useConfirmation } from '../components/ConfirmationDialog';

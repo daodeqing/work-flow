@@ -1,6 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ChevronDown, Radio, Terminal, TriangleAlert } from 'lucide-react';
-import { OssHourglassIcon } from '../../../assets/oss-icons';
+import { ChevronDown, Radio, Terminal, TriangleAlert, Hourglass } from '../../../assets/work-flow-action-icons';
 import openclawIcon from '../../assets/icons/openclaw.svg';
 import hermesIcon from '../../assets/icons/hermes.png';
 import workbuddyIcon from '../../assets/icons/workbuddy.png';
@@ -9,7 +8,7 @@ import { BrandIcon } from '../BrandIcon';
 import { EcpaLottieBeacon } from '../EcpaLottieBeacon';
 import { useI18n } from '../../i18n';
 import { usePrivacyMask } from '../../privacy';
-import { routingCooldownSeconds, routingFinishedAt, routingAgentId, routingDestinationId, type buildLiveRouting, type RoutingNode, type RoutingAgent, type RoutingTarget } from '../../services/usageRouting';
+import { routingCooldownSeconds, routingFinishedAt, routingAgentId, routingDestinationId, type buildLiveRouting, type RoutingNode, type RoutingAgent } from '../../services/usageRouting';
 import type { UsageRecord } from '../../services/usage';
 import { DEFAULT_ROUTING_DISPLAY, groupRoutingTargets, orderedRoutingRecords, projectRoutingGroups, routingRecordForNode, routingRowRelated, routingGroupControlId, type RoutingDisplay, type RoutingGroup, type RoutingRow } from '../../services/usageRoutingView';
 import type { RoutingKonvaEdgeItem } from './RoutingKonvaEdges';
@@ -265,16 +264,18 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
   const renderAgent = (node: RoutingAgent) => {
     const state = linkState(node, traffic.agents.get(node.id), paused);
     const name = privacy.text(clientName(node));
+    const displayName = name.length > 42 ? `${name.slice(0, 39)}...` : name;
     const open = isAgentOpen(node.id);
     return (
       <div key={node.id} className={`routing-node node-${state}${focusedAgent === node.id ? ' node-focused' : focusedAgent ? ' node-unrelated' : ''}`}
         data-route-model={node.id} data-route-agent={node.id}>
         <button type="button" className="routing-node-focus routing-agent-toggle" aria-expanded={open}
           aria-controls={agentControlsId(node.id)} aria-label={t(open ? 'routing.collapseAgent' : 'routing.expandAgent', { agent: name })}
+          title={name}
           onClick={() => toggleAgent(node.id)}>
           {mark(node.client.icon || '')}
           <span className="routing-row-text">
-            <span className="routing-row-heading"><span className="routing-row-name" title={name}>{name}</span></span>
+            <span className="routing-row-heading"><span className="routing-row-name" title={name}>{displayName}</span></span>
           </span>
           <ChevronDown size={16} aria-hidden="true" className={open ? 'open' : ''} />
         </button>
@@ -289,31 +290,38 @@ export function RoutingMap({ view, packets, now, paused = false, display = DEFAU
     const cooldown = !summary ? node.cooldown : undefined;
     const related = relatedRow(row);
     const name = privacy.text(kind === 'credential' ? node.name : group.model || node.name);
+    const displayName = name.length > 42 ? `${name.slice(0, 39)}...` : name;
     const subline = summary ? t('routing.credentialCount', { count: group.credentialCount })
       : kind === 'credential' ? '' : [node.name, node.provider && node.provider !== node.name ? node.provider : ''].filter(Boolean).join(' · ');
+    const hasDetails = node.count > 0 && (!summary || !open);
+    const hasState = summary ? (node.failures > 0 || group.coolingCount > 0) : Boolean(cooldown || node.failures > 0);
     return (
       <div key={node.id} className={`routing-node node-${state}${cooldown || (summary && group.coolingCount === group.credentialCount) ? ' node-resting' : ''}${kind === 'credential' ? ' routing-credential-row' : ''}${focusedRecord && related ? ' node-focused' : focusedRecord ? ' node-unrelated' : ''}`}
         data-route-target={node.id} data-route-agent-id={group.agentId} data-route-parent={row.parentId} data-routing-kind={kind}>
         <span className="routing-port port-in" aria-hidden="true" />
-        <button type="button" className="routing-node-focus" disabled={!node.count} aria-pressed={!!focusedRecord && related} onClick={() => focusNode(group.agentId, row.targetIds)}>
-          {kind !== 'credential' ? mark(node.provider || '') : null}
-          <span className="routing-row-text">
+        <div className="routing-node-main">
+          <button type="button" className="routing-node-focus" disabled={!node.count} aria-pressed={!!focusedRecord && related} title={name} onClick={() => focusNode(group.agentId, row.targetIds)}>
+            {kind !== 'credential' ? mark(node.provider || '') : null}
             <span className="routing-row-heading">
-              <span className="routing-row-name" title={name}>{name}</span>
+              <span className="routing-row-name" title={name}>{displayName}</span>
             </span>
-            {subline ? <span className="routing-row-credential">{privacy.text(subline)}{summary && node.provider ? ` · ${privacy.text(node.provider)}` : ''}</span> : null}
-            <span className="routing-node-details">
-              {node.count > 0 && (!summary || !open) ? <span className="routing-row-meta">{formatNumber(node.count)} · {formatNumber(Math.round(node.latency))} ms</span> : null}
-              <span className="routing-node-state">
-                {summary ? <>
-                  {node.failures > 0 ? <span className="routing-row-failures">{t('routing.failures', { count: formatNumber(node.failures) })}</span> : null}
-                  {group.coolingCount > 0 ? <span className="routing-cooldown-pill"><OssHourglassIcon size={12} /><span>{t('routing.coolingCount', { count: group.coolingCount })}</span></span> : null}
-                </> : cooldown ? <span className="routing-cooldown-pill"><OssHourglassIcon size={12} /><span>{t('routing.cooldown', { seconds: routingCooldownSeconds(cooldown, now) })}</span></span>
-                  : node.failures > 0 ? <span className="routing-row-failures routing-failure-pill">{t('routing.failures', { count: formatNumber(node.failures) })}</span> : null}
+          </button>
+          {(subline || hasDetails || hasState) ? (
+            <div className={`routing-row-text${kind !== 'credential' ? ' routing-row-text-indented' : ''}`}>
+              {subline ? <span className="routing-row-credential">{privacy.text(subline)}{summary && node.provider ? ` · ${privacy.text(node.provider)}` : ''}</span> : null}
+              <span className="routing-node-details">
+                {hasDetails ? <span className="routing-row-meta">{formatNumber(node.count)} · {formatNumber(Math.round(node.latency))} ms</span> : null}
+                <span className="routing-node-state">
+                  {summary ? <>
+                    {node.failures > 0 ? <span className="routing-row-failures">{t('routing.failures', { count: formatNumber(node.failures) })}</span> : null}
+                    {group.coolingCount > 0 ? <span className="routing-cooldown-pill"><Hourglass size={12} /><span>{t('routing.coolingCount', { count: group.coolingCount })}</span></span> : null}
+                  </> : cooldown ? <span className="routing-cooldown-pill"><Hourglass size={12} /><span>{t('routing.cooldown', { seconds: routingCooldownSeconds(cooldown, now) })}</span></span>
+                    : node.failures > 0 ? <span className="routing-row-failures routing-failure-pill">{t('routing.failures', { count: formatNumber(node.failures) })}</span> : null}
+                </span>
               </span>
-            </span>
-          </span>
-        </button>
+            </div>
+          ) : null}
+        </div>
         {summary ? <button type="button" className="routing-group-toggle" aria-label={t(open ? 'routing.collapseCredentials' : 'routing.expandCredentials', { model: name })}
           aria-expanded={open} aria-controls={controlsId} onClick={() => onToggleGroup?.(group)}>
           <ChevronDown size={16} aria-hidden="true" className={open ? 'open' : ''} />

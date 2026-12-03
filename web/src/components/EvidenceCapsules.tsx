@@ -1,4 +1,4 @@
-import { ChevronDown, ShieldCheck } from 'lucide-react';
+import { ChevronDown, ShieldCheck } from '../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import type { EvidenceCapsuleDto } from '../types/api';
 
@@ -21,7 +21,7 @@ export function EvidenceCapsules({
         <span className="inline-flex items-center gap-1.5">
           <ShieldCheck className="h-3.5 w-3.5 text-[#2563EB]" />
           <span>
-            {tx(`证据胶囊（${capsules.length} 项依据）`, `Evidence (${capsules.length})`)}
+            {tx(`参考依据（${capsules.length} 项记录）`, `Evidence (${capsules.length})`)}
           </span>
         </span>
         <ChevronDown className="h-3.5 w-3.5 text-[#94A3B8] transition-transform group-open:rotate-180" />
@@ -101,7 +101,7 @@ export function skillTrendBadge(trend: string, tx: (zh: string, en: string) => s
   }
   if (trend === 'unused') {
     return {
-      text: tx('💤 吃灰', 'Idle'),
+      text: tx('长期未用', 'Idle'),
       cls: 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]',
     };
   }

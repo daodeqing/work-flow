@@ -47,7 +47,17 @@ export const DEFAULT_REASONING_LEVELS = [
 
 const VALID_BUDGET_MODES = new Set<string>(['compact', 'standard', 'deep']);
 const VALID_SECTIONS = new Set<string>(ALL_INCLUDE_SECTIONS);
-const VALID_EFFORTS = new Set<string>(['auto', 'none', 'low', 'medium', 'high', 'xhigh', 'max']);
+
+function sanitizeReasoningEffort(raw: unknown): string {
+  if (typeof raw !== 'string') return 'auto';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 64) return 'auto';
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return 'auto';
+  }
+  return trimmed;
+}
 
 export function defaultAdvisorPrefs(): AdvisorPreferences {
   return {
@@ -72,7 +82,7 @@ function sanitizePrefs(raw: unknown): AdvisorPreferences {
   const backendId = typeof obj.backendId === 'string' ? obj.backendId.trim() : '';
   const modelId = typeof obj.modelId === 'string' ? obj.modelId.trim() : '';
   const rawEffort = typeof obj.reasoningEffort === 'string' ? obj.reasoningEffort.trim() : '';
-  const reasoningEffort = VALID_EFFORTS.has(rawEffort) ? rawEffort : 'auto';
+  const reasoningEffort = sanitizeReasoningEffort(rawEffort);
   const rawBudget = typeof obj.budgetMode === 'string' ? obj.budgetMode.trim() : '';
   const budgetMode: AdvisorBudgetMode = VALID_BUDGET_MODES.has(rawBudget)
     ? (rawBudget as AdvisorBudgetMode)
@@ -244,13 +254,14 @@ export function resolveBackendSelection(
   const modelId =
     prefs.modelId && picked.models.includes(prefs.modelId)
       ? prefs.modelId
-      : picked.models[0] ?? prefs.modelId ?? 'gpt-5.4';
+      : picked.models[0] || prefs.modelId || '';
 
   const levels = getBackendReasoningLevels(picked);
   const reasoningEffort =
-    levels.length === 0
+    picked.supportsReasoning === false
       ? 'auto'
-      : levels.includes(prefs.reasoningEffort)
+      : prefs.reasoningEffort &&
+          (prefs.reasoningEffort !== 'auto' || levels.length === 0 || levels.includes('auto'))
         ? prefs.reasoningEffort
         : levels[0] ?? 'auto';
 

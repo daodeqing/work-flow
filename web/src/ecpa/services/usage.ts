@@ -61,6 +61,7 @@ export type UsageEventQuery = {
   source?: string;
   upstream?: string;
   api_key_hash?: string;
+  request_id?: string;
   failed?: boolean;
   canceled?: boolean;
   page?: number;
@@ -98,10 +99,50 @@ export type UsageQuery = {
   source?: string;
   upstream?: string;
   api_key_hash?: string;
+  request_id?: string;
   failed?: boolean;
   canceled?: boolean;
   page?: number;
   page_size?: number;
+};
+
+export type UsageRequestTraceAttempt = {
+  id: string;
+  timestamp: string;
+  timestampMs: number;
+  provider: string;
+  source: string;
+  sourceDisplay: string;
+  authIndex: string;
+  authType: string;
+  requestedModel: string;
+  resolvedModel: string;
+  responseModel: string;
+  endpoint: string;
+  latencyMs: number;
+  ttftMs: number | null;
+  failed: boolean;
+  canceled: boolean;
+  failureStatus: number;
+  failureBody: string;
+  failureReason: string | null;
+  switchReason: string | null;
+  totalTokens: number;
+  cost: number | null;
+};
+
+export type UsageRequestTrace = {
+  requestId: string;
+  found: boolean;
+  traceKind: 'single_attempt' | 'retry_failover' | 'websocket_multiturn' | string;
+  summary: string;
+  totalAttempts: number;
+  finalStatus: 'success' | 'failed' | 'canceled' | 'not_found' | string;
+  finalProvider: string | null;
+  finalAccount: string | null;
+  finalModel: string | null;
+  totalLatencyMs: number;
+  attempts: UsageRequestTraceAttempt[];
 };
 
 export type UsageOverview = {
@@ -191,6 +232,9 @@ export type ModelPriceSyncResult = {
 
 export const getUsageEvents = (args: { query: UsageEventQuery }): Promise<UsageEventPage> =>
   invoke<UsageEventPage>('get_usage_events', args);
+
+export const getUsageRequestTrace = (requestId: string): Promise<UsageRequestTrace> =>
+  invoke<UsageRequestTrace>('get_usage_request_trace', { requestId });
 
 export const saveUsageEventsExport = (args: { path: string; contents: string; }): Promise<void> =>
   invoke<void>('save_usage_events_export', args);

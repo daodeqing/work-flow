@@ -31,6 +31,8 @@ pub struct ProjectDto {
     pub last_activity_at: String,
     pub latest_handoff_summary: Option<String>,
     pub latest_client_source: Option<ClientSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_label: Option<String>,
     #[serde(default)]
     pub github_repo: Option<String>,
     pub created_at: String,
@@ -49,6 +51,66 @@ pub struct ProjectDto {
     pub recent_activity_14d: Vec<i64>,
     #[serde(default)]
     pub recent_activity_dates_14d: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_session: Option<ProjectLatestSessionDto>,
+    #[serde(default)]
+    pub open_milestones_count: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct HandoffContextDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_test_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_test_result: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_path: Option<String>,
+}
+
+impl HandoffContextDto {
+    pub fn is_empty(&self) -> bool {
+        self.branch.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self
+                .last_test_command
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self
+                .last_test_result
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self.changed_files.iter().all(|s| s.trim().is_empty())
+            && self
+                .session_id
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+            && self.client.as_deref().is_none_or(|s| s.trim().is_empty())
+            && self.sub_path.as_deref().is_none_or(|s| s.trim().is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectLatestSessionDto {
+    pub client: ClientSource,
+    pub external_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    pub can_direct_resume: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cd_resume_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -106,10 +168,34 @@ pub struct HandoffDto {
     pub id: String,
     pub project_id: String,
     pub client_source: ClientSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_label: Option<String>,
     pub summary_lines: Vec<String>,
     pub decision: Option<String>,
     pub next_action: Option<String>,
     pub created_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<HandoffContextDto>,
+}
+
+impl HandoffDto {
+    pub fn effective_client_label(&self) -> &str {
+        self.client_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.client_source.as_str())
+    }
+}
+
+impl ProjectDto {
+    pub fn effective_client_label(&self) -> Option<&str> {
+        self.client_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.latest_client_source.map(|c| c.as_str()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

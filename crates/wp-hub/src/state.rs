@@ -1,11 +1,12 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc, oneshot, watch, Mutex as AsyncMutex};
 use wp_core::dto::common::HubEvent;
 use wp_core::dto::github::GitHubOAuthFlowStatusDto;
+use wp_core::dto::intelligence::WorkflowHabitsDto;
 use wp_core::{WpCore, WpResult};
 
 use crate::cli::is_truthy_env;
@@ -13,6 +14,29 @@ use crate::error::ApiError;
 use crate::github_client::GitHubHttpClient;
 use crate::relay_client::RelayHttpClient;
 use crate::watcher::WatcherController;
+
+pub const GH_CLI_PROBE_CACHE_TTL: Duration = Duration::from_secs(120);
+pub const HABITS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GhCliProbeResult {
+    pub gh_cli_available: bool,
+    pub gh_cli_logged_in: bool,
+    pub gh_cli_username: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct GhCliProbeCacheEntry {
+    pub cache_key: Option<String>,
+    pub result: GhCliProbeResult,
+    pub cached_at: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub struct HabitsCacheEntry {
+    pub data: WorkflowHabitsDto,
+    pub cached_at: Instant,
+}
 
 pub struct OAuthFlowRecord {
     pub status: GitHubOAuthFlowStatusDto,
@@ -38,6 +62,8 @@ pub struct AppState {
     pub mcp_session_versions: Arc<Mutex<HashMap<String, String>>>,
     pub github_client: GitHubHttpClient,
     pub github_oauth_flows: Arc<Mutex<HashMap<String, OAuthFlowRecord>>>,
+    pub gh_cli_probe_cache: Arc<Mutex<Option<GhCliProbeCacheEntry>>>,
+    pub habits_cache: Arc<Mutex<HashMap<Option<u32>, HabitsCacheEntry>>>,
     pub relay_client: RelayHttpClient,
     pub relay_sync_lock: Arc<AsyncMutex<()>>,
     pub relay_configured_tx: watch::Sender<bool>,
@@ -60,6 +86,8 @@ impl AppState {
             mcp_session_versions: Arc::new(Mutex::new(HashMap::new())),
             github_client: GitHubHttpClient::new(),
             github_oauth_flows: Arc::new(Mutex::new(HashMap::new())),
+            gh_cli_probe_cache: Arc::new(Mutex::new(None)),
+            habits_cache: Arc::new(Mutex::new(HashMap::new())),
             relay_client: RelayHttpClient::new(),
             relay_sync_lock: Arc::new(AsyncMutex::new(())),
             relay_configured_tx,
@@ -79,6 +107,60 @@ impl AppState {
         });
     }
 
+    pub fn get_cached_gh_cli_probe(&self, cache_key: &Option<String>) -> Option<GhCliProbeResult> {
+        let guard = self.gh_cli_probe_cache.lock().ok()?;
+        let entry = guard.as_ref()?;
+        if &entry.cache_key == cache_key && entry.cached_at.elapsed() < GH_CLI_PROBE_CACHE_TTL {
+            Some(entry.result.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_cached_gh_cli_probe(&self, cache_key: Option<String>, result: GhCliProbeResult) {
+        if let Ok(mut guard) = self.gh_cli_probe_cache.lock() {
+            *guard = Some(GhCliProbeCacheEntry {
+                cache_key,
+                result,
+                cached_at: Instant::now(),
+            });
+        }
+    }
+
+    pub fn invalidate_gh_cli_probe_cache(&self) {
+        if let Ok(mut guard) = self.gh_cli_probe_cache.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn get_cached_habits(&self, days: Option<u32>) -> Option<WorkflowHabitsDto> {
+        let guard = self.habits_cache.lock().ok()?;
+        let entry = guard.get(&days)?;
+        if entry.cached_at.elapsed() < HABITS_CACHE_TTL {
+            Some(entry.data.clone())
+        } else {
+            None
+        }
+    }
+
+    pub fn set_cached_habits(&self, days: Option<u32>, data: WorkflowHabitsDto) {
+        if let Ok(mut guard) = self.habits_cache.lock() {
+            guard.insert(
+                days,
+                HabitsCacheEntry {
+                    data,
+                    cached_at: Instant::now(),
+                },
+            );
+        }
+    }
+
+    pub fn invalidate_habits_cache(&self) {
+        if let Ok(mut guard) = self.habits_cache.lock() {
+            guard.clear();
+        }
+    }
+
     pub async fn run_core<F, T>(&self, f: F) -> Result<T, ApiError>
     where
         F: FnOnce(&WpCore) -> WpResult<T> + Send + 'static,
@@ -92,6 +174,20 @@ impl AppState {
     }
 
     pub fn emit_event(&self, event: HubEvent) {
+        if matches!(
+            event,
+            HubEvent::IdeaCreated { .. }
+                | HubEvent::ProjectUpdated { .. }
+                | HubEvent::ProjectDeleted { .. }
+                | HubEvent::HandoffCreated { .. }
+                | HubEvent::SyncCompleted { .. }
+                | HubEvent::SessionIndexed { .. }
+                | HubEvent::WatcherSynced { .. }
+                | HubEvent::WorkflowUpdated { .. }
+                | HubEvent::RegistryUpdated { .. }
+        ) {
+            self.invalidate_habits_cache();
+        }
         let _ = self.events.send(event);
     }
 }

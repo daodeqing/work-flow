@@ -4,8 +4,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use wp_core::dto::mcp::{
     CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput, HandoffUpdateInput,
-    PipelineGetContractInput, PipelineGetRoutingInput, PipelineRecordDecisionInput,
-    PipelineSubmitEvidenceInput, PipelineSubmitReviewInput, SearchMemoryInput,
+    RecordVerificationInput, SearchMemoryInput, WorkflowGetForProjectInput, WorkflowGetInput,
+    WorkflowListInput,
 };
 use wp_core::WpCore;
 
@@ -68,48 +68,33 @@ impl McpBridge {
         })
     }
 
-    pub fn execute_pipeline_get_routing(
-        &mut self,
-        input: PipelineGetRoutingInput,
-    ) -> ToolCallOutcome {
-        self.dispatch_tool("pipeline_get_routing", input, |core, req| {
-            core.pipeline_get_routing(req)
+    pub fn execute_workflow_list(&mut self, input: WorkflowListInput) -> ToolCallOutcome {
+        self.dispatch_tool("workflow_list", input, |core, req| {
+            core.mcp_workflow_list(req)
         })
     }
 
-    pub fn execute_pipeline_get_contract(
-        &mut self,
-        input: PipelineGetContractInput,
-    ) -> ToolCallOutcome {
-        self.dispatch_tool("pipeline_get_contract", input, |core, req| {
-            core.pipeline_get_contract(req)
+    pub fn execute_workflow_get(&mut self, input: WorkflowGetInput) -> ToolCallOutcome {
+        self.dispatch_tool("workflow_get", input, |core, req| {
+            core.mcp_workflow_get(req)
         })
     }
 
-    pub fn execute_pipeline_submit_evidence(
+    pub fn execute_workflow_get_for_project(
         &mut self,
-        input: PipelineSubmitEvidenceInput,
+        input: WorkflowGetForProjectInput,
     ) -> ToolCallOutcome {
-        self.dispatch_tool("pipeline_submit_evidence", input, |core, req| {
-            core.pipeline_submit_evidence(req)
+        self.dispatch_tool("workflow_get_for_project", input, |core, req| {
+            core.mcp_workflow_get_for_project(req)
         })
     }
 
-    pub fn execute_pipeline_submit_review(
+    pub fn execute_record_verification(
         &mut self,
-        input: PipelineSubmitReviewInput,
+        input: RecordVerificationInput,
     ) -> ToolCallOutcome {
-        self.dispatch_tool("pipeline_submit_review", input, |core, req| {
-            core.pipeline_submit_review(req)
-        })
-    }
-
-    pub fn execute_pipeline_record_decision(
-        &mut self,
-        input: PipelineRecordDecisionInput,
-    ) -> ToolCallOutcome {
-        self.dispatch_tool("pipeline_record_decision", input, |core, req| {
-            core.pipeline_record_decision(req)
+        self.dispatch_tool("project_record_verification", input, |core, req| {
+            core.mcp_record_verification(req)
         })
     }
 

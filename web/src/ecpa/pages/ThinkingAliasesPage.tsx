@@ -35,7 +35,7 @@ import {
   Trash2,
   X,
   Zap,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { getCurrentLocale, translate, useI18n } from '../i18n';
 import { SettingsHelp } from '../components/SettingsHelp';
 import { Dialog } from '../components/Dialog';
@@ -694,10 +694,11 @@ export function ThinkingAliasesPage({ embedded = false }: { embedded?: boolean }
           <div className="thinking-field-heading">
             <strong>{t('aliases.effort.title')}</strong>
           </div>
-          <div className="thinking-effort-options">
+          <div className="thinking-effort-options" role="group" aria-label={t('aliases.effort.title')}>
             <button
               type="button"
               className={!normalizedEffort ? 'active none' : 'none'}
+              aria-pressed={!normalizedEffort}
               onClick={() => {
                 chooseEffort('');
               }}
@@ -709,7 +710,8 @@ export function ThinkingAliasesPage({ embedded = false }: { embedded?: boolean }
             {visibleEffortOptions.map((option) => (
               <button
                 type="button"
-                className={effort.trim().toLowerCase() === option.value ? 'active' : ''}
+                className={normalizedEffort === option.value ? 'active' : ''}
+                aria-pressed={normalizedEffort === option.value}
                 key={option.value}
                 onClick={() => {
                   chooseEffort(option.value);

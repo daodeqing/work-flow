@@ -1,3 +1,4 @@
+import { XCircle, CheckCircle2 } from "../../assets/work-flow-action-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Dialog } from "./Dialog";
 import { Checkbox } from "./Checkbox";
@@ -25,7 +26,6 @@ import {
 import { managementApi, readString } from "../services/managementApi";
 import { quotaKey } from "../services/quotaService";
 import { mergeCredentialTags, parseCredentialTagInput } from "../services/credentialTags";
-import { OssStatusErrorIcon, OssStatusSuccessIcon } from "../../assets/oss-icons";
 import "./AuthFileBatchDialog.css";
 
 export function AuthFileBatchDialog({
@@ -415,13 +415,13 @@ export function AuthFileBatchDialog({
                   <span>{privacy.text(result.id, [result.id])}</span>
                   <span aria-hidden="true">·</span>
                   {result.success ? (
-                    <OssStatusSuccessIcon
+                    <CheckCircle2
                       size={14}
                       className="inline-block text-[var(--color-success)]"
                       aria-label={t("common.success")}
                     />
                   ) : (
-                    <OssStatusErrorIcon
+                    <XCircle
                       size={14}
                       className="inline-block text-[var(--color-danger)]"
                       aria-label={t("common.error")}

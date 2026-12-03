@@ -105,3 +105,29 @@ export async function setSkillEnabled(path: string, enabled: boolean): Promise<v
 export async function openMcpSkillsDirectory(): Promise<void> {
   return invoke<void>('open_mcp_skills_directory');
 }
+
+export interface EcpaMcpToolInfo {
+  name: string;
+  description?: string | null;
+}
+
+export interface EcpaMcpProbeResult {
+  ok: boolean;
+  latency_ms: number;
+  server_name: string | null;
+  server_version: string | null;
+  protocol_version: string | null;
+  tools: EcpaMcpToolInfo[];
+  error?: string | null;
+  requires_confirmation: boolean;
+}
+
+export async function probeMcpServer(
+  id: string,
+  confirmWorkspaceExec = true,
+): Promise<EcpaMcpProbeResult> {
+  return invoke<EcpaMcpProbeResult>('probe_mcp_server', {
+    id,
+    confirmWorkspaceExec,
+  });
+}

@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react';
-import { FolderOpen, LoaderCircle, Monitor, RefreshCw, Terminal } from 'lucide-react';
+import { FolderOpen, LoaderCircle, Monitor, RefreshCw, Terminal } from '../../assets/work-flow-action-icons';
 import { SegmentedControl } from '../components/SegmentedControl';
 import { Select } from '../components/Select';
 import { Notice } from '../components/Notice';

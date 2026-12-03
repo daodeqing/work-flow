@@ -3841,6 +3841,9 @@ pub(crate) fn validate_codex_catalog(catalog: &str, model: &str) -> Result<(), S
     Ok(())
 }
 
+const OPENCODE_FALLBACK_CONTEXT_WINDOW: u64 = 500_000;
+const OPENCODE_FALLBACK_OUTPUT_TOKENS: u64 = 128_000;
+
 pub(crate) fn opencode_model_entry(
     model: &AgentModelOption,
     existing: Option<&serde_json::Value>,
@@ -3851,6 +3854,31 @@ pub(crate) fn opencode_model_entry(
         .unwrap_or_default();
     let display_name = model.alias.as_deref().unwrap_or(&model.name).to_string();
     entry.insert("name".to_string(), serde_json::json!(display_name));
+
+    let mut limit = entry
+        .get("limit")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let existing_context = limit
+        .get("context")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|value| *value > 0);
+    let effective_context = existing_context.unwrap_or_else(|| {
+        model
+            .context_window
+            .filter(|value| *value > 0)
+            .unwrap_or(OPENCODE_FALLBACK_CONTEXT_WINDOW)
+    });
+    limit.insert("context".to_string(), serde_json::json!(effective_context));
+    let existing_output = limit
+        .get("output")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|value| *value > 0);
+    let effective_output =
+        existing_output.unwrap_or_else(|| OPENCODE_FALLBACK_OUTPUT_TOKENS.min(effective_context));
+    limit.insert("output".to_string(), serde_json::json!(effective_output));
+    entry.insert("limit".to_string(), serde_json::Value::Object(limit));
 
     let lower = model.name.to_ascii_lowercase();
     let declared_image = model

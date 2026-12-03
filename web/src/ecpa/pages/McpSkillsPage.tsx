@@ -1,8 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Blocks,
   Check,
-  ChevronDown,
   Copy,
   Edit3,
   FolderOpen,
@@ -14,9 +13,10 @@ import {
   Trash2,
   Upload,
   X,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { Tabs } from '../components/Tabs';
 import { SegmentedControl } from '../components/SegmentedControl';
+import { useChoiceNavigation } from '../components/useChoiceNavigation';
 import { Switch } from '../components/Switch';
 import { Notice, type NoticeLevel } from '../components/Notice';
 import { EmptyState } from '../components/EmptyState';
@@ -24,7 +24,6 @@ import { Dialog } from '../components/Dialog';
 import { useI18n } from '../i18n';
 import { mcpSkillsText, type McpSkillsMessageKey } from '../i18n/mcpSkills';
 import {
-  createEmptyMcpServer,
   deleteMcpServer,
   exportMcpServersJson,
   getSkillDetail,
@@ -33,9 +32,11 @@ import {
   listMcpServers,
   listSkills,
   openMcpSkillsDirectory,
+  probeMcpServer,
   saveMcpServer,
   setMcpServerEnabled,
   setSkillEnabled,
+  type EcpaMcpProbeResult,
   type ImportResult,
   type McpServer,
   type McpTransport,
@@ -47,6 +48,8 @@ import './McpSkillsPage.css';
 type PageTab = 'mcp' | 'skills';
 type ServerFilter = 'all' | 'enabled' | 'stdio' | 'http' | 'sse';
 type SkillSourceFilter = 'all' | SkillSource;
+const scopeTabs = ['ecpa', 'workflow'] as const;
+const transports = ['stdio', 'http', 'sse'] as const satisfies readonly McpTransport[];
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -311,6 +314,7 @@ export function McpSkillsPage({
     setInternalScopeTab(next);
     onSubTabChange?.(next);
   };
+  const scopeNavigation = useChoiceNavigation(scopeTab, scopeTabs, setScopeTab);
   useEffect(() => {
     if (subTab) {
       setInternalScopeTab(subTab);
@@ -331,10 +335,8 @@ export function McpSkillsPage({
   const [actionNotice, setActionNotice] = useState<{ tone: NoticeLevel; message: string } | null>(null);
   const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
 
-  // Export & more menu feedback
+  // Export feedback
   const [exportCopied, setExportCopied] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreMenuRef = useRef<HTMLDivElement>(null);
 
   // MCP Servers master-detail state
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
@@ -348,6 +350,7 @@ export function McpSkillsPage({
   const [dialogServerId, setDialogServerId] = useState('');
   const [formName, setFormName] = useState('');
   const [formTransport, setFormTransport] = useState<McpTransport>('stdio');
+  const transportNavigation = useChoiceNavigation(formTransport, transports, setFormTransport, true);
   const [formCommand, setFormCommand] = useState('');
   const [formArgs, setFormArgs] = useState('');
   const [formUrl, setFormUrl] = useState('');
@@ -378,27 +381,26 @@ export function McpSkillsPage({
   const [loadingSkillDetail, setLoadingSkillDetail] = useState(false);
   const [skillDetailError, setSkillDetailError] = useState<string | null>(null);
   const [skillPathCopied, setSkillPathCopied] = useState(false);
+  const [probingServerId, setProbingServerId] = useState<string | null>(null);
+  const [probeResultById, setProbeResultById] = useState<Record<string, EcpaMcpProbeResult>>({});
 
-  // Close more menu on click outside or Escape
-  useEffect(() => {
-    if (!moreOpen) return;
-    const handleOutsideClick = (e: MouseEvent) => {
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
-        setMoreOpen(false);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMoreOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', handleOutsideClick);
-    window.addEventListener('keydown', handleKeyDown);
-    return () => {
-      window.removeEventListener('mousedown', handleOutsideClick);
-      window.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [moreOpen]);
+  const handleProbeServer = async (server: McpServer) => {
+    setProbingServerId(server.id);
+    try {
+      const res = await probeMcpServer(server.id, true);
+      setProbeResultById((prev) => ({ ...prev, [server.id]: res }));
+      setActionNotice({
+        tone: res.ok ? 'success' : 'error',
+        message: res.ok
+          ? `探测成功 (${res.latency_ms}ms · ${res.tools.length} 个工具)`
+          : res.error || '连接探测失败',
+      });
+    } catch (err) {
+      setActionNotice({ tone: 'error', message: errorMessage(err) });
+    } finally {
+      setProbingServerId(null);
+    }
+  };
 
   // Close selected skill on Escape
   useEffect(() => {
@@ -1023,26 +1025,27 @@ export function McpSkillsPage({
             role="tablist"
             aria-label={isZh ? 'MCP 与技能工作区切换' : 'MCP & Skills workspace switcher'}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scopeTab === 'ecpa'}
-              data-testid="ecpa-mcp-subtab-ecpa"
-              className={`ecpa-mcp-scope-btn${scopeTab === 'ecpa' ? ' active' : ''}`}
-              onClick={() => setScopeTab('ecpa')}
-            >
-              {isZh ? 'MCP 与 Skills (ECPA)' : 'MCP & Skills (ECPA)'}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scopeTab === 'workflow'}
-              data-testid="ecpa-mcp-subtab-workflow"
-              className={`ecpa-mcp-scope-btn${scopeTab === 'workflow' ? ' active' : ''}`}
-              onClick={() => setScopeTab('workflow')}
-            >
-              {isZh ? '跨端技能与指令 (Work Flow)' : 'Cross-Client Skills & Rules (Work Flow)'}
-            </button>
+            {scopeTabs.map((scope) => (
+              <button
+                key={scope}
+                type="button"
+                role="tab"
+                aria-selected={scopeTab === scope}
+                tabIndex={scopeTab === scope ? 0 : -1}
+                data-testid={`ecpa-mcp-subtab-${scope}`}
+                className={`ecpa-mcp-scope-btn${scopeTab === scope ? ' active' : ''}`}
+                ref={(button) => {
+                  if (button) scopeNavigation.buttons.current.set(scope, button);
+                  else scopeNavigation.buttons.current.delete(scope);
+                }}
+                onClick={() => scopeNavigation.choose(scope)}
+                onKeyDown={(event) => scopeNavigation.onKeyDown(event, scope)}
+              >
+                {scope === 'ecpa'
+                  ? (isZh ? 'MCP 与 Skills (ECPA)' : 'MCP & Skills (ECPA)')
+                  : (isZh ? '跨端技能与指令 (Work Flow)' : 'Cross-Client Skills & Rules (Work Flow)')}
+              </button>
+            ))}
           </div>
         </div>
       ) : null}
@@ -1157,34 +1160,14 @@ export function McpSkillsPage({
                   {exportCopied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                   <span>{exportCopied ? t('copied') : t('export')}</span>
                 </button>
-                <div className="mcp-more-menu-wrap" ref={moreMenuRef}>
-                  <button
-                    type="button"
-                    className="secondary-button compact-button"
-                    aria-haspopup="menu"
-                    aria-expanded={moreOpen}
-                    onClick={() => setMoreOpen((v) => !v)}
-                  >
-                    <span>{t('more')}</span>
-                    <ChevronDown size={13} aria-hidden="true" />
-                  </button>
-                  {moreOpen && (
-                    <div className="mcp-more-dropdown surface-panel" role="menu">
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="mcp-menu-item"
-                        onClick={() => {
-                          setMoreOpen(false);
-                          void handleOpenFolder();
-                        }}
-                      >
-                        <FolderOpen size={14} aria-hidden="true" />
-                        <span>{t('openFolder')}</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  className="secondary-button ghost"
+                  onClick={() => void handleOpenFolder()}
+                >
+                  <FolderOpen size={14} aria-hidden="true" />
+                  <span>{t('openFolder')}</span>
+                </button>
               </div>
 
               {/* Filter chips and count bar (hidden while the list is empty) */}
@@ -1305,30 +1288,35 @@ export function McpSkillsPage({
                         role="listitem"
                         className={`mcp-server-row-button ${isSelected ? 'active' : ''}`}
                       >
-                        <button
-                          type="button"
-                          className="mcp-server-row-select"
-                          aria-pressed={isSelected}
-                          onClick={() => setSelectedServerId(server.id)}
-                        >
-                          <span
-                            className={`mcp-status-dot ${server.enabled ? 'active' : 'inactive'}`}
-                            aria-hidden="true"
-                          />
-                          <span className="mcp-server-row-info">
-                            <span className="mcp-server-row-heading">
-                              <span className="mcp-server-name">{server.name}</span>
-                              <span
-                                className={`mcp-transport-badge transport-${server.transport}`}
-                              >
-                                {server.transport}
+                        <span
+                          className={`mcp-status-dot ${server.enabled ? 'active' : 'inactive'}`}
+                          aria-hidden="true"
+                        />
+                        <div className="mcp-server-row-info">
+                          <div className="mcp-server-row-heading">
+                            <button
+                              type="button"
+                              className="mcp-server-row-select"
+                              aria-pressed={isSelected}
+                              title={server.name}
+                              onClick={() => setSelectedServerId(server.id)}
+                            >
+                              <span className="mcp-server-name">
+                                {server.name.length > 36
+                                  ? `${server.name.slice(0, 33)}...`
+                                  : server.name}
                               </span>
+                            </button>
+                            <span
+                              className={`mcp-transport-badge transport-${server.transport}`}
+                            >
+                              {server.transport}
                             </span>
-                            <span className="mcp-server-row-desc-line" title={cmdOrUrl}>
-                              {cmdOrUrl || t('none')}
-                            </span>
+                          </div>
+                          <span className="mcp-server-row-desc-line" title={cmdOrUrl}>
+                            {cmdOrUrl || t('none')}
                           </span>
-                        </button>
+                        </div>
                         <div className="mcp-server-row-right">
                           {rowErrors[server.id] && (
                             <span className="mcp-row-error" role="alert" title={rowErrors[server.id]}>
@@ -1458,6 +1446,19 @@ export function McpSkillsPage({
                         <button
                           type="button"
                           className="secondary-button"
+                          disabled={probingServerId === selectedServer.id}
+                          onClick={() => void handleProbeServer(selectedServer)}
+                        >
+                          <RotateCw
+                            size={14}
+                            aria-hidden="true"
+                            className={probingServerId === selectedServer.id ? 'animate-spin' : ''}
+                          />
+                          <span>{probingServerId === selectedServer.id ? '探测中…' : '测试连接'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="secondary-button"
                           onClick={() => handleOpenEditDialog(selectedServer)}
                         >
                           <Edit3 size={14} aria-hidden="true" />
@@ -1576,6 +1577,45 @@ export function McpSkillsPage({
                       )}
                     </dd>
                   </dl>
+
+                  {probeResultById[selectedServer.id] && (() => {
+                    const pr = probeResultById[selectedServer.id];
+                    return (
+                      <div
+                        className={`mcp-probe-result-card${pr.ok ? ' is-ok' : ' is-err'}`}
+                        style={{
+                          marginTop: 12,
+                          padding: '10px 12px',
+                          borderRadius: 10,
+                          border: pr.ok ? '1px solid #A7F3D0' : '1px solid #FECDD3',
+                          background: pr.ok ? '#ECFDF5' : '#FFF1F2',
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', fontWeight: 600 }}>
+                          <span>
+                            {pr.ok
+                              ? `${locale.startsWith('zh') ? '连接成功' : 'Connected'} · ${pr.server_name || selectedServer.name}${pr.server_version ? ` v${pr.server_version}` : ''} · ${pr.tools.length} ${locale.startsWith('zh') ? '个工具' : 'tools'}`
+                              : pr.error || (locale.startsWith('zh') ? '探测失败' : 'Probe failed')}
+                          </span>
+                          <span>{pr.latency_ms} ms</span>
+                        </div>
+                        {pr.tools.length > 0 && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                            {pr.tools.slice(0, 32).map((tl) => (
+                              <code
+                                key={tl.name}
+                                title={tl.description || tl.name}
+                                className="mcp-code-text"
+                              >
+                                {tl.name}
+                              </code>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Raw JSON Disclosure */}
                   <details className="mcp-raw-json-details">
@@ -1991,14 +2031,20 @@ export function McpSkillsPage({
                 role="radiogroup"
                 aria-labelledby="mcp-transport-label"
               >
-                {(['stdio', 'http', 'sse'] as const).map((trans) => (
+                {transports.map((trans) => (
                   <button
                     key={trans}
                     type="button"
                     role="radio"
                     aria-checked={formTransport === trans}
+                    tabIndex={formTransport === trans ? 0 : -1}
                     className={`mcp-transport-option ${formTransport === trans ? 'selected' : ''}`}
-                    onClick={() => setFormTransport(trans)}
+                    ref={(button) => {
+                      if (button) transportNavigation.buttons.current.set(trans, button);
+                      else transportNavigation.buttons.current.delete(trans);
+                    }}
+                    onClick={() => transportNavigation.choose(trans)}
+                    onKeyDown={(event) => transportNavigation.onKeyDown(event, trans)}
                   >
                     {trans === 'stdio'
                       ? t('transportStdio')

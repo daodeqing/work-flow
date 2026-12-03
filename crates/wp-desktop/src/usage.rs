@@ -347,6 +347,8 @@ pub(crate) struct UsageQuery {
     #[serde(default)]
     api_key_hash: Option<String>,
     #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
     failed: Option<bool>,
     #[serde(default)]
     canceled: Option<bool>,
@@ -354,6 +356,49 @@ pub(crate) struct UsageQuery {
     page: Option<usize>,
     #[serde(default)]
     page_size: Option<usize>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UsageRequestTraceAttempt {
+    pub(crate) id: String,
+    pub(crate) timestamp: String,
+    pub(crate) timestamp_ms: i64,
+    pub(crate) provider: String,
+    pub(crate) source: String,
+    pub(crate) source_display: String,
+    pub(crate) auth_index: String,
+    pub(crate) auth_type: String,
+    pub(crate) requested_model: String,
+    pub(crate) resolved_model: String,
+    pub(crate) response_model: String,
+    pub(crate) endpoint: String,
+    pub(crate) latency_ms: u64,
+    pub(crate) ttft_ms: Option<u64>,
+    pub(crate) failed: bool,
+    pub(crate) canceled: bool,
+    pub(crate) failure_status: u16,
+    pub(crate) failure_body: String,
+    pub(crate) failure_reason: Option<String>,
+    pub(crate) switch_reason: Option<String>,
+    pub(crate) total_tokens: u64,
+    pub(crate) cost: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UsageRequestTrace {
+    pub(crate) request_id: String,
+    pub(crate) found: bool,
+    pub(crate) trace_kind: String,
+    pub(crate) summary: String,
+    pub(crate) total_attempts: usize,
+    pub(crate) final_status: String,
+    pub(crate) final_provider: Option<String>,
+    pub(crate) final_account: Option<String>,
+    pub(crate) final_model: Option<String>,
+    pub(crate) total_latency_ms: u64,
+    pub(crate) attempts: Vec<UsageRequestTraceAttempt>,
 }
 
 #[derive(Default, Serialize)]
@@ -1427,6 +1472,12 @@ fn initialize_usage_schema(connection: &Connection) -> Result<(), String> {
             [],
         )
         .map_err(|error| format!("Failed to create SQLite canceled-record index: {error}"))?;
+    connection
+        .execute(
+            "CREATE INDEX IF NOT EXISTS idx_usage_events_request_id ON usage_events(request_id)",
+            [],
+        )
+        .map_err(|error| format!("Failed to create SQLite request_id index: {error}"))?;
     connection
         .pragma_update(None, "user_version", USAGE_DATABASE_SCHEMA_VERSION)
         .map_err(|error| format!("Failed to update SQLite usage records version: {error}"))
@@ -3404,6 +3455,15 @@ fn build_usage_filter(query: &UsageQuery) -> UsageSqlFilter {
         "api_key_hash",
         query.api_key_hash.as_deref(),
     );
+    if let Some(req_id) = query
+        .request_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        clauses.push("request_id LIKE ? COLLATE NOCASE".to_string());
+        params.push(SqlValue::Text(format!("%{req_id}%")));
+    }
     if let Some(canceled) = query.canceled {
         clauses.push("canceled = ?".to_string());
         params.push(SqlValue::Integer(i64::from(canceled)));
@@ -5284,6 +5344,361 @@ pub(crate) async fn get_usage_events(remote: tauri::State<'_, crate::remote_cpa:
             Ok(events)
         }).await
     }).await
+}
+
+#[tauri::command]
+pub(crate) async fn get_usage_request_trace(
+    remote: tauri::State<'_, crate::remote_cpa::RemoteCpaState>,
+    target_revision: u32,
+    request_id: String,
+    gui_config_state: tauri::State<'_, GuiConfigState>,
+) -> Result<UsageRequestTrace, String> {
+    let target = remote.usage_target(Some(target_revision)).await?;
+    USAGE_TARGET
+        .scope(target, async move {
+            let config = if usage_target().is_some() {
+                GuiConfigFile::default()
+            } else {
+                gui_config_state.snapshot()?
+            };
+            let metadata = sources::fetch(&config).await;
+            run_usage_task(move || {
+                let connection = open_usage_database()?;
+                let registry = sources::resolve(&connection, metadata)?;
+                load_usage_request_trace_from_conn(&connection, &request_id, &config, Some(&registry))
+            })
+            .await
+        })
+        .await
+}
+
+pub(crate) async fn lookup_usage_trace_for_probe(
+    config: &GuiConfigFile,
+    candidate_ids: &[String],
+) -> Option<UsageRequestTrace> {
+    let clean_ids: Vec<String> = candidate_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if clean_ids.is_empty() {
+        return None;
+    }
+    let metadata = sources::fetch(config).await;
+    let config_owned = config.clone();
+    run_usage_task(move || {
+        let connection = open_usage_database()?;
+        let registry = sources::resolve(&connection, metadata).ok();
+        for cid in &clean_ids {
+            if let Ok(trace) = load_usage_request_trace_from_conn(
+                &connection,
+                cid,
+                &config_owned,
+                registry.as_ref(),
+            ) {
+                if trace.found {
+                    return Ok(Some(trace));
+                }
+            }
+        }
+        Ok(None)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn load_usage_request_trace_from_conn(
+    connection: &Connection,
+    request_id: &str,
+    config: &GuiConfigFile,
+    registry: Option<&HashMap<String, sources::Source>>,
+) -> Result<UsageRequestTrace, String> {
+    let clean_id = request_id.trim();
+    if clean_id.is_empty() {
+        return Ok(UsageRequestTrace {
+            request_id: String::new(),
+            found: false,
+            trace_kind: "single_attempt".to_string(),
+            summary: "请求 ID 不能为空".to_string(),
+            total_attempts: 0,
+            final_status: "not_found".to_string(),
+            ..Default::default()
+        });
+    }
+
+    const TRACE_SQL_EXACT: &str = r#"
+        SELECT
+            event_key, timestamp, latency_ms, ttft_ms, source, auth_index, failed,
+            provider, model, alias, reasoning_effort, service_tier,
+            response_service_tier, executor_type, endpoint, auth_type,
+            api_key_hash, api_key_display, api_key_remark, request_id,
+            api_group_key, client_ip, x_forwarded_for, user_agent, generate,
+            cached_tokens, collector_source,
+            input_tokens, output_tokens, reasoning_tokens, cache_read_tokens,
+            cache_creation_tokens, total_tokens, canceled, failure_status,
+            failure_body, id, response_model
+        FROM usage_events
+        WHERE request_id = ?1
+        ORDER BY timestamp_ms ASC, id ASC
+        LIMIT 200
+    "#;
+    const TRACE_SQL_FALLBACK: &str = r#"
+        SELECT
+            event_key, timestamp, latency_ms, ttft_ms, source, auth_index, failed,
+            provider, model, alias, reasoning_effort, service_tier,
+            response_service_tier, executor_type, endpoint, auth_type,
+            api_key_hash, api_key_display, api_key_remark, request_id,
+            api_group_key, client_ip, x_forwarded_for, user_agent, generate,
+            cached_tokens, collector_source,
+            input_tokens, output_tokens, reasoning_tokens, cache_read_tokens,
+            cache_creation_tokens, total_tokens, canceled, failure_status,
+            failure_body, id, response_model
+        FROM usage_events
+        WHERE TRIM(request_id) = ?1 COLLATE NOCASE
+        ORDER BY timestamp_ms ASC, id ASC
+        LIMIT 200
+    "#;
+
+    let mut rows: Vec<(UsageRecord, i64)> = {
+        let mut stmt = connection
+            .prepare(TRACE_SQL_EXACT)
+            .map_err(|error| format!("Failed to prepare usage trace query: {error}"))?;
+        let mut exact = stmt
+            .query_map([clean_id], |row| {
+                let record = usage_record_from_row(row)?;
+                let ts_ms = parse_timestamp_millis(&record.timestamp).unwrap_or(0);
+                Ok((record, ts_ms))
+            })
+            .map_err(|error| format!("Failed to query usage trace records: {error}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| format!("Failed to read usage trace records: {error}"))?;
+        if exact.is_empty() {
+            let mut stmt_fb = connection
+                .prepare(TRACE_SQL_FALLBACK)
+                .map_err(|error| format!("Failed to prepare usage trace fallback query: {error}"))?;
+            exact = stmt_fb
+                .query_map([clean_id], |row| {
+                    let record = usage_record_from_row(row)?;
+                    let ts_ms = parse_timestamp_millis(&record.timestamp).unwrap_or(0);
+                    Ok((record, ts_ms))
+                })
+                .map_err(|error| format!("Failed to query usage trace fallback records: {error}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| format!("Failed to read usage trace fallback records: {error}"))?;
+        }
+        exact
+    };
+
+    if rows.is_empty() {
+        return Ok(UsageRequestTrace {
+            request_id: clean_id.to_string(),
+            found: false,
+            trace_kind: "single_attempt".to_string(),
+            summary: format!("未找到 request_id 为「{clean_id}」的记录"),
+            total_attempts: 0,
+            final_status: "not_found".to_string(),
+            ..Default::default()
+        });
+    }
+
+    let prices = load_model_prices(connection)?;
+    let mut records: Vec<UsageRecord> = rows.iter().map(|(r, _)| r.clone()).collect();
+    for item in &mut records {
+        let source_is_client_key = hash_text(item.source.trim()) == item.api_key_hash
+            || config.api_keys.iter().any(|entry| entry.key == item.source.trim());
+        let identity = if item.auth_index.trim().is_empty()
+            && !item.source.trim().is_empty()
+            && !source_is_client_key
+        {
+            usage_source_display(config, &item.provider, &item.source)
+        } else {
+            usage_upstream_label(
+                config,
+                &item.provider,
+                if source_is_client_key { "" } else { &item.source },
+                &item.auth_index,
+            )
+        };
+        item.source_display = identity;
+        item.cost = usage_record_cost(item, &prices);
+    }
+    if let Some(reg) = registry {
+        let mut page = UsageEventPage {
+            items: records,
+            total: rows.len(),
+            page: 1,
+            page_size: rows.len().max(1),
+            total_pages: 1,
+        };
+        sources::apply_events(&mut page, reg, config);
+        records = page.items;
+    }
+
+    let mut attempts: Vec<UsageRequestTraceAttempt> = Vec::with_capacity(records.len());
+    for (idx, (rec, (_, ts_ms))) in records.into_iter().zip(rows.drain(..)).enumerate() {
+        let requested_model = if !rec.alias.trim().is_empty() {
+            rec.alias.clone()
+        } else {
+            rec.model.clone()
+        };
+        let resolved_model = rec.model.clone();
+        let failure_reason = if rec.canceled {
+            Some("请求已取消".to_string())
+        } else if rec.failed {
+            let body = rec.failure_body.trim();
+            if rec.failure_status > 0 && !body.is_empty() {
+                Some(format!(
+                    "HTTP {} · {}",
+                    rec.failure_status,
+                    body.chars().take(240).collect::<String>()
+                ))
+            } else if rec.failure_status > 0 {
+                Some(format!("HTTP {}", rec.failure_status))
+            } else if !body.is_empty() {
+                Some(body.chars().take(240).collect())
+            } else {
+                Some("原因未知（代理未上报）".to_string())
+            }
+        } else {
+            None
+        };
+
+        let switch_reason = if idx > 0 {
+            let prev = &attempts[idx - 1];
+            let prev_acc = if !prev.source_display.trim().is_empty() {
+                prev.source_display.as_str()
+            } else if !prev.provider.trim().is_empty() {
+                prev.provider.as_str()
+            } else {
+                "未知账号"
+            };
+            let curr_acc = if !rec.source_display.trim().is_empty() {
+                rec.source_display.as_str()
+            } else if !rec.provider.trim().is_empty() {
+                rec.provider.as_str()
+            } else {
+                "未知账号"
+            };
+            if prev.canceled {
+                Some(format!("上一尝试（{prev_acc}）被取消，继续后续请求"))
+            } else if prev.failed {
+                let reason = prev
+                    .failure_reason
+                    .as_deref()
+                    .unwrap_or("原因未知（代理未上报）");
+                if prev.provider != rec.provider || prev.auth_index != rec.auth_index || prev_acc != curr_acc {
+                    Some(format!("上一尝试（{prev_acc}）失败：{reason}；已切换至 {curr_acc}"))
+                } else {
+                    Some(format!("上一尝试（{prev_acc}）失败：{reason}；同账号重试"))
+                }
+            } else if prev.provider != rec.provider || prev.auth_index != rec.auth_index || prev_acc != curr_acc {
+                Some(format!("同一 request_id 多轮后续请求，路径由 {prev_acc} 切换为 {curr_acc}"))
+            } else {
+                Some("同一 request_id 多轮后续请求（会话复用）".to_string())
+            }
+        } else {
+            None
+        };
+
+        attempts.push(UsageRequestTraceAttempt {
+            id: rec.id,
+            timestamp: rec.timestamp,
+            timestamp_ms: ts_ms,
+            provider: rec.provider,
+            source: rec.source,
+            source_display: rec.source_display,
+            auth_index: rec.auth_index,
+            auth_type: rec.auth_type,
+            requested_model,
+            resolved_model,
+            response_model: rec.response_model,
+            endpoint: rec.endpoint,
+            latency_ms: rec.latency_ms,
+            ttft_ms: rec.ttft_ms,
+            failed: rec.failed,
+            canceled: rec.canceled,
+            failure_status: rec.failure_status,
+            failure_body: rec.failure_body,
+            failure_reason,
+            switch_reason,
+            total_tokens: rec.tokens.total_tokens,
+            cost: rec.cost.map(|c| c.total),
+        });
+    }
+
+    let total_attempts = attempts.len();
+    let any_failure = attempts.iter().any(|a| a.failed || a.canceled);
+    let trace_kind = if total_attempts <= 1 {
+        "single_attempt".to_string()
+    } else if any_failure {
+        "retry_failover".to_string()
+    } else {
+        "websocket_multiturn".to_string()
+    };
+
+    let last = attempts.last().expect("non-empty attempts");
+    let final_status = if last.canceled {
+        "canceled".to_string()
+    } else if last.failed {
+        "failed".to_string()
+    } else {
+        "success".to_string()
+    };
+    let final_provider = if !last.provider.trim().is_empty() {
+        Some(last.provider.clone())
+    } else {
+        None
+    };
+    let final_account = if !last.source_display.trim().is_empty() {
+        Some(last.source_display.clone())
+    } else {
+        final_provider.clone()
+    };
+    let final_model = [&last.response_model, &last.resolved_model, &last.requested_model]
+        .into_iter()
+        .map(|s| s.trim())
+        .find(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let total_latency_ms = attempts.iter().map(|a| a.latency_ms).sum();
+
+    let summary = match trace_kind.as_str() {
+        "retry_failover" => format!(
+            "共记录 {total_attempts} 次尝试（含失败/切换），最终状态：{}，响应账号：{}",
+            match final_status.as_str() {
+                "success" => "成功",
+                "canceled" => "已取消",
+                _ => "失败",
+            },
+            final_account.as_deref().unwrap_or("未知")
+        ),
+        "websocket_multiturn" => format!(
+            "同一 request_id 共记录 {total_attempts} 次成功调用，判定为多轮会话/长连接复用"
+        ),
+        _ => format!(
+            "共记录 1 次尝试，状态：{}，账号：{}",
+            match final_status.as_str() {
+                "success" => "成功",
+                "canceled" => "已取消",
+                _ => "失败",
+            },
+            final_account.as_deref().unwrap_or("未知")
+        ),
+    };
+
+    Ok(UsageRequestTrace {
+        request_id: clean_id.to_string(),
+        found: true,
+        trace_kind,
+        summary,
+        total_attempts,
+        final_status,
+        final_provider,
+        final_account,
+        final_model,
+        total_latency_ms,
+        attempts,
+    })
 }
 
 fn load_usage_events_with_notes(
@@ -9301,6 +9716,93 @@ mod tests {
             ..CostTokens::default()
         };
         assert_eq!(cost_for_price("gpt-6-sol", "", &tokens, &price), 0.0);
+        drop(connection);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn request_trace_distinguishes_failover_unknown_reason_and_multiturn() {
+        let root = test_root("request-trace");
+        let mut connection = open_test_database(&root);
+        let config = GuiConfigFile::default();
+
+        // 1. Retry failover: 429 on account A -> 200 on account B
+        let mut r1 = sample_record("failover-1", "2026-10-13T10:00:00Z", "gpt-5.4");
+        r1.request_id = "req-failover-1".to_string();
+        r1.provider = "codex".to_string();
+        r1.source = "acc-a@example.com".to_string();
+        r1.auth_type = "oauth".to_string();
+        r1.failed = true;
+        r1.failure_status = 429;
+        r1.failure_body = "rate limited".to_string();
+
+        let mut r2 = sample_record("failover-2", "2026-10-13T10:00:02Z", "gpt-5.4");
+        r2.request_id = "req-failover-1".to_string();
+        r2.provider = "codex".to_string();
+        r2.source = "acc-b@example.com".to_string();
+        r2.auth_type = "oauth".to_string();
+        r2.response_model = "gpt-5.4-codex".to_string();
+
+        // 2. Unknown failure reason when proxy did not report status/body
+        let mut u1 = sample_record("unknown-1", "2026-10-13T10:01:00Z", "claude-sonnet-4-6");
+        u1.request_id = "req-unknown-err".to_string();
+        u1.provider = "claude".to_string();
+        u1.failed = true;
+        u1.failure_status = 0;
+        u1.failure_body = String::new();
+
+        // 3. Multi-turn websocket reuse: two successful attempts with same request_id
+        let mut m1 = sample_record("ws-1", "2026-10-13T10:02:00Z", "gpt-5.4");
+        m1.request_id = "req-ws-multi".to_string();
+        m1.provider = "codex".to_string();
+        let mut m2 = sample_record("ws-2", "2026-10-13T10:02:05Z", "gpt-5.4");
+        m2.request_id = "req-ws-multi".to_string();
+        m2.provider = "codex".to_string();
+
+        insert_usage_records(&mut connection, &[r1, r2, u1, m1, m2]).unwrap();
+
+        let trace_fo =
+            load_usage_request_trace_from_conn(&connection, "req-failover-1", &config, None).unwrap();
+        assert!(trace_fo.found);
+        assert_eq!(trace_fo.trace_kind, "retry_failover");
+        assert_eq!(trace_fo.total_attempts, 2);
+        assert_eq!(trace_fo.final_status, "success");
+        assert_eq!(trace_fo.final_model.as_deref(), Some("gpt-5.4-codex"));
+        assert!(trace_fo.attempts[0]
+            .failure_reason
+            .as_deref()
+            .is_some_and(|s| s.contains("HTTP 429")));
+        assert!(trace_fo.attempts[1]
+            .switch_reason
+            .as_deref()
+            .is_some_and(|s| s.contains("429")));
+
+        let trace_unk =
+            load_usage_request_trace_from_conn(&connection, "req-unknown-err", &config, None).unwrap();
+        assert_eq!(trace_unk.trace_kind, "single_attempt");
+        assert_eq!(trace_unk.final_status, "failed");
+        assert_eq!(
+            trace_unk.attempts[0].failure_reason.as_deref(),
+            Some("原因未知（代理未上报）")
+        );
+
+        let trace_ws =
+            load_usage_request_trace_from_conn(&connection, "req-ws-multi", &config, None).unwrap();
+        assert_eq!(trace_ws.trace_kind, "websocket_multiturn");
+        assert_eq!(trace_ws.total_attempts, 2);
+        assert_eq!(trace_ws.final_status, "success");
+
+        let filtered = load_usage_events(
+            &connection,
+            &UsageQuery {
+                request_id: Some("failover-1".to_string()),
+                ..Default::default()
+            },
+            &config,
+        )
+        .unwrap();
+        assert_eq!(filtered.total, 2);
+
         drop(connection);
         fs::remove_dir_all(root).unwrap();
     }

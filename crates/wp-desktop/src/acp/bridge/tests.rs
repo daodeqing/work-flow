@@ -1213,22 +1213,22 @@ fn profile_normalizes_only_bridge_generated_history_separators() {
         }
     }
     body["messages"] =
-        json!([{"role":"system","content":"X".repeat(MAX_BODY-1)},{"role":"user","content":"a"}]);
+        json!([{"role":"system","content":"X".repeat(MAX_REQUEST_BODY-1)},{"role":"user","content":"a"}]);
     let mut req = parse_with_profile(&body, &models(), PromptProfile::FirstTurnContext).unwrap();
-    assert!(req.frame_opening().unwrap_err().contains("1 MiB"));
+    assert!(req.frame_opening().unwrap_err().contains("16 MiB"));
 }
 
 #[test]
 fn oversized_flattened_prompt_is_rejected() {
     let mut value = request(false);
-    let big = "x".repeat(MAX_BODY - 8);
+    let big = "x".repeat(MAX_REQUEST_BODY - 8);
     value["messages"] = json!([
         {"role":"user","content":big},
         {"role":"assistant","content":big},
         {"role":"user","content":"tail"},
     ]);
     let error = parse_completion(&value, &models()).err().unwrap();
-    assert!(error.contains("1 MiB"), "{error}");
+    assert!(error.contains("16 MiB"), "{error}");
 }
 
 #[test]

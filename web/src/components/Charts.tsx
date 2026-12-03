@@ -11,11 +11,9 @@ import type {
   PrimaryClient,
   ProjectStatus,
   StatusCount,
-  UsageDailyPointDto,
-  UsageProviderBreakdownDto,
 } from '../types/api';
 import { CLIENT_BRAND_THEMES, PROJECT_STATUS_THEMES } from './StatusBadge';
-import { OdometerNumber } from './ui/Button';
+import { Button, OdometerNumber } from './ui/Button';
 import { prefersReducedMotion } from './ui/motion';
 
 const STATUS_ORDER: ProjectStatus[] = [
@@ -714,34 +712,26 @@ export function ActivityTimelineChart({
     <div data-testid="multi-client-spline-chart" className="space-y-3 select-none">
       {/* Interactive 4-Client Series Legend Pills */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 text-[12px]">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
+        <div role="group" aria-label={tx('按客户端筛选趋势', 'Filter trends by client')} className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="xs"
+            aria-pressed={focusClient === 'all'}
             onClick={() => setFocusClient('all')}
-            className={`tactile-press inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-semibold ${
-              focusClient === 'all'
-                ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                : 'border-[#E3E8F0] bg-white text-[#475569] hover:text-[#0F172A]'
-            }`}
           >
             <span>{tx('全部', 'All')}</span>
             <span className="tabular-nums opacity-90">{clientSums.grandTotal}</span>
-          </button>
+          </Button>
 
           {PRIMARY_CLIENT_ORDER.map((c) => {
             const theme = CLIENT_BRAND_THEMES[c];
             const active = focusClient === c;
             const cSum = clientSums.sums[c];
             return (
-              <button
+              <Button
                 key={c}
-                type="button"
+                size="xs"
+                aria-pressed={active}
                 onClick={() => setFocusClient((prev) => (prev === c ? 'all' : c))}
-                className={`tactile-press inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium ${
-                  active
-                    ? theme.pillCls
-                    : 'border-[#E3E8F0] bg-white text-[#334155] hover:border-[#CBD5E1]'
-                }`}
               >
                 <span
                   className="h-2 w-2 rounded-full shrink-0"
@@ -749,7 +739,7 @@ export function ActivityTimelineChart({
                 />
                 <span>{clientLabel(c)}</span>
                 <span className="tabular-nums text-[11.5px] text-[#526074]">{cSum}</span>
-              </button>
+              </Button>
             );
           })}
         </div>
@@ -933,7 +923,7 @@ export function ActivityTimelineChart({
                 height={plotH + 26}
                 fill="transparent"
               >
-                <title>{`${day.dateLabel}: ${tx('共', 'Total')} ${day.total} (Antigravity ${day.antigravity}, ChatGPT ${day.codex}, Claude ${day.claude}, T3 ${day.t3})`}</title>
+                <title>{`${day.dateLabel}: ${tx('共', 'Total')} ${day.total} (Antigravity ${day.antigravity}, Codex ${day.codex}, Claude ${day.claude}, T3 ${day.t3})`}</title>
               </rect>
 
               {clientSums.hasClientBreakdown ? (
@@ -1029,7 +1019,7 @@ export function ActivityTimelineChart({
                   fontSize="9.5"
                   fontWeight="500"
                 >
-                  {`AG ${displayHoveredDay.antigravity} · GPT ${displayHoveredDay.codex} · Claude ${displayHoveredDay.claude} · T3 ${displayHoveredDay.t3}`}
+                  {`AG ${displayHoveredDay.antigravity} · Codex ${displayHoveredDay.codex} · Claude ${displayHoveredDay.claude} · T3 ${displayHoveredDay.t3}`}
                 </text>
               )}
             </>
@@ -1102,7 +1092,7 @@ export function ClientActivityChart({ items }: { items: ClientActivityCount[] })
 
         return (
           <g key={row.key} className="chart-bar-group">
-            <title>{`${row.label}: ${row.total} (${tx('会话', 'Sessions')} ${row.sessions}, ${tx('进展', 'Notes')} ${row.handoffs})`}</title>
+            <title>{`${row.label}: ${row.total} (${tx('会话', 'Sessions')} ${row.sessions}, ${tx('交接', 'Notes')} ${row.handoffs})`}</title>
             <circle cx="10" cy={y + 8} r="4.5" fill={row.hex} />
             <text
               x="22"
@@ -1640,356 +1630,5 @@ export function MobileMetricsChart({ items }: { items: StatusCount[] }) {
         );
       })}
     </svg>
-  );
-}
-
-function formatCompactAxisValue(raw: number): string {
-  const n = Number.isFinite(raw) ? Math.max(0, raw) : 0;
-  if (n >= 1_000_000_000) return `${(n / 1_000_000_000).toFixed(1)}B`;
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
-  return String(Math.round(n));
-}
-
-export function UsageDailyTrendChart({
-  daily,
-}: {
-  daily: UsageDailyPointDto[];
-}) {
-  const { tx } = useI18n();
-  const uid = useId().replace(/:/g, '');
-  const [metric, setMetric] = useState<'tokens' | 'requests'>('tokens');
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-
-  const points = useMemo(() => daily.slice(-30), [daily]);
-  const maxVal = useMemo(() => {
-    let peak = 1;
-    for (const pt of points) {
-      const v = metric === 'tokens' ? safeNum(pt.total_tokens) : safeNum(pt.requests);
-      if (v > peak) peak = v;
-    }
-    return peak;
-  }, [metric, points]);
-
-  const chartLeft = 48;
-  const chartRight = 542;
-  const chartTop = 18;
-  const chartBottom = 166;
-  const plotW = chartRight - chartLeft;
-  const plotH = chartBottom - chartTop;
-
-  const coords = useMemo(() => {
-    const n = points.length;
-    if (n === 0) return [];
-    return points.map((pt, idx) => {
-      const val = metric === 'tokens' ? safeNum(pt.total_tokens) : safeNum(pt.requests);
-      const x = n === 1 ? chartLeft + plotW / 2 : chartLeft + (idx * plotW) / (n - 1);
-      const y = chartBottom - (val / maxVal) * (plotH - 10);
-      return {
-        x,
-        y,
-        val,
-        day: pt.day,
-        shortDate: formatShortDate(pt.day, String(idx + 1)),
-        tokens: safeNum(pt.total_tokens),
-        requests: safeNum(pt.requests),
-      };
-    });
-  }, [maxVal, metric, plotH, plotW, points]);
-
-  const linePath = useMemo(() => buildMonotoneSplinePath(coords), [coords]);
-  const areaPath = useMemo(
-    () => buildClosedAreaPath(linePath, coords, chartBottom),
-    [coords, linePath],
-  );
-  const hovered = hoverIdx !== null ? coords[hoverIdx] ?? null : null;
-
-  return (
-    <div data-testid="usage-daily-trend-chart" className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[15px] font-semibold text-[#0F172A]">
-          {tx('每日趋势', 'Daily Trend')}
-        </div>
-        <div className="inline-flex items-center rounded-lg border border-[#E3E8F0] bg-[#F1F4F9] p-0.5">
-          <button
-            type="button"
-            onClick={() => setMetric('tokens')}
-            className={`rounded-md px-2.5 py-0.5 text-[12px] font-semibold ${
-              metric === 'tokens'
-                ? 'bg-white text-[#0F172A] shadow-xs'
-                : 'text-[#475569] hover:text-[#0F172A]'
-            }`}
-          >
-            {tx('Token', 'Tokens')}
-          </button>
-          <button
-            type="button"
-            onClick={() => setMetric('requests')}
-            className={`rounded-md px-2.5 py-0.5 text-[12px] font-semibold ${
-              metric === 'requests'
-                ? 'bg-white text-[#0F172A] shadow-xs'
-                : 'text-[#475569] hover:text-[#0F172A]'
-            }`}
-          >
-            {tx('请求', 'Reqs')}
-          </button>
-        </div>
-      </div>
-
-      <svg
-        viewBox="0 0 560 202"
-        className="w-full h-50 min-h-[188px] block"
-        role="img"
-        aria-label={tx('每日用量趋势图', 'Daily usage trend chart')}
-        onMouseLeave={() => setHoverIdx(null)}
-      >
-        <defs>
-          <linearGradient id={`${uid}-u-area`} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#2563EB" stopOpacity="0.18" />
-            <stop offset="100%" stopColor="#06B6D4" stopOpacity="0.02" />
-          </linearGradient>
-          <linearGradient id={`${uid}-u-stroke`} x1="0" y1="0" x2="1" y2="0">
-            <stop offset="0%" stopColor="#2563EB" />
-            <stop offset="100%" stopColor="#06B6D4" />
-          </linearGradient>
-        </defs>
-
-        <line x1={chartLeft} y1={chartBottom} x2={chartRight} y2={chartBottom} stroke="#CBD5E1" strokeWidth="1" />
-        {maxVal >= 2 && (
-          <>
-            <line
-              x1={chartLeft}
-              y1={chartTop + plotH / 2}
-              x2={chartRight}
-              y2={chartTop + plotH / 2}
-              stroke="#E8EDF5"
-              strokeDasharray="4 4"
-              strokeWidth="1"
-            />
-            <text x={chartLeft - 8} y={chartTop + plotH / 2 + 4} textAnchor="end" fill="#526074" fontSize="11">
-              {formatCompactAxisValue(maxVal / 2)}
-            </text>
-          </>
-        )}
-        <line
-          x1={chartLeft}
-          y1={chartTop + 6}
-          x2={chartRight}
-          y2={chartTop + 6}
-          stroke="#E8EDF5"
-          strokeDasharray="4 4"
-          strokeWidth="1"
-        />
-
-        <text x={chartLeft - 8} y={chartBottom + 4} textAnchor="end" fill="#526074" fontSize="11">
-          0
-        </text>
-        <text x={chartLeft - 8} y={chartTop + 10} textAnchor="end" fill="#526074" fontSize="11">
-          {formatCompactAxisValue(maxVal)}
-        </text>
-
-        {coords.length === 0 ? (
-          <g>
-            <rect x={chartLeft + 12} y={chartBottom - 3} width={plotW - 24} height="3" rx="1.5" fill="#E3E8F0" />
-            <text
-              x={(chartLeft + chartRight) / 2}
-              y={(chartTop + chartBottom) / 2}
-              textAnchor="middle"
-              fill="#526074"
-              fontSize="12.5"
-            >
-              {tx('暂无数据', 'No data')}
-            </text>
-          </g>
-        ) : (
-          <>
-            {areaPath && <path d={areaPath} fill={`url(#${uid}-u-area)`} />}
-            {coords.length >= 2 && linePath && (
-              <path
-                d={linePath}
-                pathLength={100}
-                fill="none"
-                stroke={`url(#${uid}-u-stroke)`}
-                strokeWidth="2.3"
-                strokeLinecap="round"
-                className="chat-line-draw"
-              />
-            )}
-
-            {hovered && (
-              <line
-                x1={hovered.x}
-                y1={chartTop}
-                x2={hovered.x}
-                y2={chartBottom}
-                stroke="#93C5FD"
-                strokeDasharray="3 3"
-                strokeWidth="1"
-              />
-            )}
-
-            {coords.map((pt, idx) => {
-              const showLabel =
-                coords.length <= 7 ||
-                idx === 0 ||
-                idx === coords.length - 1 ||
-                idx === Math.floor(coords.length / 2);
-              const hitW = coords.length > 1 ? Math.max(14, plotW / coords.length) : 48;
-              return (
-                <g key={pt.day || idx} onMouseEnter={() => setHoverIdx(idx)}>
-                  <title>{`${pt.day}: ${pt.tokens.toLocaleString()} tokens / ${pt.requests.toLocaleString()} reqs`}</title>
-                  <rect
-                    x={pt.x - hitW / 2}
-                    y={chartTop}
-                    width={hitW}
-                    height={plotH}
-                    fill="transparent"
-                  />
-                  <circle
-                    cx={pt.x}
-                    cy={pt.y}
-                    r={hoverIdx === idx ? 4.5 : coords.length <= 14 ? 3 : 2.2}
-                    fill="#FFFFFF"
-                    stroke={hoverIdx === idx ? '#1D4ED8' : '#2563EB'}
-                    strokeWidth="2"
-                  />
-                  {showLabel && (
-                    <text
-                      x={pt.x}
-                      y={chartBottom + 18}
-                      textAnchor={
-                        coords.length === 1
-                          ? 'middle'
-                          : idx === 0
-                            ? 'start'
-                            : idx === coords.length - 1
-                              ? 'end'
-                              : 'middle'
-                      }
-                      fill="#526074"
-                      fontSize="11"
-                    >
-                      {pt.shortDate}
-                    </text>
-                  )}
-                </g>
-              );
-            })}
-
-            {hovered && (
-              <g
-                transform={`translate(${Math.min(Math.max(hovered.x, chartLeft + 62), chartRight - 62)}, ${Math.max(chartTop + 14, hovered.y - 16)})`}
-                className="pointer-events-none"
-              >
-                <rect x="-60" y="-12" width="120" height="22" rx="6" fill="#0F172A" opacity="0.94" />
-                <text x="0" y="3" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="600">
-                  {`${hovered.shortDate} · ${formatCompactAxisValue(hovered.val)}`}
-                </text>
-              </g>
-            )}
-          </>
-        )}
-      </svg>
-    </div>
-  );
-}
-
-const PROVIDER_PALETTE = [
-  ['#2563EB', '#0EA5E9'],
-  ['#7C3AED', '#A855F7'],
-  ['#059669', '#10B981'],
-  ['#D97706', '#F59E0B'],
-  ['#0891B2', '#06B6D4'],
-  ['#E11D48', '#FB7185'],
-];
-
-export function UsageProviderShareChart({
-  items,
-}: {
-  items: UsageProviderBreakdownDto[];
-}) {
-  const { tx } = useI18n();
-  const uid = useId().replace(/:/g, '');
-  const top = useMemo(() => items.slice(0, 6), [items]);
-  const totalTokens = useMemo(
-    () => top.reduce((sum, item) => sum + safeNum(item.total_tokens), 0),
-    [top],
-  );
-  const maxTokens = useMemo(
-    () => Math.max(1, ...top.map((item) => safeNum(item.total_tokens))),
-    [top],
-  );
-  const rowCount = Math.max(1, top.length);
-  const viewH = top.length === 0 ? 184 : Math.max(140, 20 + rowCount * 30);
-
-  return (
-    <div data-testid="usage-provider-share-chart" className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="text-[15px] font-semibold text-[#0F172A]">
-          {tx('渠道分布', 'By Provider')}
-        </div>
-        <span className="text-[12px] font-medium text-[#526074] tabular-nums">
-          {tx(`${items.length} 个`, `${items.length}`)}
-        </span>
-      </div>
-
-      <svg
-        viewBox={`0 0 420 ${viewH}`}
-        className="w-full h-50 min-h-[188px] block"
-        role="img"
-        aria-label={tx('渠道 Token 分布图', 'Provider token share chart')}
-      >
-        <defs>
-          {PROVIDER_PALETTE.map(([c0, c1], idx) => (
-            <linearGradient key={idx} id={`${uid}-prov-${idx}`} x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor={c0} />
-              <stop offset="100%" stopColor={c1} />
-            </linearGradient>
-          ))}
-        </defs>
-
-        {top.length === 0 ? (
-          <g>
-            <rect x="20" y="156" width="380" height="3" rx="1.5" fill="#E3E8F0" />
-            <text x="210" y="88" textAnchor="middle" fill="#526074" fontSize="12.5">
-              {tx('暂无数据', 'No data')}
-            </text>
-          </g>
-        ) : (
-          top.map((row, idx) => {
-            const y = 12 + idx * 30;
-            const tok = safeNum(row.total_tokens);
-            const barW = Math.round((tok / maxTokens) * 204);
-            const pct = totalTokens > 0 ? Math.round((tok / totalTokens) * 100) : 0;
-            const label =
-              row.provider.length > 13 ? `${row.provider.slice(0, 12)}…` : row.provider;
-            return (
-              <g key={row.provider || idx}>
-                <title>
-                  {`${row.provider}: ${tok.toLocaleString()} tokens (${safeNum(row.requests).toLocaleString()} reqs)`}
-                </title>
-                <text x="98" y={y + 15} textAnchor="end" fill="#334155" fontSize="12.5" fontWeight="600">
-                  {label}
-                </text>
-                <rect x="108" y={y + 5} width="204" height="10" rx="5" fill="#EDF1F7" />
-                {tok > 0 && (
-                  <rect
-                    x="108"
-                    y={y + 5}
-                    width={Math.max(8, barW)}
-                    height="10"
-                    rx="5"
-                    fill={`url(#${uid}-prov-${idx % PROVIDER_PALETTE.length})`}
-                  />
-                )}
-                <text x="320" y={y + 15} fill="#0F172A" fontSize="12" fontWeight="600">
-                  {`${formatCompactAxisValue(tok)} (${pct}%)`}
-                </text>
-              </g>
-            );
-          })
-        )}
-      </svg>
-    </div>
   );
 }

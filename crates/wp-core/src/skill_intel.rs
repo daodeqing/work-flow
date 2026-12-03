@@ -20,7 +20,7 @@ use crate::skill_workbench::{
     list_workbench_skills, scan_workbench_skills_for_audit, SkillAuditScanResult, PRIMARY_CLIENTS,
 };
 
-const ANTIGRAVITY_CAP_BYTES: usize = 24 * 1024;
+const ANTIGRAVITY_CAP_BYTES: usize = crate::sync::managed_block::ANTIGRAVITY_MAX_RULE_BYTES;
 const STOPWORDS: &[&str] = &[
     "the", "and", "for", "with", "that", "this", "from", "into", "when", "user", "use", "using",
     "any", "all", "are", "not", "can", "will", "should", "must", "need", "help", "make", "work",

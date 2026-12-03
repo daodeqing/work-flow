@@ -7,29 +7,27 @@ import {
   useState,
   type ComponentType,
 } from 'react';
-import {
-  BarChart3,
-  Bot,
-  Command,
-  FolderKanban,
-  Lightbulb,
-  Settings,
-} from 'lucide-react';
-import { OssAccountTreeIcon } from './assets/oss-icons';
-import { MotionConfig, motion } from 'motion/react';
+import { WorkFlowNavigationIcon, type NavigationIcon } from './assets/work-flow-navigation';
+import { MotionConfig } from 'motion/react';
 import { toast } from 'sonner';
 import { hubApi, isNativeTauriRuntime, resolveHubBaseUrl } from './api/client';
 import type { DesktopTab } from './components/CommandPalette';
 import { LottieSyncBeacon } from './components/ui/LottieMicro';
 import { ViewSkeleton } from './components/ui/Skeleton';
 import { hasOpenModalLayer } from './components/ui/modalStack';
-import { SPRING_PILL_TRANSITION } from './components/ui/motion';
+import { WorkFlowWordmark } from './components/WorkFlowWordmark';
 import type {
   EcpaDeepLinkPage,
   EcpaNavigationIntent,
   EcpaWorkspaceProps,
 } from './ecpa/EcpaWorkspace';
 import { useI18n } from './i18n';
+import {
+  formatSyncAgo,
+  isSoundNotifyEnabled,
+  loadSavedTab,
+  saveTab,
+} from './lib/uiPrefs';
 import type {
   GlobalAnalyticsDto,
   GlobalShippedPulseDto,
@@ -42,7 +40,7 @@ import type {
   WatcherStatusDto,
 } from './types/api';
 import { OverviewView } from './views/OverviewView';
-import type { AdvisorSubTab } from './views/AdvisorView';
+import { AdvisorView, type AdvisorSubTab } from './views/AdvisorView';
 import type { SyncNavigationIntent } from './views/SyncView';
 
 const IS_RELAY_TARGET =
@@ -50,9 +48,7 @@ const IS_RELAY_TARGET =
 
 const preloadBoardView = () => import('./views/BoardView');
 const preloadIdeasView = () => import('./views/IdeasView');
-const preloadAdvisorView = () => import('./views/AdvisorView');
 const preloadAdvisorDrawer = () => import('./components/AdvisorDrawer');
-const preloadMiniHudOverlay = () => import('./components/MiniHudOverlay');
 const preloadMobileView = () => import('./views/MobileView');
 const preloadSettingsView = () => import('./views/SettingsView');
 const preloadSyncView = () => import('./views/SyncView');
@@ -70,14 +66,8 @@ const BoardView = lazy(() =>
 const IdeasView = lazy(() =>
   preloadIdeasView().then((m) => ({ default: m.IdeasView })),
 );
-const AdvisorView = lazy(() =>
-  preloadAdvisorView().then((m) => ({ default: m.AdvisorView })),
-);
 const AdvisorDrawer = lazy(() =>
   preloadAdvisorDrawer().then((m) => ({ default: m.AdvisorDrawer })),
-);
-const MiniHudOverlay = lazy(() =>
-  preloadMiniHudOverlay().then((m) => ({ default: m.MiniHudOverlay })),
 );
 const MobileView = lazy(() =>
   preloadMobileView().then((m) => ({ default: m.MobileView })),
@@ -106,20 +96,24 @@ const NAV_ITEMS: {
   testId: string;
   zh: string;
   en: string;
-  Icon: ComponentType<{ className?: string }>;
+  titleZh?: string;
+  titleEn?: string;
+  icon: NavigationIcon;
 }[] = [
-  { id: 'analytics', testId: 'nav-analytics', zh: '总览', en: 'Overview', Icon: BarChart3 },
-  { id: 'board', testId: 'nav-board', zh: '项目', en: 'Projects', Icon: FolderKanban },
-  { id: 'ideas', testId: 'nav-ideas', zh: '灵感', en: 'Ideas', Icon: Lightbulb },
-  { id: 'advisor', testId: 'nav-advisor', zh: 'AI 参谋', en: 'Advisor', Icon: Bot },
+  { id: 'analytics', testId: 'nav-analytics', zh: '总览', en: 'Overview', icon: 'overview' },
+  { id: 'board', testId: 'nav-board', zh: '项目', en: 'Projects', icon: 'projects' },
+  { id: 'ideas', testId: 'nav-ideas', zh: '灵感', en: 'Ideas', icon: 'ideas' },
+  { id: 'advisor', testId: 'nav-advisor', zh: 'AI 参谋', en: 'Advisor', icon: 'advisor' },
   {
     id: 'ecpa',
     testId: 'nav-ecpa',
-    zh: 'EasyCLIProxyAPI',
-    en: 'EasyCLIProxyAPI',
-    Icon: OssAccountTreeIcon,
+    zh: 'AI 模型代理',
+    en: 'AI Proxy',
+    titleZh: '管理大模型接口、用量统计与统一调度',
+    titleEn: 'Manage model APIs, usage stats & routing',
+    icon: 'proxy',
   },
-  { id: 'settings', testId: 'nav-settings', zh: '设置', en: 'Settings', Icon: Settings },
+  { id: 'settings', testId: 'nav-settings', zh: '设置', en: 'Settings', icon: 'settings' },
 ];
 
 function isMobilePath(): boolean {
@@ -134,18 +128,6 @@ function isEditableTarget(target: EventTarget | null): boolean {
   return target.isContentEditable;
 }
 
-function formatSyncAgo(iso: string | null | undefined, lang: 'zh' | 'en'): string {
-  if (!iso) return lang === 'zh' ? '尚未同步' : 'Not synced yet';
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return iso.slice(0, 19);
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return lang === 'zh' ? '刚刚同步' : 'Synced just now';
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return lang === 'zh' ? `${mins} 分钟前同步` : `Synced ${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  return lang === 'zh' ? `${hrs} 小时前同步` : `Synced ${hrs}h ago`;
-}
-
 const SSE_CORE_DEBOUNCE_MS = 1200;
 const SSE_INDEX_DEBOUNCE_MS = 1500;
 const BEACON_PULSE_MIN_INTERVAL_MS = 4000;
@@ -153,12 +135,14 @@ const BEACON_PULSE_MIN_INTERVAL_MS = 4000;
 export default function App() {
   const { lang, setLang, tx } = useI18n();
   const [mobileMode, setMobileMode] = useState(() => IS_RELAY_TARGET || isMobilePath());
-  const [tab, setTab] = useState<DesktopTab>('analytics');
+  const [tab, setTab] = useState<DesktopTab>(() => loadSavedTab(IS_RELAY_TARGET));
   const [initialLoading, setInitialLoading] = useState(
     () => !IS_RELAY_TARGET && !isMobilePath(),
   );
   const [headerScrolled, setHeaderScrolled] = useState(false);
-  const [ecpaEverOpened, setEcpaEverOpened] = useState(false);
+  const [ecpaEverOpened, setEcpaEverOpened] = useState(
+    () => !IS_RELAY_TARGET && loadSavedTab(IS_RELAY_TARGET) === 'ecpa',
+  );
   const [ecpaIntent, setEcpaIntent] = useState<EcpaNavigationIntent | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMounted, setPaletteMounted] = useState(false);
@@ -169,8 +153,6 @@ export default function App() {
   const [advisorDrawerOpen, setAdvisorDrawerOpen] = useState(false);
   const [advisorDrawerMounted, setAdvisorDrawerMounted] = useState(false);
   const [advisorDrawerProject, setAdvisorDrawerProject] = useState<ProjectDto | null>(null);
-  const [miniHudOpen, setMiniHudOpen] = useState(false);
-  const [miniHudMounted, setMiniHudMounted] = useState(false);
   const [beaconPulseSeq, setBeaconPulseSeq] = useState(0);
 
   // App-level lazy caches
@@ -221,17 +203,11 @@ export default function App() {
     });
   }, []);
 
-  const openMiniHud = useCallback(() => {
-    void preloadMiniHudOverlay().then(() => {
-      setMiniHudMounted(true);
-      setMiniHudOpen(true);
-    });
-  }, []);
-
   const activateTab = useCallback((nextTab: DesktopTab) => {
     if (nextTab === 'ecpa' && !IS_RELAY_TARGET) {
       setEcpaEverOpened(true);
     }
+    saveTab(nextTab);
     setTab(nextTab);
   }, []);
 
@@ -240,8 +216,6 @@ export default function App() {
       void preloadBoardView();
     } else if (targetTab === 'ideas') {
       void preloadIdeasView();
-    } else if (targetTab === 'advisor') {
-      void preloadAdvisorView();
     } else if (targetTab === 'settings') {
       void preloadSettingsView();
     } else if (targetTab === 'ecpa' && !IS_RELAY_TARGET) {
@@ -404,28 +378,20 @@ export default function App() {
     return () => window.removeEventListener('scroll', onScroll);
   }, [mobileMode]);
 
-  // Preload Work Flow lazy tabs & modals on idle (only when visible) so switches feel instant
+  // Preload Work Flow lazy tabs & modal JS chunks on idle (do NOT eagerly mount closed modals)
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode) return;
-    let cancelled = false;
     const timer = window.setTimeout(() => {
       if (document.hidden) return;
       void preloadBoardView();
       void preloadIdeasView();
       void preloadSettingsView();
       void preloadSyncView();
-      void preloadCommandPalette().then(() => {
-        if (!cancelled) setPaletteMounted(true);
-      });
-      void preloadProjectDiscoveryModal().then(() => {
-        if (!cancelled) setDiscoveryMounted(true);
-      });
-      void preloadQuickIdeaModal().then(() => {
-        if (!cancelled) setQuickIdeaMounted(true);
-      });
+      void preloadCommandPalette();
+      void preloadProjectDiscoveryModal();
+      void preloadQuickIdeaModal();
     }, 900);
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [mobileMode]);
@@ -551,10 +517,18 @@ export default function App() {
           const label = d.project_name
             ? `${d.client.toUpperCase()} · ${d.project_name}`
             : `${d.client.toUpperCase()} · ${d.session_title}`;
-          toast.info(tx(`新会话回复已落盘：${label}`, `New session reply: ${label}`));
-          if (window.localStorage.getItem('wp_sound_notify') === '1') {
+          toast.info(tx(`新会话有回复：${label}`, `New session reply: ${label}`));
+          if (isSoundNotifyEnabled() && typeof AudioContext !== 'undefined') {
             try {
               const ctx = new AudioContext();
+              let closedAudio = false;
+              const closeAudio = () => {
+                if (closedAudio) return;
+                closedAudio = true;
+                window.clearTimeout(fallbackTimer);
+                void ctx.close().catch(() => undefined);
+              };
+              const fallbackTimer = window.setTimeout(closeAudio, 500);
               const osc = ctx.createOscillator();
               const gain = ctx.createGain();
               osc.type = 'sine';
@@ -562,9 +536,7 @@ export default function App() {
               gain.gain.value = 0.03;
               osc.connect(gain);
               gain.connect(ctx.destination);
-              osc.onended = () => {
-                void ctx.close().catch(() => undefined);
-              };
+              osc.onended = closeAudio;
               osc.start();
               osc.stop(ctx.currentTime + 0.08);
             } catch {
@@ -590,36 +562,33 @@ export default function App() {
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode || !isNativeTauriRuntime()) return;
     let dispose: (() => void) | null = null;
+    let cancelled = false;
     void import('@tauri-apps/api/event')
       .then(({ listen }) =>
         listen<string>('wp-tray-action', (event) => {
           const action = event.payload;
           if (action === 'mini_hud') {
-            void preloadMiniHudOverlay().then(() => {
-              setMiniHudMounted(true);
-              setMiniHudOpen(true);
-            });
+            openPalette();
           } else if (action === 'quick_idea') {
-            void preloadQuickIdeaModal().then(() => {
-              setQuickIdeaMounted(true);
-              setQuickIdeaOpen(true);
-            });
+            openQuickIdea();
           } else if (action === 'ai_advisor') {
-            void preloadAdvisorDrawer().then(() => {
-              setAdvisorDrawerMounted(true);
-              setAdvisorDrawerOpen(true);
-            });
+            openAdvisorDrawer(null);
           }
         }),
       )
       .then((unlisten) => {
-        dispose = unlisten;
+        if (cancelled) {
+          unlisten();
+        } else {
+          dispose = unlisten;
+        }
       })
       .catch(() => undefined);
     return () => {
+      cancelled = true;
       dispose?.();
     };
-  }, [mobileMode]);
+  }, [mobileMode, openAdvisorDrawer, openPalette, openQuickIdea]);
 
   useEffect(() => {
     if (IS_RELAY_TARGET || mobileMode) return;
@@ -654,19 +623,6 @@ export default function App() {
         void preloadAdvisorDrawer().then(() => {
           setAdvisorDrawerMounted(true);
           setAdvisorDrawerOpen(true);
-        });
-        return;
-      }
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        e.shiftKey &&
-        !e.altKey &&
-        e.code === 'Space'
-      ) {
-        e.preventDefault();
-        void preloadMiniHudOverlay().then(() => {
-          setMiniHudMounted(true);
-          setMiniHudOpen((prev) => !prev);
         });
         return;
       }
@@ -707,6 +663,7 @@ export default function App() {
       if (IS_RELAY_TARGET) return;
       setEcpaEverOpened(true);
       setEcpaIntent({ id: Date.now(), ...intent });
+      saveTab('ecpa');
       setTab('ecpa');
     },
     [],
@@ -817,11 +774,11 @@ export default function App() {
     formatSyncAgo(watcherStatus?.last_sync_at, lang),
     watcherStatus?.watched_dirs?.length
       ? tx(
-          `监听 ${watcherStatus.watched_dirs.length} 目录`,
-          `Watching ${watcherStatus.watched_dirs.length} dirs`,
+          `监听 ${watcherStatus.watched_dirs.length} 个本地目录`,
+          `Watching ${watcherStatus.watched_dirs.length} local dirs`,
         )
       : '',
-    tx('点击发现/导入项目', 'Click to discover projects'),
+    tx('仅在本机扫描 AI 会话以发现项目，不上传数据 · 点击查看/导入', 'Scans local AI sessions only; nothing uploaded · Click to discover projects'),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -837,159 +794,84 @@ export default function App() {
             : 'workbench-canvas min-h-screen text-[#0F172A]'
         }
       >
-        <header
-          className={`sticky top-0 z-40 shrink-0 border-b bg-white transition-shadow duration-200 ${
-            !isEcpaTab && headerScrolled
-              ? 'border-[#CBD5E1]/80 wp-sticky-header-scrolled'
-              : 'border-[#E2E8F0]'
-          }`}
-        >
-          <div className="mx-auto flex max-w-[1680px] flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-8">
-            {/* Sculpted Brand Masthead */}
-            <div className="flex items-center gap-2.5 shrink-0">
-              <div className="relative flex h-8 w-8 items-center justify-center rounded-[10px] bg-gradient-to-br from-[#0F172A] via-[#1E293B] to-[#1E3A8A] p-1.5 shadow-[0_2px_6px_rgb(15_23_42/0.22),inset_0_1px_0_rgb(255_255_255/0.16)]">
-                <img src="/icon.svg" alt="" className="h-4 w-4 rounded-sm brightness-115" />
-              </div>
-              <div className="flex flex-col leading-none">
-                <span className="text-[15px] font-semibold tracking-[-0.025em] text-[#0F172A]">
-                  Work Flow
-                </span>
-              </div>
-            </div>
+        <header className="wf-masthead" data-scrolled={!isEcpaTab && headerScrolled}>
+          <div className="wf-masthead-inner">
+            <WorkFlowWordmark />
 
-            {/* Streamlined 5-Tab Spring Pill Navigation (clean single surface, zero double border) */}
-            <nav
-              aria-label={tx('主导航', 'Navigation')}
-              className="relative flex flex-wrap items-center gap-0.5 rounded-xl bg-[#F1F5F9]/90 p-1 ring-1 ring-inset ring-[#E2E8F0]/85"
-            >
-              {NAV_ITEMS.map(({ id, testId, zh, en, Icon }) => {
-                const active = tab === id;
-                const isEcpaBtn = id === 'ecpa';
-                return (
-                  <button
-                    key={id}
-                    type="button"
-                    data-testid={testId}
-                    aria-current={active ? 'page' : undefined}
-                    onMouseEnter={() => preloadTabChunk(id)}
-                    onFocus={() => preloadTabChunk(id)}
-                    onClick={() => activateTab(id)}
-                    className={`tactile-press relative inline-flex items-center gap-1.5 rounded-[9px] px-3 py-1.5 text-[13px] font-medium ${
-                      active
-                        ? isEcpaBtn
-                          ? 'font-semibold text-white'
-                          : 'font-semibold text-[#0F172A]'
-                        : isEcpaBtn
-                          ? 'text-[#334155] hover:text-[#0F172A]'
-                          : 'text-[#475569] hover:text-[#0F172A]'
-                    }`}
-                  >
-                    {active && (
-                      <motion.span
-                        layoutId="topbar-nav-pill"
-                        aria-hidden="true"
-                        transition={SPRING_PILL_TRANSITION}
-                        className={
-                          isEcpaBtn
-                            ? 'pointer-events-none absolute inset-0 rounded-[9px] bg-gradient-to-r from-[#0F172A] to-[#1E293B] shadow-[0_2px_8px_-2px_rgb(15_23_42/0.32)]'
-                            : 'pointer-events-none absolute inset-0 rounded-[9px] bg-white shadow-[0_1px_3px_rgb(15_23_42/0.09),0_1px_1px_rgb(15_23_42/0.04)]'
-                        }
-                      />
-                    )}
-                    <span className="relative z-10 inline-flex items-center gap-1.5">
-                      <Icon
-                        className={`h-3.5 w-3.5 shrink-0 ${
-                          active
-                            ? isEcpaBtn
-                              ? 'text-[#38BDF8]'
-                              : 'text-[#2563EB]'
-                            : isEcpaBtn
-                              ? 'text-[#0891B2]'
-                              : 'text-[#64748B]'
-                        }`}
-                      />
-                      <span>{lang === 'zh' ? zh : en}</span>
-                      {isEcpaBtn && (
-                        <span
-                          aria-hidden="true"
-                          className={`h-1.5 w-1.5 rounded-full shrink-0 ${
-                            active ? 'bg-[#34D399]' : 'bg-[#10B981]/80'
-                          }`}
-                        />
-                      )}
-                    </span>
-                  </button>
-                );
-              })}
+            <nav aria-label={tx('主导航', 'Navigation')} className="wf-primary-nav">
+              {NAV_ITEMS.map(({ id, testId, zh, en, titleZh, titleEn, icon }) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={testId}
+                  aria-current={tab === id ? 'page' : undefined}
+                  title={titleZh && titleEn ? tx(titleZh, titleEn) : tx(zh, en)}
+                  aria-label={tx(zh, en)}
+                  onMouseEnter={() => preloadTabChunk(id)}
+                  onFocus={() => preloadTabChunk(id)}
+                  onClick={() => activateTab(id)}
+                  className="wf-nav-tab"
+                >
+                  <WorkFlowNavigationIcon name={icon} />
+                  <span className="wf-nav-label" aria-hidden="true">{tx(zh, en)}</span>
+                  <span className="wf-nav-compact-label" aria-hidden="true">
+                    {id === 'ecpa' ? tx('模型', 'Proxy') : tx(zh, en)}
+                  </span>
+                </button>
+              ))}
             </nav>
 
-            {/* Right Compact Controls: Lottie Live Sync Signal · + Idea · Ctrl+K */}
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="wf-masthead-actions">
               <button
                 type="button"
                 data-testid="header-discover-projects"
                 onMouseEnter={() => {
-                  void preloadProjectDiscoveryModal().then(() => setDiscoveryMounted(true));
+                  void preloadProjectDiscoveryModal();
                   setBeaconPulseSeq((prev) => prev + 1);
                 }}
-                onFocus={() =>
-                  void preloadProjectDiscoveryModal().then(() => setDiscoveryMounted(true))
-                }
+                onFocus={() => void preloadProjectDiscoveryModal()}
                 onClick={openDiscovery}
+                aria-label={tx('发现本地项目', 'Discover local projects')}
                 title={ambientTitle}
-                className={`tactile-press inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[12.5px] font-medium ${
-                  unimportedCount > 0
-                    ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8] hover:border-[#93C5FD]'
-                    : 'border-[#E2E8F0] bg-[#F8FAFC]/90 text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]'
-                }`}
+                data-attention={unimportedCount > 0}
+                className="wf-masthead-action wf-masthead-action--discover"
               >
-                <LottieSyncBeacon
-                  status={beaconStatus}
-                  pulseTrigger={beaconPulseSeq}
-                  size={15}
-                />
-                <span>{ambientLabel}</span>
+                <LottieSyncBeacon status={beaconStatus} pulseTrigger={beaconPulseSeq} size={16} />
+                <span className="wf-masthead-action-label">{ambientLabel}</span>
               </button>
-
               <button
                 type="button"
                 data-testid="topbar-quick-idea"
-                onMouseEnter={() =>
-                  void preloadQuickIdeaModal().then(() => setQuickIdeaMounted(true))
-                }
-                onFocus={() =>
-                  void preloadQuickIdeaModal().then(() => setQuickIdeaMounted(true))
-                }
+                onMouseEnter={() => void preloadQuickIdeaModal()}
+                onFocus={() => void preloadQuickIdeaModal()}
                 onClick={() => {
                   setPaletteOpen(false);
                   openQuickIdea();
                 }}
+                aria-label={tx('记灵感', 'Quick Idea')}
                 title={tx('记灵感 (Ctrl+I)', 'Quick Idea (Ctrl+I)')}
-                className="tactile-press inline-flex items-center gap-1.5 rounded-lg border border-[#D8DEE8] bg-white px-2.5 py-1.5 text-[12.5px] font-medium text-[#334155] shadow-[var(--shadow-btn-secondary)] hover:border-[#94A3B8] hover:text-[#0F172A]"
+                className="wf-masthead-action wf-masthead-action--capture"
               >
-                <Lightbulb className="h-3.5 w-3.5 shrink-0 text-[#6D28D9]" />
-                <span>{tx('+ 灵感', '+ Idea')}</span>
+                <WorkFlowNavigationIcon name="capture" />
+                <span className="wf-masthead-action-label">{tx('记灵感', 'Quick Idea')}</span>
               </button>
-
               <button
                 type="button"
-                onMouseEnter={() =>
-                  void preloadCommandPalette().then(() => setPaletteMounted(true))
-                }
-                onFocus={() =>
-                  void preloadCommandPalette().then(() => setPaletteMounted(true))
-                }
+                onMouseEnter={() => void preloadCommandPalette()}
+                onFocus={() => void preloadCommandPalette()}
                 onClick={openPalette}
-                className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]/90 px-2.5 py-1.5 text-[12px] font-medium text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]"
+                aria-label={tx('打开命令面板', 'Open command palette')}
+                title={tx('打开命令面板 (Ctrl+K)', 'Open command palette (Ctrl+K)')}
+                className="wf-masthead-action"
               >
-                <Command className="h-3.5 w-3.5 text-[#64748B]" />
-                <span>Ctrl+K</span>
+                <WorkFlowNavigationIcon name="search" />
+                <kbd aria-hidden="true" className="wf-masthead-shortcut">Ctrl+K</kbd>
               </button>
             </div>
           </div>
         </header>
 
-        {/* Keep-Alive Full-Bleed EasyCLIProxyAPI Workspace (0ms switching, fills 100% remaining flex height) */}
+        {/* Keep-Alive Full-Bleed AI Proxy Workspace (0ms switching, fills 100% remaining flex height) */}
         {!IS_RELAY_TARGET && ecpaEverOpened && (
           <div
             data-testid="ecpa-workspace-host"
@@ -1001,7 +883,7 @@ export default function App() {
                 <div className="mx-auto max-w-[1680px] px-4 py-6 sm:px-8 sm:py-7">
                   <ViewSkeleton
                     variant="advisor"
-                    label={tx('正在加载 EasyCLIProxyAPI…', 'Loading EasyCLIProxyAPI...')}
+                    label={tx('正在加载 AI 模型代理…', 'Loading AI Proxy...')}
                   />
                 </div>
               }
@@ -1076,29 +958,13 @@ export default function App() {
               )}
 
               {tab === 'advisor' && (
-                <Suspense
-                  fallback={<ViewSkeleton variant="advisor" label={tx('正在加载 AI 参谋…', 'Loading AI Advisor...')} />}
-                >
-                  <AdvisorView
-                    projects={projects}
-                    selectedProject={selectedProject}
-                    initialSubTab={advisorSubTabIntent}
-                    onConsumeInitialSubTab={() => setAdvisorSubTabIntent(null)}
-                    onOpenProject={(projectId) => {
-                      const target = projects.find((p) => p.id === projectId);
-                      if (target) {
-                        setSelectedProject(target);
-                        activateTab('board');
-                      }
-                    }}
-                    onDiagnoseProject={(projectId) => {
-                      const target = projects.find((p) => p.id === projectId) ?? null;
-                      openAdvisorDrawer(target);
-                    }}
-                    onRefreshApp={() => void refreshAll()}
-                    onNotice={showNotice}
-                  />
-                </Suspense>
+                <AdvisorView
+                  projects={projects}
+                  selectedProject={selectedProject}
+                  initialSubTab={advisorSubTabIntent}
+                  onConsumeInitialSubTab={() => setAdvisorSubTabIntent(null)}
+                  onNotice={showNotice}
+                />
               )}
 
               {tab === 'ideas' && (
@@ -1164,8 +1030,13 @@ export default function App() {
               onSelectProject={(p) => setSelectedProject(p)}
               onOpenDiscovery={openDiscovery}
               onOpenAdvisorDrawer={() => openAdvisorDrawer(selectedProject)}
-              onOpenMiniHud={openMiniHud}
-              onIdeasChanged={() => void refreshAll()}
+              onOpenQuickIdea={() => {
+                setPaletteOpen(false);
+                void preloadQuickIdeaModal().then(() => {
+                  setQuickIdeaMounted(true);
+                  setQuickIdeaOpen(true);
+                });
+              }}
               onNotice={showNotice}
             />
           </Suspense>
@@ -1178,23 +1049,6 @@ export default function App() {
               onClose={() => setAdvisorDrawerOpen(false)}
               targetProject={advisorDrawerProject}
               onOpenFullAdvisor={() => activateTab('advisor')}
-              onNotice={showNotice}
-            />
-          </Suspense>
-        )}
-
-        {miniHudMounted && (
-          <Suspense fallback={null}>
-            <MiniHudOverlay
-              open={miniHudOpen}
-              onClose={() => setMiniHudOpen(false)}
-              projects={projects}
-              onSelectProject={(p) => {
-                setSelectedProject(p);
-                activateTab('board');
-              }}
-              onIdeasChanged={() => void refreshAll()}
-              onOpenAdvisor={() => openAdvisorDrawer(selectedProject)}
               onNotice={showNotice}
             />
           </Suspense>

@@ -21,11 +21,11 @@ import {
   Terminal,
   Trash2,
   X,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { toast } from 'sonner';
 import { openExternalUrl } from '../../api/client';
 import { remoteServersApi } from '../../api/remoteServers';
-import { Button } from '../ui/Button';
+import { Button, IconButton } from '../ui/Button';
 import { SkeletonCard } from '../ui/Skeleton';
 import { useFieldShake } from '../../hooks/useFieldShake';
 import { useI18n } from '../../i18n';
@@ -542,12 +542,12 @@ export function RemoteServersCard({
             </h2>
             <span className="inline-flex items-center gap-1 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-semibold text-[#047857]">
               <Lock className="h-3 w-3" />
-              <span>{tx('DPAPI 零明文加密', 'DPAPI Zero-Plaintext')}</span>
+              <span>{tx('本机系统加密保存', 'OS-Encrypted')}</span>
             </span>
           </div>
           <p className="text-[12.5px] text-[#64748B]">
             {tx(
-              '绑定编译机或 Relay 边缘节点（账号密码 / 私钥文件 / 私钥正文），一键部署 GitHub Runner 与拉取云端编译产物。',
+              '绑定远程编译机或中继服务器（支持密码或私钥），可一键安装构建器并拉取云端编译安装包。',
               'Bind remote build or relay servers (password, key file, or inline PEM) to bootstrap runners and pull cloud builds.',
             )}
           </p>
@@ -601,19 +601,19 @@ export function RemoteServersCard({
         <div className="panel-enter rounded-xl border border-[#DBEAFE] bg-[#F5F9FF] p-3.5 space-y-2">
           <div className="flex items-center justify-between text-[12px] font-semibold text-[#1D4ED8]">
             <span>{tx('~/.ssh/config 候选主机', 'SSH Config Hosts')}</span>
-            <button
-              type="button"
+            <IconButton
+              label={tx('关闭候选主机', 'Dismiss host candidates')}
+              icon={<X />}
+              size="xs"
               onClick={() => setSshCandidates([])}
-              className="rounded p-0.5 text-[#64748B] hover:text-[#0F172A]"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            />
           </div>
           <div className="flex flex-wrap gap-2">
             {sshCandidates.map((c) => (
-              <button
+              <Button
                 key={`${c.alias}-${c.host}`}
-                type="button"
+                size="xs"
+                className="max-w-full whitespace-normal break-all text-left"
                 onClick={() => {
                   resetForm();
                   setName(c.alias);
@@ -627,10 +627,9 @@ export function RemoteServersCard({
                   setFormOpen(true);
                   setSshCandidates([]);
                 }}
-                className="rounded-lg border border-[#BFDBFE] bg-white px-2.5 py-1 text-[12px] font-medium text-[#0F172A] hover:border-[#2563EB]"
               >
                 {c.alias} ({c.username}@{c.host}:{c.port})
-              </button>
+              </Button>
             ))}
           </div>
         </div>
@@ -642,7 +641,7 @@ export function RemoteServersCard({
           <div className="space-y-1 min-w-0">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#92400E]">
               <ShieldAlert className="h-4 w-4 shrink-0 text-[#D97706]" />
-              <span>{tx('首次连接 TOFU 指纹确认', 'Confirm SSH Host Key (TOFU)')}</span>
+              <span>{tx('首次连接：确认服务器安全指纹', 'Confirm SSH Host Key (TOFU)')}</span>
             </div>
             <div className="font-mono text-[12px] text-[#78350F] break-all">
               {pendingTrust.keyType} · {pendingTrust.fingerprint}
@@ -695,16 +694,14 @@ export function RemoteServersCard({
             <span className="text-[13.5px] font-semibold text-[#0F172A]">
               {editingId ? tx('编辑服务器节点', 'Edit Server Node') : tx('绑定新服务器', 'Bind Remote Server')}
             </span>
-            <button
-              type="button"
+            <IconButton
+              label={tx('关闭服务器表单', 'Close server form')}
+              icon={<X />}
               onClick={() => {
                 setFormOpen(false);
                 resetForm();
               }}
-              className="rounded p-1 text-[#64748B] hover:text-[#0F172A]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            />
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
@@ -799,23 +796,20 @@ export function RemoteServersCard({
                   ['key_inline', tx('粘贴私钥正文', 'Inline PEM')],
                 ] as [RemoteAuthMode, string][]
               ).map(([m, label]) => (
-                <button
+                <Button
                   key={m}
-                  type="button"
+                  variant="secondary"
+                  size="xs"
+                  aria-pressed={authMode === m}
                   onClick={() => {
                     setAuthMode(m);
                     clearError('password');
                     clearError('keyPath');
                     clearError('privateKeyPem');
                   }}
-                  className={`rounded-lg border px-2.5 py-1 text-[12px] font-semibold ${
-                    authMode === m
-                      ? 'border-[#93C5FD] bg-[#EFF6FF] text-[#1D4ED8]'
-                      : 'border-[#D8DEE8] bg-white text-[#475569]'
-                  }`}
                 >
                   {label}
-                </button>
+                </Button>
               ))}
             </div>
 
@@ -1042,7 +1036,7 @@ export function RemoteServersCard({
                             className="inline-flex items-center gap-1 rounded bg-[#ECFDF5] border border-[#A7F3D0] px-1.5 py-0.5 text-[10.5px] font-medium text-[#047857]"
                           >
                             <ShieldCheck className="h-3 w-3" />
-                            <span>TOFU</span>
+                            <span>{tx('已校验指纹', 'Verified')}</span>
                           </span>
                         )}
                       </div>
@@ -1092,7 +1086,7 @@ export function RemoteServersCard({
                         leadingIcon={<RefreshCw className="h-3 w-3" />}
                         onClick={() => void runProbe(srv.id)}
                       >
-                        {tx('测连', 'Probe')}
+                        {tx('测试连接', 'Probe')}
                       </Button>
                       <Button
                         size="xs"
@@ -1104,7 +1098,7 @@ export function RemoteServersCard({
                           )
                         }
                       >
-                        {tx('部署 Runner', 'Runner')}
+                        {tx('安装构建器', 'Runner')}
                       </Button>
                       <Button
                         size="xs"
@@ -1116,7 +1110,7 @@ export function RemoteServersCard({
                           )
                         }
                       >
-                        {tx('部署 Relay', 'Relay')}
+                        {tx('部署远程服务', 'Relay')}
                       </Button>
                       <Button
                         size="xs"
@@ -1128,7 +1122,7 @@ export function RemoteServersCard({
                           )
                         }
                       >
-                        {tx('直连校验', 'Verify')}
+                        {tx('远程构建测试', 'Verify')}
                       </Button>
                       <Button
                         size="xs"
@@ -1137,7 +1131,7 @@ export function RemoteServersCard({
                         leadingIcon={<HardDrive className="h-3 w-3" />}
                         onClick={() => void runDiskGc(srv.id)}
                       >
-                        {tx('清理', 'GC')}
+                        {tx('清理磁盘', 'GC')}
                       </Button>
                       <Button
                         size="xs"
@@ -1398,7 +1392,7 @@ export function RemoteServersCard({
                           loading={isBusy}
                           onClick={() => void runVerifyBundle(srv.id)}
                         >
-                          {tx('打包 git bundle 上云校验', 'Push Bundle & Verify')}
+                          {tx('打包代码并远程测试', 'Push Bundle & Verify')}
                         </Button>
                       </div>
                     </div>
@@ -1435,13 +1429,15 @@ export function RemoteServersCard({
               >
                 {tx('清空', 'Clear')}
               </Button>
-              <button
-                type="button"
+              <Button
+                size="xs"
+                variant="ghost"
+                aria-expanded={logOpen}
                 onClick={() => setLogOpen((v) => !v)}
-                className="rounded px-1.5 py-0.5 text-[11px] text-[#94A3B8] hover:text-white"
+                className="border-[#475569] text-[#e2e8f0] hover:bg-[#26364e] hover:text-white"
               >
                 {logOpen ? tx('收起', 'Hide') : tx('展开', 'Show')}
-              </button>
+              </Button>
             </div>
           </div>
           {logOpen && (
@@ -1497,7 +1493,7 @@ export function RemoteServersCard({
               leadingIcon={<Rocket className="h-3 w-3" />}
               onClick={() => void handleDispatchReleaseBuild()}
             >
-              {tx('云编 Windows', 'Build Win')}
+              {tx('云端编 Win', 'Build Win')}
             </Button>
             <Button
               size="xs"
@@ -1509,7 +1505,7 @@ export function RemoteServersCard({
                   .then(() => onNotice(tx('已复制拉包命令 .\\scripts\\pull_build.ps1', 'Copied pull_build.ps1')))
               }
             >
-              {tx('复制拉包', 'Pull Cmd')}
+              {tx('复制命令', 'Pull Cmd')}
             </Button>
           </div>
         </div>

@@ -1,6 +1,6 @@
 import { Notice } from '../components/Notice';
 import { useRef, useState } from 'react';
-import { Check, LoaderCircle, Upload, X } from 'lucide-react';
+import { Check, LoaderCircle, Upload, X } from '../../assets/work-flow-action-icons';
 import vertexIcon from '../assets/icons/vertex.svg';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';

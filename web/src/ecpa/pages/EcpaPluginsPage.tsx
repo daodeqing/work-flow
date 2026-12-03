@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { Check, ChevronDown, Copy, Download, ExternalLink, KeyRound, Puzzle, RefreshCw, Search, TriangleAlert, X } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { Check, ChevronDown, Copy, Download, ExternalLink, KeyRound, Puzzle, RefreshCw, Search, TriangleAlert, X } from '../../assets/work-flow-action-icons';
 import { createPortal } from 'react-dom';
 import { getEcpaPortalContainer } from '../embedHost';
 import { EmptyState } from '../components/EmptyState';
@@ -81,6 +81,8 @@ function synthesizeEcpaStoreEntry(plugin: InstallableEcpaPlugin): PluginStoreEnt
 // grid can never be pushed down by it, anchored under its trigger, and it closes
 // on an outside click or Escape (handled by the page).
 function TagPickerPanel({
+  id,
+  panelRef,
   anchorRef,
   allTags,
   selectedTags,
@@ -90,6 +92,8 @@ function TagPickerPanel({
   clearLabel,
   emptyLabel,
 }: {
+  id: string;
+  panelRef: RefObject<HTMLDivElement | null>;
   anchorRef: RefObject<HTMLButtonElement | null>;
   allTags: string[];
   selectedTags: string[];
@@ -100,7 +104,6 @@ function TagPickerPanel({
   emptyLabel: string;
 }) {
   const [position, setPosition] = useState<{ top: number; left: number; width: number; maxHeight: number } | null>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
 
   // The panel follows its trigger while it is open (the row gains a selection
   // badge, and cards may reflow), and it never runs past the viewport: when the
@@ -113,12 +116,12 @@ function TagPickerPanel({
       const rect = anchor.getBoundingClientRect();
       const edgeGap = 12;
       const triggerGap = 6;
-      const width = Math.min(320, Math.max(240, rect.width * 3));
+      const width = Math.min(window.innerWidth - edgeGap * 2, 320, Math.max(240, rect.width * 3));
       const left = Math.min(Math.max(edgeGap, rect.left - width + rect.width), window.innerWidth - edgeGap - width);
       const spaceBelow = window.innerHeight - rect.bottom - triggerGap - edgeGap;
       const spaceAbove = rect.top - triggerGap - edgeGap;
       const openUp = spaceBelow < 260 && spaceAbove > spaceBelow;
-      const maxHeight = Math.max(160, Math.min(420, openUp ? spaceAbove : spaceBelow));
+      const maxHeight = Math.max(0, Math.min(420, openUp ? spaceAbove : spaceBelow));
       const top = openUp ? Math.max(edgeGap, rect.top - triggerGap - maxHeight) : rect.bottom + triggerGap;
       setPosition({ top, left, width, maxHeight });
     };
@@ -131,25 +134,26 @@ function TagPickerPanel({
     };
   }, [anchorRef, selectedTags]);
 
-  // Keep the focused option visible after each toggle rather than letting the
-  // list jump back to the top.
-  useEffect(() => {
-    const active = panelRef.current?.querySelector<HTMLButtonElement>('.ecpa-tag-picker-option.selected');
-    active?.scrollIntoView({ block: 'nearest' });
-  }, [selectedTags]);
-
-  useEffect(() => {
-    panelRef.current?.querySelector<HTMLButtonElement>('.ecpa-tag-picker-option')?.focus();
-  }, []);
+  const positioned = position !== null;
+  useLayoutEffect(() => {
+    if (!positioned) return;
+    const panel = panelRef.current;
+    const initial = panel?.querySelector<HTMLButtonElement>('[aria-checked="true"]')
+      ?? panel?.querySelector<HTMLButtonElement>('.ecpa-tag-picker-option')
+      ?? panel;
+    initial?.focus();
+  }, [panelRef, positioned]);
 
   if (!position) return null;
 
   return (
     <div
+      id={id}
       ref={panelRef}
       className="ecpa-tag-picker-panel"
       role="dialog"
       aria-label={label}
+      tabIndex={-1}
       style={{ top: position.top, left: position.left, width: position.width, maxHeight: position.maxHeight }}
     >
       {allTags.length === 0 ? (
@@ -178,7 +182,15 @@ function TagPickerPanel({
         </div>
       )}
       <div className="ecpa-tag-picker-footer">
-        <button type="button" className="link-button muted ecpa-tag-picker-clear" onClick={onClear}>{clearLabel}</button>
+        <button
+          type="button"
+          className="link-button muted ecpa-tag-picker-clear"
+          disabled={selectedTags.length === 0}
+          onClick={() => {
+            onClear();
+            panelRef.current?.querySelector<HTMLButtonElement>('.ecpa-tag-picker-option')?.focus();
+          }}
+        >{clearLabel}</button>
       </div>
     </div>
   );
@@ -210,24 +222,29 @@ export function TagFilterRow({
 }) {
   const [open, setOpen] = useState(false);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const pickerId = useId();
 
   useEffect(() => {
     if (!open) return;
-    const onPointer = (event: PointerEvent) => {
-      const target = event.target as HTMLElement | null;
-      if (target?.closest('.ecpa-tag-picker') || target?.closest('.ecpa-tag-picker-panel')) return;
+    const onOutside = (event: Event) => {
+      if (!(event.target instanceof Node)) return;
+      if (buttonRef.current?.contains(event.target) || panelRef.current?.contains(event.target)) return;
       setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || !(event.target instanceof Node)) return;
+      if (!buttonRef.current?.contains(event.target) && !panelRef.current?.contains(event.target)) return;
       event.preventDefault();
       setOpen(false);
       buttonRef.current?.focus();
     };
-    document.addEventListener('pointerdown', onPointer, true);
+    document.addEventListener('pointerdown', onOutside, true);
+    document.addEventListener('focusin', onOutside);
     document.addEventListener('keydown', onKey);
     return () => {
-      document.removeEventListener('pointerdown', onPointer, true);
+      document.removeEventListener('pointerdown', onOutside, true);
+      document.removeEventListener('focusin', onOutside);
       document.removeEventListener('keydown', onKey);
     };
   }, [open]);
@@ -273,6 +290,7 @@ export function TagFilterRow({
             className="filter-chip ecpa-tag-picker-trigger"
             aria-haspopup="dialog"
             aria-expanded={open}
+            aria-controls={open ? pickerId : undefined}
             aria-label={pickerLabel}
             title={pickerLabel}
             onClick={() => setOpen((value) => !value)}
@@ -283,6 +301,8 @@ export function TagFilterRow({
           </button>
           {open ? createPortal(
             <TagPickerPanel
+              id={pickerId}
+              panelRef={panelRef}
               anchorRef={buttonRef}
               allTags={allTags}
               selectedTags={selectedTags}
@@ -733,9 +753,10 @@ export function EcpaPluginsPage() {
           type="button"
           className="secondary-button compact-button ecpa-plugin-refresh"
           disabled={refreshing}
+          aria-busy={refreshing || undefined}
           onClick={() => void refreshRegistry()}
         >
-          <RefreshCw size={15} aria-hidden="true" />
+          <RefreshCw size={15} className={refreshing ? 'spin' : undefined} aria-hidden="true" />
           {t('common.refresh')}
         </button>
       </div>

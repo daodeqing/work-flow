@@ -4,12 +4,12 @@ pub mod health;
 pub mod ideas;
 pub mod intelligence;
 pub mod mcp_http;
-pub mod pipeline;
 pub mod projects;
 pub mod sessions;
 pub mod settings;
 pub mod sync_skills;
 pub mod usage;
+pub mod workflows;
 
 use axum::routing::{get, post};
 use axum::Router;
@@ -95,6 +95,10 @@ pub fn api_v1_router() -> Router<AppState> {
             "/milestones/{id}",
             axum::routing::patch(projects::update_milestone).delete(projects::delete_milestone),
         )
+        .route(
+            "/projects/{id}/verifications",
+            get(projects::list_verifications).post(projects::record_verification),
+        )
         .route("/projects/{id}/review", get(projects::project_review))
         .route("/projects/{id}/changelog", post(projects::export_changelog))
         .route("/projects/{id}/capsule", get(projects::project_capsule))
@@ -132,6 +136,18 @@ pub fn api_v1_router() -> Router<AppState> {
         .route(
             "/skills/workbench/{slug}/sync",
             post(sync_skills::sync_skill_workbench),
+        )
+        .route(
+            "/skills/workbench/{slug}/backups",
+            get(sync_skills::list_skill_backups),
+        )
+        .route(
+            "/skills/workbench/{slug}/backups/{backup_id}/diff",
+            get(sync_skills::diff_skill_backup),
+        )
+        .route(
+            "/skills/workbench/{slug}/restore",
+            post(sync_skills::restore_skill_backup),
         )
         .route(
             "/skills/workbench/{slug}",
@@ -207,106 +223,75 @@ pub fn api_v1_router() -> Router<AppState> {
             post(mcp_http::internal_get_workflow_brief),
         )
         .route(
-            "/internal/mcp/pipeline_get_routing",
-            post(mcp_http::internal_pipeline_get_routing),
+            "/internal/mcp/workflow_list",
+            post(mcp_http::internal_workflow_list),
         )
         .route(
-            "/internal/mcp/pipeline_get_contract",
-            post(mcp_http::internal_pipeline_get_contract),
+            "/internal/mcp/workflow_get",
+            post(mcp_http::internal_workflow_get),
         )
         .route(
-            "/internal/mcp/pipeline_submit_evidence",
-            post(mcp_http::internal_pipeline_submit_evidence),
+            "/internal/mcp/workflow_get_for_project",
+            post(mcp_http::internal_workflow_get_for_project),
         )
         .route(
-            "/internal/mcp/pipeline_submit_review",
-            post(mcp_http::internal_pipeline_submit_review),
+            "/internal/mcp/project_record_verification",
+            post(mcp_http::internal_record_verification),
+        )
+        // Multi-Workflow Orchestration & Custom Models/Clients Registry
+        .route(
+            "/workflows",
+            get(workflows::list_workflows).post(workflows::create_workflow),
         )
         .route(
-            "/internal/mcp/pipeline_record_decision",
-            post(mcp_http::internal_pipeline_record_decision),
+            "/workflows/{id}",
+            get(workflows::get_workflow)
+                .put(workflows::update_workflow)
+                .delete(workflows::delete_workflow),
         )
-        // Multi-Client Model-Agnostic Delivery Pipeline
-        .route("/pipeline/roles", get(pipeline::list_roles))
-        .route("/pipeline/roles/preset", post(pipeline::apply_role_preset))
+        .route("/workflows/{id}/clone", post(workflows::clone_workflow))
         .route(
-            "/pipeline/roles/{role_key}",
-            axum::routing::put(pipeline::update_role),
-        )
-        .route(
-            "/pipeline/runs",
-            get(pipeline::list_runs).post(pipeline::create_run),
+            "/workflows/{id}/reset-builtin",
+            post(workflows::reset_builtin_workflow),
         )
         .route(
-            "/pipeline/runs/{id}",
-            get(pipeline::get_run)
-                .patch(pipeline::update_run)
-                .delete(pipeline::delete_run),
-        )
-        .route("/pipeline/runs/{id}/slices", post(pipeline::create_slice))
-        .route(
-            "/pipeline/runs/{id}/audits",
-            post(pipeline::submit_run_audit),
+            "/workflows/{id}/projects",
+            axum::routing::put(workflows::set_workflow_projects),
         )
         .route(
-            "/pipeline/slices/{id}",
-            axum::routing::patch(pipeline::update_slice).delete(pipeline::delete_slice),
+            "/workflows/{id}/projects/{project_id}",
+            post(workflows::bind_workflow_project).delete(workflows::unbind_workflow_project),
         )
         .route(
-            "/pipeline/slices/{id}/commit-plan",
-            post(pipeline::commit_plan),
+            "/projects/{project_id}/workflows",
+            get(workflows::list_project_workflows),
+        )
+        .route("/workflows/{id}/sync", post(workflows::sync_workflow))
+        .route(
+            "/workflows/sync/rollback",
+            post(workflows::sync_workflow_rollback),
         )
         .route(
-            "/pipeline/slices/{id}/design-decision",
-            post(pipeline::record_design_decision),
+            "/workflows/{id}/launch-prompt",
+            post(workflows::launch_prompt),
         )
         .route(
-            "/pipeline/slices/{id}/worktree",
-            post(pipeline::create_worktree),
+            "/registry/models",
+            get(workflows::list_custom_models).post(workflows::create_custom_model),
         )
         .route(
-            "/pipeline/slices/{id}/evidence",
-            post(pipeline::submit_evidence),
+            "/registry/models/{id}",
+            axum::routing::put(workflows::update_custom_model)
+                .delete(workflows::delete_custom_model),
         )
         .route(
-            "/pipeline/slices/{id}/reviews",
-            post(pipeline::submit_slice_review),
+            "/registry/clients",
+            get(workflows::list_custom_clients).post(workflows::create_custom_client),
         )
         .route(
-            "/pipeline/slices/{id}/rework",
-            post(pipeline::request_rework),
-        )
-        .route(
-            "/pipeline/slices/{id}/merge-dry-run",
-            get(pipeline::merge_dry_run),
-        )
-        .route(
-            "/pipeline/slices/{id}/main-verify",
-            post(pipeline::submit_main_verify),
-        )
-        .route(
-            "/pipeline/slices/{id}/merge-archive",
-            post(pipeline::merge_and_archive),
-        )
-        .route(
-            "/pipeline/slices/{id}/revert",
-            post(pipeline::revert_merged),
-        )
-        .route(
-            "/pipeline/slices/{id}/candidate-sessions",
-            get(pipeline::find_candidate_sessions),
-        )
-        .route(
-            "/pipeline/reviews/{id}/triage",
-            axum::routing::patch(pipeline::triage_review),
-        )
-        .route(
-            "/pipeline/reviews/{id}/spawn-cleanup",
-            post(pipeline::spawn_cleanup_slice),
-        )
-        .route(
-            "/pipeline/guardrail-templates",
-            get(pipeline::get_guardrail_template),
+            "/registry/clients/{id}",
+            axum::routing::put(workflows::update_custom_client)
+                .delete(workflows::delete_custom_client),
         )
         // Workflow Intelligence, Skill Reputation, Instructions Audit & Read-Only Advisor
         .route("/intelligence/habits", get(intelligence::get_habits))
@@ -336,10 +321,6 @@ pub fn api_v1_router() -> Router<AppState> {
             axum::routing::delete(intelligence::delete_work_mode),
         )
         .route(
-            "/intelligence/sessions/{id}/feedback",
-            axum::routing::put(intelligence::upsert_session_feedback),
-        )
-        .route(
             "/intelligence/sessions/resume-groups",
             get(intelligence::list_session_resume_groups),
         )
@@ -364,6 +345,16 @@ pub fn api_v1_router() -> Router<AppState> {
             get(intelligence::get_instructions_audit),
         )
         .route(
+            "/intelligence/instructions/guardrail-template",
+            get(intelligence::get_guardrail_template),
+        )
+        .route(
+            "/intelligence/rules/resolve",
+            post(intelligence::resolve_effective_rules),
+        )
+        .route("/mcp/inventory", get(intelligence::list_mcp_inventory))
+        .route("/mcp/probe", post(intelligence::probe_mcp_server))
+        .route(
             "/intelligence/snapshots",
             get(intelligence::list_snapshots).post(intelligence::create_snapshot),
         )
@@ -384,29 +375,11 @@ pub fn api_v1_router() -> Router<AppState> {
             "/intelligence/projects/{id}/worktrees/open",
             post(intelligence::open_project_worktree),
         )
-        .route(
-            "/intelligence/projects/{id}/secret-scan",
-            post(intelligence::secret_scan_project),
-        )
         .route("/intelligence/sanitize", post(intelligence::sanitize_text))
-        .route(
-            "/intelligence/friction",
-            get(intelligence::get_friction_report),
-        )
-        .route(
-            "/intelligence/idea-radar",
-            get(intelligence::get_idea_radar),
-        )
-        .route("/intelligence/snippets", get(intelligence::search_snippets))
         .route(
             "/intelligence/error-triage",
             post(intelligence::triage_error),
         )
-        .route(
-            "/intelligence/task-route",
-            post(intelligence::recommend_task_route),
-        )
-        .route("/intelligence/retro", get(intelligence::get_weekly_retro))
         .route(
             "/intelligence/advisor/context",
             post(intelligence::build_advisor_context),
@@ -433,7 +406,6 @@ pub fn api_v1_router() -> Router<AppState> {
             "/intelligence/advisor/conversations/{id}/messages",
             get(intelligence::list_advisor_messages).post(intelligence::append_advisor_message),
         )
-        .route("/system/dev-ports", get(intelligence::get_dev_ports))
         // Guard unknown /api/v1/* paths
         .fallback(api_not_found)
 }

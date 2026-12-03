@@ -176,7 +176,9 @@ pub(super) fn command_with_args(
             command.env_remove(name.as_ref());
         }
     }
-    command.env("GEMINI_CLI_HOME", profile);
+    command
+        .env("GEMINI_CLI_HOME", profile)
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
     if isolated {
         command
             .env("HOME", profile)

@@ -16,8 +16,8 @@ import {
   Sparkles,
   Trash2,
   X,
-} from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+} from '../assets/work-flow-action-icons';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { toast } from 'sonner';
 import { hubApi, openExternalUrl } from '../api/client';
 import { useFieldShake } from '../hooks/useFieldShake';
@@ -26,11 +26,14 @@ import type {
   ExtraSkillFileInput,
   ManagedSkillItemDto,
   PrimaryClient,
+  SkillBackupDiffResponse,
+  SkillBackupItemDto,
   SkillDetailDto,
 } from '../types/api';
 import { PRIMARY_CLIENT_IDS } from '../utils/projects';
 import { CLIENT_BRAND_THEMES } from './StatusBadge';
-import { Button, MorphButton } from './ui/Button';
+import { Button, IconButton, MorphButton } from './ui/Button';
+import { FormField } from './ui/FormField';
 import { Skeleton } from './ui/Skeleton';
 import { useModalLayer } from './ui/modalStack';
 import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
@@ -271,6 +274,7 @@ function SkillStudioDialog({
   onNotice: (msg: string) => void;
 }) {
   const { tx, lang, clientLabel } = useI18n();
+  const reduceMotion = useReducedMotion();
 
   const [mode, setMode] = useState<'create' | 'inspect'>(initialMode);
   const [loadingDetail, setLoadingDetail] = useState(initialMode === 'inspect' && Boolean(skill));
@@ -298,9 +302,12 @@ function SkillStudioDialog({
   const [previewRaw, setPreviewRaw] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
   const slugInputRef = useRef<HTMLInputElement>(null);
   const descInputRef = useRef<HTMLTextAreaElement>(null);
-  const { triggerError, clearError, clearAll, fieldClass } = useFieldShake<
+  const targetRef = useRef<HTMLButtonElement>(null);
+  const validationFocus = useRef<'slug' | 'description' | 'targets' | null>(null);
+  const { triggerError, clearError, clearAll, fieldClass, errorMessage } = useFieldShake<
     'slug' | 'description' | 'targets'
   >();
 
@@ -309,12 +316,33 @@ function SkillStudioDialog({
   const [deleteClients, setDeleteClients] = useState<PrimaryClient[]>([]);
   const [deleting, setDeleting] = useState(false);
 
-  useModalLayer('skill-studio-modal', onClose);
+  // Version history / backup restore state (Dev #3A)
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [backups, setBackups] = useState<SkillBackupItemDto[]>([]);
+  const [loadingBackups, setLoadingBackups] = useState(false);
+  const [selectedBackupId, setSelectedBackupId] = useState<string | null>(null);
+  const [backupDiff, setBackupDiff] = useState<SkillBackupDiffResponse | null>(null);
+  const [loadingDiff, setLoadingDiff] = useState(false);
+  const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null);
+
+  useModalLayer('skill-studio-modal', onClose, { dialogRef });
+
+  useEffect(() => {
+    if (previewRaw || !validationFocus.current) return;
+    const field = validationFocus.current;
+    validationFocus.current = null;
+    if (field === 'slug') slugInputRef.current?.focus();
+    else if (field === 'description') descInputRef.current?.focus();
+    else targetRef.current?.focus();
+  }, [previewRaw, fieldClass]);
 
   useEffect(() => {
     if (mode !== 'inspect' || !skill) return;
     let active = true;
     setLoadingDetail(true);
+    setHistoryOpen(false);
+    setBackupDiff(null);
+    setSelectedBackupId(null);
     clearAll();
     hubApi
       .getSkillDetail(skill.slug, defaultClient ?? undefined)
@@ -350,10 +378,70 @@ function SkillStudioDialog({
         if (active) setLoadingDetail(false);
       });
 
+    setLoadingBackups(true);
+    hubApi
+      .listSkillBackups(skill.slug)
+      .then((list) => {
+        if (active) setBackups(list);
+      })
+      .catch(() => {
+        if (active) setBackups([]);
+      })
+      .finally(() => {
+        if (active) setLoadingBackups(false);
+      });
+
     return () => {
       active = false;
     };
   }, [clearAll, defaultClient, mode, skill, tx]);
+
+  const handleLoadBackupDiff = async (bk: SkillBackupItemDto) => {
+    if (!skill) return;
+    setSelectedBackupId(bk.backup_id);
+    setLoadingDiff(true);
+    try {
+      const diff = await hubApi.diffSkillBackup(
+        skill.slug,
+        bk.backup_id,
+        bk.clients[0],
+      );
+      setBackupDiff(diff);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tx('加载版本对比失败', 'Failed to load diff'));
+    } finally {
+      setLoadingDiff(false);
+    }
+  };
+
+  const handleRestoreBackup = async (bk: SkillBackupItemDto) => {
+    if (!skill || restoringBackupId) return;
+    setRestoringBackupId(bk.backup_id);
+    try {
+      const res = await hubApi.restoreSkillBackup(skill.slug, {
+        backup_id: bk.backup_id,
+      });
+      const refreshed = await hubApi.getSkillDetail(skill.slug, defaultClient ?? undefined);
+      setDetail(refreshed);
+      setDescription(refreshed.description);
+      setBodyMarkdown(refreshed.body_markdown || refreshed.raw_skill_md);
+      const nextBackups = await hubApi.listSkillBackups(skill.slug).catch(() => []);
+      setBackups(nextBackups);
+      setBackupDiff(null);
+      setSelectedBackupId(null);
+      await onSaved();
+      onNotice(
+        tx(
+          `已恢复技能到备份 ${res.backup_id.slice(0, 16)}（覆盖前已自动留档）`,
+          `Restored backup ${res.backup_id.slice(0, 16)}`,
+        ),
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tx('恢复备份失败', 'Failed to restore backup'));
+    } finally {
+      setRestoringBackupId(null);
+    }
+  };
 
   const applyTemplate = (tpl: SkillTemplatePreset) => {
     setSlug(tpl.slug);
@@ -415,28 +503,22 @@ function SkillStudioDialog({
 
     if (missingSlug || missingDesc || missingTargets) {
       if (previewRaw) setPreviewRaw(false);
-      let firstMsg = '';
+      validationFocus.current = missingSlug ? 'slug' : missingDesc ? 'description' : 'targets';
       if (missingSlug) {
         const msg = tx(
           '请填写有效的英文短横线技能标识（如 api-test-runner）',
           'Enter a valid lowercase hyphenated skill slug',
         );
         triggerError('slug', msg);
-        if (!firstMsg) firstMsg = msg;
       }
       if (missingDesc) {
         const msg = tx('请填写触发条件与功能描述（description）', 'Skill description is required');
         triggerError('description', msg);
-        if (!firstMsg) firstMsg = msg;
       }
       if (missingTargets) {
         const msg = tx('请至少选择一个目标客户端', 'Select at least one target client');
         triggerError('targets', msg);
-        if (!firstMsg) firstMsg = msg;
       }
-      toast.error(firstMsg);
-      if (missingSlug) slugInputRef.current?.focus();
-      else if (missingDesc) descInputRef.current?.focus();
       return;
     }
 
@@ -545,32 +627,38 @@ function SkillStudioDialog({
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
+      initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.14 } }}
       exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
-      className={`fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-3 sm:px-6 ${dark ? 'wf-embedded-dark' : ''}`}
+      className={`wf-dialog-overlay wf-dialog-overlay--centered fixed inset-0 z-[1050] flex items-center justify-center px-3 sm:px-6 ${dark ? 'wf-embedded-dark' : ''}`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <motion.div
+        ref={dialogRef}
         data-testid="skill-studio-modal"
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-label={
           mode === 'create'
             ? tx('新建技能', 'New Skill')
             : tx('技能详情', 'Skill Details')
         }
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        initial={reduceMotion ? false : { opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
-        exit={{ opacity: 0, scale: 0.97, y: 4, transition: FAST_EXIT_TRANSITION }}
-        className="relative flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
+        exit={
+          reduceMotion
+            ? { opacity: 0, transition: FAST_EXIT_TRANSITION }
+            : { opacity: 0, scale: 0.97, y: 4, transition: FAST_EXIT_TRANSITION }
+        }
+        className="wf-dialog wf-dialog--wide relative"
       >
         {/* Pinned Header */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E3E8F0] bg-[#FAFBFD] px-5 py-3.5">
+        <div className="wf-dialog__header flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[#2563EB] text-white shadow-xs">
+            <div className="wf-dialog__mark">
               <FileCode2 className="h-4 w-4" />
             </div>
             <div className="min-w-0">
@@ -596,37 +684,32 @@ function SkillStudioDialog({
               <div className="text-[12px] font-mono text-[#526074] truncate">
                 {`skills/${sanitizeSkillSlug(slug) || slug || 'my-skill'}/SKILL.md`}
               </div>
+              {mode === 'create' && (
+                <div className="text-[11px] text-[#64748B]">
+                  {tx('写好技能说明与规则后，可一键安装到选中的 AI 客户端里直接使用', 'Write skill instructions and sync directly to selected AI clients')}
+                </div>
+              )}
             </div>
           </div>
 
           <div className="shrink-0 flex items-center gap-1.5">
-            <button
-              type="button"
+            <Button
               data-testid="skill-preview-toggle"
+              aria-pressed={previewRaw}
+              leadingIcon={<Code2 />}
+              variant="secondary"
+              size="xs"
               onClick={() => setPreviewRaw((v) => !v)}
-              className={`tactile-press inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[12px] font-semibold ${
-                previewRaw
-                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                  : 'border-[#E3E8F0] bg-white text-[#475569] hover:text-[#0F172A]'
-              }`}
             >
-              <Code2 className="h-3.5 w-3.5" />
-              <span>{previewRaw ? tx('返回表单', 'Form') : tx('预览源码', 'SKILL.md')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={tx('关闭', 'Close')}
-              className="tactile-press rounded-lg p-1.5 text-[#526074] hover:bg-[#F1F4F9] hover:text-[#0F172A]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+              {previewRaw ? tx('返回表单', 'Form') : tx('预览源码', 'SKILL.md')}
+            </Button>
+            <IconButton onClick={onClose} label={tx('关闭', 'Close')} icon={<X />} />
           </div>
         </div>
 
         {/* Flex Form: Scrollable Body + Pinned Footer */}
         <form noValidate onSubmit={handleSave} className="flex flex-1 min-h-0 flex-col overflow-hidden">
-          <div className="flex-1 min-h-0 overflow-y-auto px-5 py-4 space-y-3.5">
+          <div className="wf-dialog__body flex-1 px-4 py-4 space-y-3.5">
             {/* Starter Templates (Create Mode - single compact row) */}
             {mode === 'create' && (
               <div className="flex flex-wrap items-center gap-1.5">
@@ -634,16 +717,16 @@ function SkillStudioDialog({
                   {tx('模板：', 'Templates:')}
                 </span>
                 {OFFICIAL_SKILL_TEMPLATES.map((tpl) => (
-                  <button
+                  <Button
                     key={tpl.id}
-                    type="button"
                     data-testid={`skill-template-${tpl.id}`}
                     onClick={() => applyTemplate(tpl)}
-                    className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11.5px] font-semibold text-[#0F172A] hover:border-[#2563EB] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]"
+                    variant="secondary"
+                    size="xs"
+                    leadingIcon={<Sparkles className="text-[#2563EB]" />}
                   >
-                    <Sparkles className="h-3 w-3 text-[#2563EB]" />
-                    <span>{lang === 'zh' ? tpl.zhLabel : tpl.enLabel}</span>
-                  </button>
+                    {lang === 'zh' ? tpl.zhLabel : tpl.enLabel}
+                  </Button>
                 ))}
               </div>
             )}
@@ -748,17 +831,17 @@ function SkillStudioDialog({
                 <span className="text-[12.5px] font-semibold text-[#334155]">
                   {tx('SKILL.md 源码', 'SKILL.md')}
                 </span>
-                <button
-                  type="button"
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  leadingIcon={<Copy />}
                   onClick={() => {
                     void navigator.clipboard?.writeText(livePreviewSource);
                     onNotice(tx('已复制 SKILL.md 源码', 'Copied SKILL.md source'));
                   }}
-                  className="tactile-press inline-flex items-center gap-1 text-[12px] font-semibold text-[#2563EB] hover:underline"
                 >
-                  <Copy className="h-3 w-3" />
-                  <span>{tx('复制源码', 'Copy')}</span>
-                </button>
+                  {tx('复制源码', 'Copy')}
+                </Button>
               </div>
               <pre className="max-h-[380px] overflow-auto rounded-xl border border-[#CBD5E1] bg-[#0F172A] p-4 text-[12.5px] leading-relaxed text-[#E2E8F0] whitespace-pre-wrap break-words">
                 {livePreviewSource}
@@ -768,44 +851,49 @@ function SkillStudioDialog({
             <>
               {/* Slug + Description Frontmatter Fields */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
-                <label className="sm:col-span-5 space-y-1 block">
-                  <span className="text-[12.5px] font-semibold text-[#0F172A]">
-                    {tx('标识 (slug)', 'Slug')}
-                  </span>
-                  <input
-                    ref={slugInputRef}
-                    type="text"
-                    data-testid="skill-slug-input"
-                    value={slug}
-                    disabled={mode === 'inspect'}
-                    onChange={(e) => {
-                      setSlug(e.target.value);
-                      clearError('slug');
-                    }}
-                    onBlur={() => {
-                      if (mode === 'create' && slug) {
-                        setSlug(sanitizeSkillSlug(slug));
-                      }
-                    }}
-                    placeholder="api-test-runner"
-                    className={fieldClass(
-                      'slug',
-                      'rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 font-mono text-[13px] text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#475569] focus:outline-none',
+                <div className="sm:col-span-5">
+                  <FormField
+                    label={tx('技能代号 (英文短横线)', 'Slug')}
+                    error={errorMessage('slug')}
+                  >
+                    {(attrs) => (
+                      <input
+                        {...attrs}
+                        ref={slugInputRef}
+                        type="text"
+                        data-testid="skill-slug-input"
+                        value={slug}
+                        disabled={mode === 'inspect'}
+                        onChange={(e) => {
+                          setSlug(e.target.value);
+                          clearError('slug');
+                        }}
+                        onBlur={() => {
+                          if (mode === 'create' && slug) {
+                            setSlug(sanitizeSkillSlug(slug));
+                          }
+                        }}
+                        placeholder="api-test-runner"
+                        className={fieldClass('slug', 'wf-input font-mono text-[13px]')}
+                      />
                     )}
-                  />
-                </label>
+                  </FormField>
+                </div>
 
                 <div className="sm:col-span-7 space-y-1">
                   <span className="text-[12.5px] font-semibold text-[#0F172A] block">
                     {tx('目标客户端', 'Targets')}
                   </span>
                   <div
+                    role="group"
+                    aria-label={tx('目标客户端', 'Targets')}
+                    aria-describedby={errorMessage('targets') ? 'skill-studio-target-error' : undefined}
                     className={fieldClass(
                       'targets',
                       'flex flex-wrap items-center gap-1.5 rounded-lg border border-transparent p-1 -m-1 pt-0.5',
                     )}
                   >
-                    {PRIMARY_CLIENT_IDS.map((client) => {
+                    {PRIMARY_CLIENT_IDS.map((client, index) => {
                       const checked = targetClients.includes(client);
                       const brand = CLIENT_BRAND_THEMES[client];
                       return (
@@ -813,7 +901,9 @@ function SkillStudioDialog({
                           key={client}
                           type="button"
                           data-testid={`skill-target-${client}`}
+                          ref={index === 0 ? targetRef : undefined}
                           disabled={isReadonlyInspect}
+                          aria-pressed={checked}
                           onClick={() => toggleTargetClient(client)}
                           className={`tactile-press inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[12px] font-semibold ${
                             checked
@@ -831,35 +921,40 @@ function SkillStudioDialog({
                       );
                     })}
                   </div>
+                  {errorMessage('targets') && (
+                    <p id="skill-studio-target-error" role="alert" className="wf-field__detail">
+                      {errorMessage('targets')}
+                    </p>
+                  )}
                 </div>
               </div>
 
-              <label className="space-y-1 block">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-semibold text-[#0F172A]">
-                    {tx('描述 (description)', 'Description')}
-                  </span>
+              <FormField
+                label={tx('何时触发与用途说明', 'Description')}
+                error={errorMessage('description')}
+                accessory={
                   <span className="text-[11px] text-[#64748B] tabular-nums">
                     {description.length} {tx('字符', 'chars')}
                   </span>
-                </div>
-                <textarea
-                  ref={descInputRef}
-                  rows={2}
-                  data-testid="skill-desc-input"
-                  value={description}
-                  readOnly={isReadonlyInspect}
-                  onChange={(e) => {
-                    setDescription(e.target.value);
-                    clearError('description');
-                  }}
-                  placeholder={tx('触发条件与用途…', 'When to use this skill...')}
-                  className={fieldClass(
-                    'description',
-                    'rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-[13px] text-[#0F172A] read-only:bg-[#F8FAFC] focus:outline-none',
-                  )}
-                />
-              </label>
+                }
+              >
+                {(attrs) => (
+                  <textarea
+                    {...attrs}
+                    ref={descInputRef}
+                    rows={2}
+                    data-testid="skill-desc-input"
+                    value={description}
+                    readOnly={isReadonlyInspect}
+                    onChange={(e) => {
+                      setDescription(e.target.value);
+                      clearError('description');
+                    }}
+                    placeholder={tx('触发条件与用途…', 'When to use this skill...')}
+                    className={fieldClass('description', 'wf-input text-[13px] read-only:bg-[#F8FAFC]')}
+                  />
+                )}
+              </FormField>
 
               <label className="space-y-1 block">
                 <span className="text-[12.5px] font-semibold text-[#0F172A]">
@@ -872,7 +967,7 @@ function SkillStudioDialog({
                   readOnly={isReadonlyInspect}
                   onChange={(e) => setBodyMarkdown(e.target.value)}
                   placeholder={tx('# 执行步骤\n1. ...', '# Steps\n1. ...')}
-                  className="rubber-input w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 font-mono text-[12.5px] leading-relaxed text-[#0F172A] read-only:bg-[#F8FAFC] focus:outline-none"
+                  className="wf-input font-mono text-[12.5px] leading-relaxed read-only:bg-[#F8FAFC]"
                 />
               </label>
 
@@ -886,26 +981,30 @@ function SkillStudioDialog({
                     <Button
                       variant="subtle"
                       size="xs"
+                      aria-expanded={includeExtraFile}
+                      leadingIcon={includeExtraFile ? <X /> : <Plus />}
                       onClick={() => setIncludeExtraFile((v) => !v)}
                     >
-                      {includeExtraFile ? tx('移除', 'Remove') : tx('+ 添加', '+ Add')}
+                      {includeExtraFile ? tx('移除', 'Remove') : tx('添加', 'Add')}
                     </Button>
                   </div>
                   {includeExtraFile && (
                     <div className="space-y-1.5">
                       <input
                         type="text"
+                        aria-label={tx('配套文件路径', 'Companion file path')}
                         value={extraRelPath}
                         onChange={(e) => setExtraRelPath(e.target.value)}
                         placeholder="scripts/run.ps1 / references/spec.md"
-                        className="rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 font-mono text-[12px] focus:outline-none"
+                        className="wf-input font-mono text-[12px]"
                       />
                       <textarea
                         rows={3}
+                        aria-label={tx('配套文件内容', 'Companion file content')}
                         value={extraContent}
                         onChange={(e) => setExtraContent(e.target.value)}
                         placeholder={tx('文件内容…', 'Content...')}
-                        className="rubber-input w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 font-mono text-[12px] focus:outline-none"
+                        className="wf-input font-mono text-[12px]"
                       />
                     </div>
                   )}
@@ -1003,6 +1102,111 @@ function SkillStudioDialog({
                 </div>
               )}
 
+              {/* Version History / Restore Section (Dev #3A) */}
+              {mode === 'inspect' && (
+                <div className="rounded-xl border border-[#E2E8F0] bg-[#FAFBFD] p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-[12.5px] font-semibold text-[#0F172A]">
+                      <Clock className="h-3.5 w-3.5 text-[#2563EB]" />
+                      <span>{tx('历史版本与回滚', 'Version History')}</span>
+                      <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#1D4ED8] tabular-nums">
+                        {backups.length}
+                      </span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setHistoryOpen((v) => !v)}
+                    >
+                      {historyOpen ? tx('收起历史', 'Hide') : tx('查看历史版本', 'History')}
+                    </Button>
+                  </div>
+
+                  {historyOpen && (
+                    <div className="space-y-2 pt-1">
+                      {loadingBackups ? (
+                        <div className="text-[12px] text-[#64748B]">
+                          {tx('正在读取本地备份…', 'Loading backups...')}
+                        </div>
+                      ) : backups.length === 0 ? (
+                        <div className="text-[12px] text-[#64748B]">
+                          {tx('暂无历史备份（编辑或同步后会自动创建快照）。', 'No backups yet; snapshots are saved on edits and syncs.')}
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                          {backups.map((bk) => (
+                            <div
+                              key={bk.backup_id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-2.5 py-2 text-[11.5px]"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 font-mono text-[10.5px] font-semibold text-[#334155]">
+                                    {bk.operation}
+                                  </span>
+                                  <span className="text-[#0F172A] font-medium tabular-nums">
+                                    {formatSkillTimestamp(bk.created_at) ?? bk.created_at}
+                                  </span>
+                                  <span className="text-[#64748B]">
+                                    {bk.clients.map((c) => clientLabel(c)).join(' · ')}
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <Button
+                                  type="button"
+                                  size="xs"
+                                  variant="secondary"
+                                  loading={loadingDiff && selectedBackupId === bk.backup_id}
+                                  onClick={() => void handleLoadBackupDiff(bk)}
+                                >
+                                  {tx('对比', 'Diff')}
+                                </Button>
+                                {!isReadonlyInspect && (
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    variant="primary"
+                                    loading={restoringBackupId === bk.backup_id}
+                                    onClick={() => void handleRestoreBackup(bk)}
+                                  >
+                                    {tx('恢复', 'Restore')}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {backupDiff && (
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px] font-semibold text-[#334155]">
+                            <span>
+                              {tx(
+                                `差异预览 (${clientLabel(backupDiff.client)} · ${backupDiff.changed_files.length} 文件)`,
+                                `Diff (${clientLabel(backupDiff.client)} · ${backupDiff.changed_files.length} files)`,
+                              )}
+                            </span>
+                            <IconButton
+                              variant="ghost"
+                              size="xs"
+                              label={tx('关闭差异预览', 'Close diff preview')}
+                              icon={<X />}
+                              onClick={() => setBackupDiff(null)}
+                            />
+                          </div>
+                          <pre className="max-h-40 overflow-auto rounded-lg bg-[#0F172A] p-2.5 font-mono text-[11px] text-[#E2E8F0] whitespace-pre-wrap break-all">
+                            {backupDiff.unified_diff || tx('SKILL.md 无文本差异', 'No SKILL.md diff')}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Inline Delete Confirmation Panel */}
               {mode === 'inspect' && showDeleteConfirm && (
                 <div
@@ -1019,6 +1223,7 @@ function SkillStudioDialog({
                         <button
                           key={c}
                           type="button"
+                          aria-pressed={active}
                           onClick={() =>
                             setDeleteClients((prev) =>
                               prev.includes(c) ? prev.filter((x) => x !== c) : [...prev, c],
@@ -1073,7 +1278,7 @@ function SkillStudioDialog({
           </div>
 
           {/* Pinned Footer Action Bar */}
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-t border-[#E6EDF7] bg-white px-5 py-2.5">
+          <div className="wf-dialog__footer flex flex-wrap items-center justify-between gap-2">
             <div>
               {mode === 'inspect' && editableInstalledClients.length > 0 && !showDeleteConfirm && (
                 <Button

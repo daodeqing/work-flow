@@ -19,7 +19,6 @@ import {
   Bot,
   Check,
   ChevronsUpDown,
-  ExternalLink,
   Eye,
   EyeOff,
   FileSliders,
@@ -30,17 +29,15 @@ import {
   Languages,
   Lock,
   LogIn,
-  MessageCircle,
   Network,
   PackageOpen,
   Puzzle,
   ServerCog,
   Settings,
   Sprout,
-} from 'lucide-react';
+} from '../assets/work-flow-action-icons';
 import { AppErrorBoundary } from './AppErrorBoundary';
-import { AppUpdateDialog, AppUpdateProvider, useAppUpdate } from './appUpdate';
-import { appUpdateIndicatorState } from './appUpdateModel';
+import { AppUpdateProvider } from './appUpdate';
 import { CoreRuntimeProvider, useCoreRuntime } from './coreRuntime';
 import { CoreUpdateProvider, useCoreUpdate } from './coreUpdate';
 import { EmptyState } from './components/EmptyState';
@@ -51,24 +48,11 @@ import { usePluginNavLayout } from './components/usePluginNavLayout';
 import { setEcpaHostElement } from './embedHost';
 import { I18nProvider, languageOptions, useI18n, type AppLocale } from './i18n';
 import { canOpenAppPage, requestAppNavigation } from './navigation';
-import { AgentsPage } from './pages/AgentsPage';
-import { ApiAccessPage } from './pages/ApiAccessPage';
-import { ConfigPanelPage } from './pages/ConfigPanel';
-import { EasyModePage } from './pages/EasyModePage';
 import { KernelPage } from './pages/Kernel';
-import { OAuthManagementPage } from './pages/ManagementPages';
-import { McpSkillsPage } from './pages/McpSkillsPage';
-import { PluginResourcePage } from './pages/PluginResourcePage';
-import { PluginsPage } from './pages/PluginsPage';
-import { QuotaPage } from './pages/QuotaPage';
 import { CpaConnectionDialog, CpaWorkspaceTarget } from './pages/RemoteCpaPage';
-import { UsageRecordsPage, type UsageTab } from './pages/UsageRecordsPage';
-import { VersionManagementPage } from './pages/VersionManagementPage';
-import { RoutingPage } from './pages/routing/RoutingPage';
+import type { UsageTab } from './pages/UsageRecordsPage';
 import { forgetUpdatedPlugins, pluginUpdateIndicatorState } from './pluginUpdateModel';
 import { initializePrivacyMode, usePrivacyMode } from './privacy';
-import { openExternalUrl } from './services/appSettings';
-import type { AppVersionSeries } from './services/appUpdates';
 import {
   ensureEcpaBrowserMock,
   isEmbeddedBrowserMock,
@@ -124,9 +108,36 @@ export interface EcpaWorkspaceProps {
   renderSkillsWorkbenchView: (ctx: { isDark: boolean }) => ReactNode;
 }
 
-const QQ_CONTACT_URL = 'https://qm.qq.com/q/3queDaIG';
-const DISCORD_SERVER_URL = 'https://discord.gg/PxvX4D9kgs';
-const ConfigManagementPage = lazy(() => import('./pages/configManagement/ConfigManagementPage'));
+const ECPA_ACTIVE_PAGE_STORAGE_KEY = 'wf:ecpa:active-page';
+
+const loadAgentsPage = () => import('./pages/AgentsPage').then((m) => ({ default: m.AgentsPage }));
+const loadApiAccessPage = () => import('./pages/ApiAccessPage').then((m) => ({ default: m.ApiAccessPage }));
+const loadConfigPanelPage = () => import('./pages/ConfigPanel').then((m) => ({ default: m.ConfigPanelPage }));
+const loadConfigManagementPage = () => import('./pages/configManagement/ConfigManagementPage');
+const loadEasyModePage = () => import('./pages/EasyModePage').then((m) => ({ default: m.EasyModePage }));
+const loadOAuthManagementPage = () => import('./pages/ManagementPages').then((m) => ({ default: m.OAuthManagementPage }));
+const loadMcpSkillsPage = () => import('./pages/McpSkillsPage').then((m) => ({ default: m.McpSkillsPage }));
+const loadPluginResourcePage = () => import('./pages/PluginResourcePage').then((m) => ({ default: m.PluginResourcePage }));
+const loadPluginsPage = () => import('./pages/PluginsPage').then((m) => ({ default: m.PluginsPage }));
+const loadQuotaPage = () => import('./pages/QuotaPage').then((m) => ({ default: m.QuotaPage }));
+const loadUsageRecordsPage = () => import('./pages/UsageRecordsPage').then((m) => ({ default: m.UsageRecordsPage }));
+const loadVersionManagementPage = () =>
+  import('./pages/VersionManagementPage').then((m) => ({ default: m.VersionManagementPage }));
+const loadRoutingPage = () => import('./pages/routing/RoutingPage').then((m) => ({ default: m.RoutingPage }));
+
+const AgentsPage = lazy(loadAgentsPage);
+const ApiAccessPage = lazy(loadApiAccessPage);
+const ConfigPanelPage = lazy(loadConfigPanelPage);
+const ConfigManagementPage = lazy(loadConfigManagementPage);
+const EasyModePage = lazy(loadEasyModePage);
+const OAuthManagementPage = lazy(loadOAuthManagementPage);
+const McpSkillsPage = lazy(loadMcpSkillsPage);
+const PluginResourcePage = lazy(loadPluginResourcePage);
+const PluginsPage = lazy(loadPluginsPage);
+const QuotaPage = lazy(loadQuotaPage);
+const UsageRecordsPage = lazy(loadUsageRecordsPage);
+const VersionManagementPage = lazy(loadVersionManagementPage);
+const RoutingPage = lazy(loadRoutingPage);
 
 function HomePage() {
   return <KernelPage view="home" />;
@@ -150,6 +161,46 @@ const pages = [
 
 type PageId = (typeof pages)[number]['id'];
 type AppPageId = PageId | `/plugin-pages/${string}`;
+
+const pagePrefetchers: Partial<Record<PageId, () => Promise<unknown>>> = {
+  easy: loadEasyModePage,
+  api: loadApiAccessPage,
+  oauth: loadOAuthManagementPage,
+  quota: loadQuotaPage,
+  routing: loadRoutingPage,
+  agents: loadAgentsPage,
+  'usage-records': loadUsageRecordsPage,
+  config: loadConfigPanelPage,
+  'config-management': loadConfigManagementPage,
+  versions: loadVersionManagementPage,
+  plugins: loadPluginsPage,
+  'mcp-skills': loadMcpSkillsPage,
+};
+
+const prefetchedPages = new Set<PageId>();
+
+function prefetchEcpaPage(pageId: PageId) {
+  if (prefetchedPages.has(pageId)) return;
+  const loader = pagePrefetchers[pageId];
+  if (!loader) return;
+  prefetchedPages.add(pageId);
+  void loader().catch(() => {
+    prefetchedPages.delete(pageId);
+  });
+}
+
+function readStoredActivePage(): AppPageId {
+  if (typeof window === 'undefined') return 'home';
+  try {
+    const raw = window.sessionStorage.getItem(ECPA_ACTIVE_PAGE_STORAGE_KEY);
+    if (!raw) return 'home';
+    if (isPluginRoute(raw)) return raw as AppPageId;
+    if (pages.some((page) => page.id === raw)) return raw as PageId;
+  } catch {
+    // Ignore sessionStorage errors in restricted environments.
+  }
+  return 'home';
+}
 
 function mapDeepLinkToPageId(page: EcpaDeepLinkPage): PageId {
   switch (page) {
@@ -207,11 +258,10 @@ function EmbeddedAppContent({
 }: EmbeddedAppContentProps) {
   const remote = connection.remoteActive;
   const { locale, setLocale, t } = useI18n();
-  const { info: appUpdateInfo, hasUpdate, processing: appUpdateProcessing } = useAppUpdate();
-  const [appVersionDisplay, setAppVersionDisplay] = useState<AppVersionSeries>('stable');
-  const logoLabel = t(appVersionDisplay === 'stable' ? 'appUpdate.logoShowPreview' : 'appUpdate.logoShowStable');
   const { latest: coreLatest, hasUpdate: coreHasUpdate } = useCoreUpdate();
-  const [active, setActive] = useState<AppPageId>(() => (intent ? mapDeepLinkToPageId(intent.page) : 'home'));
+  const [active, setActive] = useState<AppPageId>(() =>
+    intent ? mapDeepLinkToPageId(intent.page) : readStoredActivePage(),
+  );
   const [mcpSkillsSubTab, setMcpSkillsSubTab] = useState<'ecpa' | 'workflow'>(
     () => intent?.mcpSkillsSubTab ?? 'ecpa',
   );
@@ -278,6 +328,14 @@ function EmbeddedAppContent({
     workspaceRef.current?.scrollTo({ top: 0, left: 0, behavior: 'instant' });
   }, [active]);
 
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(ECPA_ACTIVE_PAGE_STORAGE_KEY, String(active));
+    } catch {
+      // Ignore sessionStorage errors in restricted environments.
+    }
+  }, [active]);
+
   const [languageMenuOpen, setLanguageMenuOpen] = useState(false);
   const [themeMenuOpen, setThemeMenuOpen] = useState(false);
   const [privacyMode, setPrivacyMode] = usePrivacyMode();
@@ -320,14 +378,9 @@ function EmbeddedAppContent({
   const activePage = pages.find((page) => page.id === active);
   const ActivePage = activePage?.component;
   const selectedLanguage = languageOptions.find((option) => option.value === locale) ?? languageOptions[0];
-  const availableUpdateLabel = [
-    hasUpdate ? t('appUpdate.badgeAvailable', { version: appUpdateInfo?.latestVersion ?? '' }) : '',
-    coreHasUpdate
-      ? `${t('kernel.versions.coreCardTitle')}: ${t('kernel.update.available')} ${coreLatest?.version ?? ''}`.trim()
-      : '',
-  ]
-    .filter(Boolean)
-    .join(' · ');
+  const availableUpdateLabel = coreHasUpdate
+    ? `${t('kernel.versions.coreCardTitle')}: ${t('kernel.update.available')} ${coreLatest?.version ?? ''}`.trim()
+    : '';
 
   useEffect(() => {
     if (!canOpenAppPage(active, coreReady)) {
@@ -409,31 +462,15 @@ function EmbeddedAppContent({
     return () => window.removeEventListener('app:navigate', handleNavigate);
   }, [select]);
 
-  const openContact = async () => {
-    try {
-      await openExternalUrl({
-        url: locale === 'zh-CN' ? QQ_CONTACT_URL : DISCORD_SERVER_URL,
-      });
-    } catch (error) {
-      console.error('Failed to open the contact link', error);
-    }
-  };
-
   return (
     <>
       <div className={`app-shell${active === 'easy' ? ' app-shell-easy-mode' : ''}`}>
         {active !== 'easy' ? (
           <aside className="sidebar">
             <div className="sidebar-brand" title={t('app.desktopConsole')}>
-              <button
-                type="button"
-                className="brand-logo-button"
-                aria-label={logoLabel}
-                title={logoLabel}
-                onClick={() => setAppVersionDisplay((current) => (current === 'stable' ? 'preview' : 'stable'))}
-              >
+              <div className="brand-logo-button" aria-hidden="true">
                 <img src="/icon.svg" alt="" className="brand-mark brand-logo" />
-              </button>
+              </div>
               <div className="sidebar-brand-text">
                 <strong>Work Flow</strong>
                 <span>{t('app.desktopConsole')}</span>
@@ -457,7 +494,7 @@ function EmbeddedAppContent({
                 const locked = !canOpenAppPage(page.id, coreReady);
                 const updateIndicator =
                   page.id === 'versions'
-                    ? appUpdateIndicatorState(hasUpdate, coreHasUpdate, appUpdateProcessing)
+                    ? (coreHasUpdate ? 'available' : null)
                     : page.id === 'plugins'
                       ? pluginUpdateIndicatorState(pluginUpdates)
                       : null;
@@ -476,6 +513,8 @@ function EmbeddedAppContent({
                     aria-current={page.id === active ? 'page' : undefined}
                     disabled={locked}
                     title={locked ? `${label} — ${t('app.nav.lockedHint')}` : label}
+                    onPointerEnter={() => prefetchEcpaPage(page.id)}
+                    onFocus={() => prefetchEcpaPage(page.id)}
                     onClick={() => select(page.id)}
                   >
                     <Icon size={16} strokeWidth={1.75} aria-hidden="true" />
@@ -485,16 +524,8 @@ function EmbeddedAppContent({
                     ) : updateIndicator ? (
                       <i
                         className={`nav-update-indicator ${updateIndicator}`}
-                        title={
-                          updateIndicator === 'processing'
-                            ? t('appUpdate.progressTitle')
-                            : updateIndicatorLabel
-                        }
-                        aria-label={
-                          updateIndicator === 'processing'
-                            ? t('appUpdate.progressTitle')
-                            : updateIndicatorLabel
-                        }
+                        title={updateIndicatorLabel}
+                        aria-label={updateIndicatorLabel}
                       />
                     ) : null}
                   </button>
@@ -534,20 +565,12 @@ function EmbeddedAppContent({
                   type="button"
                   className="sidebar-link sidebar-easy-entry"
                   title={t('app.nav.easy')}
+                  onPointerEnter={() => prefetchEcpaPage('easy')}
+                  onFocus={() => prefetchEcpaPage('easy')}
                   onClick={() => select('easy')}
                 >
                   <Sprout size={16} strokeWidth={1.75} aria-hidden="true" />
                   <span>{t('app.nav.easy')}</span>
-                </button>
-                <button
-                  type="button"
-                  className="sidebar-link sidebar-contact"
-                  title={t('app.contact.title')}
-                  onClick={() => void openContact()}
-                >
-                  <MessageCircle size={16} strokeWidth={1.75} aria-hidden="true" />
-                  <span>{t('app.contact.label')}</span>
-                  <ExternalLink size={12} strokeWidth={1.75} aria-hidden="true" />
                 </button>
               </div>
 
@@ -647,62 +670,61 @@ function EmbeddedAppContent({
         <div id="app-workspace" className="workspace" ref={workspaceRef} data-overlay-scrollbars>
           <main className="content" key={`${connection.remoteActive}:${connection.revision}`}>
             <div key={String(active)} className="ecpa-page-stage">
-              {active === 'mcp-skills' ? (
-                <McpSkillsPage
-                  subTab={mcpSkillsSubTab}
-                  onSubTabChange={setMcpSkillsSubTab}
-                  isDark={isDark}
-                  renderSkillsWorkbenchView={renderSkillsWorkbenchView}
-                />
-              ) : active === 'config-management' && configManagementAvailable ? (
-                <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
+              <Suspense fallback={<p role="status">{t('common.loading')}</p>}>
+                {active === 'mcp-skills' ? (
+                  <McpSkillsPage
+                    subTab={mcpSkillsSubTab}
+                    onSubTabChange={setMcpSkillsSubTab}
+                    isDark={isDark}
+                    renderSkillsWorkbenchView={renderSkillsWorkbenchView}
+                  />
+                ) : active === 'config-management' && configManagementAvailable ? (
                   <ConfigManagementPage
                     revision={connection.revision}
                     remote={remote || connection.remoteSelected || connection.needsRepair}
                     preview={browserMockEnabled}
                     reconnect={() => openConnection(connection.endpoint ?? '')}
                   />
-                </Suspense>
-              ) : connection.needsRepair ? (
-                <p role="alert">{t('remote.error.profileInvalid')}</p>
-              ) : !canOpenAppPage(active, coreReady) ? (
-                <CoreLockedPage />
-              ) : pluginEntry ? (
-                <PluginResourcePage key={pluginEntry.route} entry={pluginEntry} reloadToken={pluginReload} />
-              ) : ActivePage ? (
-                active === 'easy' ? (
-                  <EasyModePage
-                    onExit={() => select('home')}
-                    theme={theme}
-                    setTheme={setTheme}
-                    locale={locale}
-                    setLocale={handleSelectLocale}
-                  />
-                ) : active === 'versions' ? (
-                  <VersionManagementPage displaySeries={appVersionDisplay} />
-                ) : ActivePage === PluginsPage ? (
-                  <PluginsPage
-                    discoveredPlugins={installedPluginList}
-                    discoveredUpdates={pluginUpdates}
-                    onPluginUpdatesResolved={forgetUpdatedPlugins}
-                  />
-                ) : ActivePage === UsageRecordsPage ? (
-                  <UsageRecordsPage
-                    subTab={usageNavigation?.tab}
-                    subTabRequestKey={usageNavigation?.key}
-                    onConsumeSubTab={handleConsumeUsageSubTab}
-                  />
-                ) : (
-                  <ActivePage />
-                )
-              ) : null}
+                ) : connection.needsRepair ? (
+                  <p role="alert">{t('remote.error.profileInvalid')}</p>
+                ) : !canOpenAppPage(active, coreReady) ? (
+                  <CoreLockedPage />
+                ) : pluginEntry ? (
+                  <PluginResourcePage key={pluginEntry.route} entry={pluginEntry} reloadToken={pluginReload} />
+                ) : ActivePage ? (
+                  active === 'easy' ? (
+                    <EasyModePage
+                      onExit={() => select('home')}
+                      theme={theme}
+                      setTheme={setTheme}
+                      locale={locale}
+                      setLocale={handleSelectLocale}
+                    />
+                  ) : active === 'versions' ? (
+                    <VersionManagementPage />
+                  ) : ActivePage === PluginsPage ? (
+                    <PluginsPage
+                      discoveredPlugins={installedPluginList}
+                      discoveredUpdates={pluginUpdates}
+                      onPluginUpdatesResolved={forgetUpdatedPlugins}
+                    />
+                  ) : ActivePage === UsageRecordsPage ? (
+                    <UsageRecordsPage
+                      subTab={usageNavigation?.tab}
+                      subTabRequestKey={usageNavigation?.key}
+                      onConsumeSubTab={handleConsumeUsageSubTab}
+                    />
+                  ) : (
+                    <ActivePage />
+                  )
+                ) : null}
+              </Suspense>
             </div>
           </main>
         </div>
       </div>
 
       <WorkspaceScrollbars viewportRef={workspaceRef} viewportId="app-workspace" />
-      <AppUpdateDialog />
     </>
   );
 }
@@ -794,7 +816,7 @@ function EmbeddedShell({
 
   return (
     <>
-      <AppUpdateProvider enabled={!connection.remoteActive && !browserMockEnabled}>
+      <AppUpdateProvider enabled={false}>
         <CoreRuntimeProvider targetRevision={connection.remoteActive ? connection.revision : undefined}>
           <CoreUpdateProvider enabled={!connection.remoteActive && !browserMockEnabled}>
             <CpaWorkspaceTarget connection={connection} openConnection={openConnection} onChange={setConnection}>
@@ -904,7 +926,7 @@ export function EcpaWorkspace(props: EcpaWorkspaceProps): JSX.Element {
         </I18nProvider>
       ) : (
         <div className="ecpa-embed-loading" role="status">
-          Loading Work Flow…
+          {props.lang === 'zh' ? '正在加载 AI 模型代理…' : 'Loading AI Proxy…'}
         </div>
       )}
     </div>

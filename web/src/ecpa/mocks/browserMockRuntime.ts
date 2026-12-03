@@ -1833,6 +1833,27 @@ export function createBrowserMockRuntime(
         if (!readString(payload.model).trim()) throw new Error('Select a model first');
         return { firstTokenLatencyMs: 184, responseLatencyMs: 642 };
       }
+      case 'probe_routing_test': {
+        if (!state.coreStatus.ready) throw new Error('Browser Mock: the core is not ready');
+        const req = asObject(payload.request);
+        const model = readString(req.model).trim() || 'gpt-5.2-codex';
+        const requestId = `mock-route-test-${Date.now()}`;
+        return {
+          requestId,
+          requestedModel: model,
+          ok: true,
+          httpStatus: 200,
+          latencyMs: 245,
+          failureStage: null,
+          errorMessage: null,
+          responseModel: model,
+          matchedUsageEvent: true,
+          resolvedProvider: 'codex',
+          resolvedAccount: 'Codex Mock Account',
+          resolvedModel: model,
+          attemptsCount: 1,
+        };
+      }
 
       case 'get_acp_status': return clone(acp);
       case 'set_acp_upstream_enabled': {
@@ -2059,6 +2080,46 @@ export function createBrowserMockRuntime(
           page,
           pageSize,
           totalPages: Math.max(1, Math.ceil(events.length / pageSize)),
+        };
+      }
+      case 'get_usage_request_trace': {
+        const reqId = readString(payload.requestId).trim();
+        const matches = state.usageEvents.filter((item) => (item.request_id ?? '').trim() === reqId);
+        return {
+          requestId: reqId,
+          found: matches.length > 0,
+          traceKind: matches.length > 1 ? 'retry_failover' : 'single_attempt',
+          summary: matches.length > 0 ? `Matched ${matches.length} mock attempt(s)` : 'Not found in Browser Mock',
+          totalAttempts: matches.length,
+          finalStatus: matches.length === 0 ? 'not_found' : matches[matches.length - 1].failed ? 'failed' : 'success',
+          finalProvider: matches[matches.length - 1]?.provider ?? null,
+          finalAccount: matches[matches.length - 1]?.source_display ?? null,
+          finalModel: matches[matches.length - 1]?.response_model || matches[matches.length - 1]?.model || null,
+          totalLatencyMs: matches.reduce((s, r) => s + r.latency_ms, 0),
+          attempts: matches.map((rec, idx) => ({
+            id: rec.id,
+            timestamp: rec.timestamp,
+            timestampMs: Date.parse(rec.timestamp) || 0,
+            provider: rec.provider,
+            source: rec.source,
+            sourceDisplay: rec.source_display,
+            authIndex: rec.auth_index ?? '',
+            authType: rec.auth_type ?? '',
+            requestedModel: rec.alias || rec.model,
+            resolvedModel: rec.model,
+            responseModel: rec.response_model ?? '',
+            endpoint: rec.endpoint,
+            latencyMs: rec.latency_ms,
+            ttftMs: rec.ttft_ms,
+            failed: rec.failed,
+            canceled: rec.canceled,
+            failureStatus: rec.failure_status,
+            failureBody: rec.failure_body,
+            failureReason: rec.failed ? (rec.failure_body || '原因未知（代理未上报）') : null,
+            switchReason: idx > 0 ? 'Retry switch' : null,
+            totalTokens: rec.tokens.total_tokens,
+            cost: (rec as { cost?: { total?: number } }).cost?.total ?? null,
+          })),
         };
       }
       case 'get_usage_pricing': {

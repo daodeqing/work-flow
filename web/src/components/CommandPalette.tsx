@@ -1,26 +1,30 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
   Activity,
   ArrowRight,
-  Bot,
+  ChevronRight,
   Copy,
   FileCode2,
   FileText,
   FolderKanban,
   Lightbulb,
+  Network,
   Plus,
   Radar,
   Scissors,
   Search,
+  SearchX,
   Sparkles,
   X,
-} from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+} from '../assets/work-flow-action-icons';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { hubApi } from '../api/client';
-import { OssAccountTreeIcon } from '../assets/oss-icons';
+import { intelligenceApi } from '../api/intelligence';
 import type { EcpaNavigationIntent } from '../ecpa/EcpaWorkspace';
 import { useI18n } from '../i18n';
-import type { ManagedSkillItemDto, PrimaryClient, ProjectDto } from '../types/api';
+import type { ManagedSkillItemDto, PrimaryClient, ProjectDto, WorkModeProfileDto } from '../types/api';
+import { Button, IconButton } from './ui/Button';
+import { EmptyState } from './ui/EmptyState';
 import { useModalLayer } from './ui/modalStack';
 import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
@@ -55,8 +59,7 @@ interface CommandPaletteProps {
   onSelectProject: (project: ProjectDto) => void;
   onOpenDiscovery: () => void;
   onOpenAdvisorDrawer?: () => void;
-  onOpenMiniHud?: () => void;
-  onIdeasChanged: () => void;
+  onOpenQuickIdea?: () => void;
   onNotice: (msg: string) => void;
 }
 
@@ -74,8 +77,7 @@ export function CommandPalette({
   onSelectProject,
   onOpenDiscovery,
   onOpenAdvisorDrawer,
-  onOpenMiniHud,
-  onIdeasChanged,
+  onOpenQuickIdea,
   onNotice,
 }: CommandPaletteProps) {
   return (
@@ -95,8 +97,7 @@ export function CommandPalette({
           onSelectProject={onSelectProject}
           onOpenDiscovery={onOpenDiscovery}
           onOpenAdvisorDrawer={onOpenAdvisorDrawer}
-          onOpenMiniHud={onOpenMiniHud}
-          onIdeasChanged={onIdeasChanged}
+          onOpenQuickIdea={onOpenQuickIdea}
           onNotice={onNotice}
         />
       )}
@@ -117,32 +118,34 @@ function CommandPaletteModal({
   onSelectProject,
   onOpenDiscovery,
   onOpenAdvisorDrawer,
-  onOpenMiniHud,
-  onIdeasChanged,
+  onOpenQuickIdea,
   onNotice,
 }: Omit<CommandPaletteProps, 'open'>) {
   const { tx, statusLabel } = useI18n();
+  const reduceMotion = useReducedMotion();
   const [query, setQuery] = useState('');
-  const [captureMode, setCaptureMode] = useState(false);
-  const [ideaContent, setIdeaContent] = useState('');
-  const [ideaProjectId, setIdeaProjectId] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [workModes, setWorkModes] = useState<WorkModeProfileDto[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const captureRef = useRef<HTMLTextAreaElement>(null);
   const itemRefs = useRef<(HTMLElement | null)[]>([]);
+  const resultsId = useId();
 
   useEffect(() => {
-    if (captureMode) {
-      captureRef.current?.focus();
-    } else {
-      searchRef.current?.focus();
-    }
-  }, [captureMode]);
+    let mounted = true;
+    void intelligenceApi
+      .listWorkModes()
+      .then((modes) => {
+        if (mounted) setWorkModes(modes);
+      })
+      .catch(() => undefined);
+    return () => {
+      mounted = false;
+    };
+  }, []);
 
-  useModalLayer('command-palette', onClose);
+  useModalLayer('command-palette', onClose, { dialogRef, initialFocusRef: searchRef });
 
   const items = useMemo<PaletteItem[]>(() => {
     const rawList: Omit<PaletteItem, 'searchText'>[] = [
@@ -164,7 +167,7 @@ function CommandPaletteModal({
       },
       {
         id: 'edit-chatgpt-instructions',
-        label: tx('ChatGPT 指令', 'ChatGPT Rules'),
+        label: tx('Codex 个人规则', 'Codex Rules'),
         detail: '~/.codex/AGENTS.md',
         kind: 'action',
         run: () => {
@@ -180,7 +183,7 @@ function CommandPaletteModal({
       },
       {
         id: 'edit-antigravity-instructions',
-        label: tx('Antigravity 指令', 'Antigravity Rules'),
+        label: tx('Antigravity 个人规则', 'Antigravity Rules'),
         detail: '~/.gemini/GEMINI.md',
         kind: 'action',
         run: () => {
@@ -196,7 +199,7 @@ function CommandPaletteModal({
       },
       {
         id: 'edit-claude-instructions',
-        label: tx('Claude 指令', 'Claude Rules'),
+        label: tx('Claude 个人规则', 'Claude Rules'),
         detail: '~/.claude/CLAUDE.md',
         kind: 'action',
         run: () => {
@@ -212,8 +215,8 @@ function CommandPaletteModal({
       },
       {
         id: 'discover-projects',
-        label: tx('扫描项目', 'Discover Projects'),
-        detail: tx('本地工程', 'Local workspaces'),
+        label: tx('扫描本地项目', 'Discover Projects'),
+        detail: tx('扫描本机 AI 会话与代码目录', 'Scan local AI sessions & repos'),
         kind: 'action',
         run: () => {
           onClose();
@@ -223,17 +226,17 @@ function CommandPaletteModal({
       {
         id: 'capture-idea',
         label: tx('闪记灵感', 'Capture Idea'),
-        detail: tx('快速记录', 'Quick note'),
+        detail: tx('随手记下想法并可稍后转为项目 (Ctrl+I)', 'Quick note for later incubation (Ctrl+I)'),
         kind: 'action',
         run: () => {
-          setCaptureMode(true);
-          setErrorMsg(null);
+          onClose();
+          onOpenQuickIdea?.();
         },
       },
       {
         id: 'open-advisor-tab',
         label: tx('AI 参谋工作台', 'AI Advisor View'),
-        detail: tx('习惯 · 技能口碑 · 指令审计 · 复盘', 'Habits, Skills, Rules, Retro'),
+        detail: tx('工作流 · 习惯 · 技能体检 · 规则对齐', 'Workflows, Habits, Skills, Rules'),
         kind: 'nav',
         run: () => {
           onClose();
@@ -242,7 +245,7 @@ function CommandPaletteModal({
       },
       {
         id: 'open-advisor-drawer',
-        label: tx('AI 只读参谋抽屉', 'AI Advisor Drawer'),
+        label: tx('AI 助手抽屉', 'AI Advisor Drawer'),
         detail: 'Ctrl+J',
         kind: 'action',
         run: () => {
@@ -250,47 +253,58 @@ function CommandPaletteModal({
           onOpenAdvisorDrawer?.();
         },
       },
-      {
-        id: 'open-mini-hud',
-        label: tx('迷你控制台 HUD', 'Mini HUD'),
-        detail: 'Ctrl+Shift+Space',
-        kind: 'action',
-        run: () => {
-          onClose();
-          onOpenMiniHud?.();
-        },
-      },
     ];
+
+    for (const mode of workModes) {
+      rawList.push({
+        id: `work-mode-${mode.id}`,
+        label: `${tx('切换工作模式', 'Switch Work Mode')}: ${mode.name}`,
+        detail:
+          [mode.preferred_model_id || mode.preferred_backend_id, mode.is_active ? tx('当前启用', 'Active') : '']
+            .filter(Boolean)
+            .join(' · ') || tx('工作模式配置', 'Work mode preset'),
+        kind: 'action',
+        run: async () => {
+          try {
+            await intelligenceApi.activateWorkMode(mode.id);
+            onNotice(tx(`已切换工作模式：${mode.name}`, `Activated work mode: ${mode.name}`));
+          } catch (err) {
+            onNotice(err instanceof Error ? err.message : tx('切换工作模式失败', 'Failed to switch work mode'));
+          }
+          onClose();
+        },
+      });
+    }
 
     if (activeProject) {
       rawList.push(
         {
           id: 'copy-capsule',
-          label: `${tx('复制胶囊', 'Copy Capsule')}: ${activeProject.name}`,
-          detail: tx('上下文胶囊', 'Handoff capsule'),
+          label: `${tx('复制交接摘要', 'Copy Handoff')}: ${activeProject.name}`,
+          detail: tx('生成当前项目状态摘要，方便贴给其他 AI 接手', 'Summary for handing off to another AI'),
           kind: 'action',
           run: async () => {
             try {
               const res = await hubApi.getProjectCapsule(activeProject.id);
               await navigator.clipboard?.writeText(res.capsule_text).catch(() => undefined);
-              onNotice(tx(`已复制胶囊（${res.line_count} 行）`, `Copied capsule (${res.line_count} lines)`));
+              onNotice(tx(`已复制交接摘要（${res.line_count} 行）`, `Copied handoff (${res.line_count} lines)`));
             } catch (err) {
-              onNotice(err instanceof Error ? err.message : tx('复制胶囊失败', 'Failed to copy capsule'));
+              onNotice(err instanceof Error ? err.message : tx('复制交接摘要失败', 'Failed to copy handoff'));
             }
             onClose();
           },
         },
         {
           id: 'slim-context',
-          label: `${tx('归档上下文', 'Slim Context')}: ${activeProject.name}`,
-          detail: 'STATUS.md / MEMORY.md',
+          label: `${tx('精简记忆文件', 'Slim Memory')}: ${activeProject.name}`,
+          detail: tx('整理 STATUS.md / MEMORY.md，减少冗余上下文', 'Trim redundant entries in STATUS.md / MEMORY.md'),
           kind: 'action',
           run: async () => {
             try {
               const res = await hubApi.slimContext(activeProject.id, false);
-              onNotice(tx(`已归档 ${res.archived_entries} 条历史`, `Archived ${res.archived_entries} entries`));
+              onNotice(tx(`已精简归档 ${res.archived_entries} 条历史`, `Archived ${res.archived_entries} entries`));
             } catch (err) {
-              onNotice(err instanceof Error ? err.message : tx('瘦身归档失败', 'Slimming failed'));
+              onNotice(err instanceof Error ? err.message : tx('精简记忆失败', 'Slimming failed'));
             }
             onClose();
           },
@@ -337,7 +351,7 @@ function CommandPaletteModal({
       { tab: 'analytics', label: tx('总览', 'Overview') },
       { tab: 'board', label: tx('项目', 'Projects') },
       { tab: 'ideas', label: tx('灵感', 'Ideas') },
-      { tab: 'ecpa', label: 'EasyCLIProxyAPI', detail: tx('代理、用量、技能与会话控制台', 'Proxy, usage, skills & sessions console') },
+      { tab: 'ecpa', label: tx('AI 模型代理', 'AI Proxy'), detail: tx('大模型接口、用量统计与统一调度', 'Model APIs, usage stats & routing') },
       { tab: 'settings', label: tx('设置', 'Settings') },
     ];
     for (const nav of navTargets) {
@@ -362,19 +376,19 @@ function CommandPaletteModal({
       {
         id: 'nav-usage',
         label: tx('用量统计', 'Usage'),
-        detail: 'EasyCLIProxyAPI · Usage',
+        detail: tx('AI 模型代理 · 用量统计', 'AI Proxy · Usage'),
         intent: { page: 'usage', usageSubTab: 'overview' },
       },
       {
         id: 'nav-sync',
         label: tx('技能与指令', 'Skills & Instructions'),
-        detail: 'EasyCLIProxyAPI · Work Flow',
+        detail: tx('AI 模型代理 · 跨端同步', 'AI Proxy · Work Flow'),
         intent: { page: 'mcp-skills', mcpSkillsSubTab: 'workflow' },
       },
       {
         id: 'nav-sessions',
         label: tx('Agent 使用记录', 'Agent Sessions'),
-        detail: 'EasyCLIProxyAPI · Usage',
+        detail: tx('AI 模型代理 · 使用记录', 'AI Proxy · Usage'),
         intent: { page: 'usage', usageSubTab: 'agent-usage' },
       },
     ];
@@ -397,7 +411,7 @@ function CommandPaletteModal({
 
     const list: PaletteItem[] = rawList.map((entry) => ({
       ...entry,
-      searchText: `${entry.id} ${entry.label} ${entry.detail}`.toLowerCase(),
+      searchText: `${entry.id} ${entry.label} ${entry.detail}${entry.id === 'nav-ecpa' ? ' ecpa easycliproxyapi' : ''}`.toLowerCase(),
     }));
 
     const q = query.trim().toLowerCase();
@@ -415,7 +429,7 @@ function CommandPaletteModal({
     onOpenAdvisorDrawer,
     onOpenClientInstructions,
     onOpenDiscovery,
-    onOpenMiniHud,
+    onOpenQuickIdea,
     onOpenSkillCreator,
     onSelectProject,
     projects,
@@ -423,24 +437,26 @@ function CommandPaletteModal({
     skills,
     statusLabel,
     tx,
+    workModes,
   ]);
 
   const clampedIdx = items.length === 0 ? 0 : Math.min(activeIdx, items.length - 1);
 
   useEffect(() => {
     itemRefs.current[clampedIdx]?.scrollIntoView({ block: 'nearest' });
-  }, [clampedIdx]);
+  }, [clampedIdx, items]);
 
   const handleInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (items.length > 0) {
-        setActiveIdx((prev) => (prev + 1) % items.length);
+        setActiveIdx((clampedIdx + 1) % items.length);
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (items.length > 0) {
-        setActiveIdx((prev) => (prev - 1 + items.length) % items.length);
+        setActiveIdx((clampedIdx - 1 + items.length) % items.length);
       }
     } else if (e.key === 'Enter' && items.length > 0) {
       e.preventDefault();
@@ -448,37 +464,12 @@ function CommandPaletteModal({
     }
   };
 
-  const handleCaptureSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = ideaContent.trim();
-    if (!trimmed) {
-      setErrorMsg(tx('请输入灵感内容', 'Enter idea content first'));
-      return;
-    }
-    setSubmitting(true);
-    setErrorMsg(null);
-    try {
-      await hubApi.createIdea({
-        content: trimmed,
-        project_id: ideaProjectId || null,
-        source: 'palette',
-      });
-      onIdeasChanged();
-      onNotice(tx('灵感已闪记', 'Idea captured'));
-      onClose();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('保存灵感失败', 'Failed to capture idea'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   return (
     <motion.div
-      initial={{ opacity: 0 }}
+      initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.14 } }}
       exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
-      className="fixed inset-0 z-[1050] flex items-start justify-center bg-[#0F172A]/45 px-4 pt-16 sm:pt-24"
+      className="wf-dialog-overlay fixed inset-0 z-[1050] flex items-start justify-center px-3 sm:px-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
@@ -486,113 +477,80 @@ function CommandPaletteModal({
       }}
     >
       <motion.div
+        ref={dialogRef}
         data-testid="command-palette"
         role="dialog"
         aria-modal="true"
         aria-label={tx('命令面板', 'Command palette')}
-        initial={{ opacity: 0, scale: 0.96, y: -8 }}
+        tabIndex={-1}
+        initial={reduceMotion ? false : { opacity: 0, scale: 0.96, y: -8 }}
         animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
-        exit={{ opacity: 0, scale: 0.97, y: -4, transition: FAST_EXIT_TRANSITION }}
-        className="w-full max-w-xl rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_60px_-16px_rgb(15_23_42/0.25)] overflow-hidden"
+        exit={
+          reduceMotion
+            ? { opacity: 0, transition: FAST_EXIT_TRANSITION }
+            : { opacity: 0, scale: 0.97, y: -4, transition: FAST_EXIT_TRANSITION }
+        }
+        className="wf-dialog wf-palette"
       >
-        <div className="flex items-center gap-2.5 border-b border-[#E3E8F0] px-4 py-3.5">
-          <Search className="h-4 w-4 shrink-0 text-[#2563EB]" />
-          <input
-            ref={searchRef}
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setActiveIdx(0);
-            }}
-            onKeyDown={handleInputKeyDown}
-            placeholder={tx('搜索项目、技能或命令…', 'Search...')}
-            className="min-w-0 flex-1 bg-transparent text-[14.5px] text-[#0F172A] placeholder:text-[#526074] focus:outline-none"
-          />
-          <button
-            type="button"
-            data-testid="palette-capture-idea"
-            onClick={() => {
-              setCaptureMode((prev) => !prev);
-              setErrorMsg(null);
-            }}
-            className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[12.5px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE]"
-          >
-            <Lightbulb className="h-3.5 w-3.5" />
-            <span>{tx('闪记灵感', 'Capture Idea')}</span>
-          </button>
-          <button
-            type="button"
+        <div className="wf-dialog__header wf-palette__header">
+          <div className="wf-field-icon">
+            <Search aria-hidden="true" />
+            <input
+              ref={searchRef}
+              type="text"
+              role="combobox"
+              aria-label={tx('搜索项目、技能或命令', 'Search projects, skills or commands')}
+              aria-autocomplete="list"
+              aria-controls={resultsId}
+              aria-expanded={true}
+              aria-activedescendant={items.length ? resultsId + '-option-' + clampedIdx : undefined}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveIdx(0);
+              }}
+              onKeyDown={handleInputKeyDown}
+              placeholder={tx('搜索项目、技能或命令…', 'Search...')}
+              className="wf-input"
+            />
+          </div>
+          {onOpenQuickIdea && (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="wf-palette__capture"
+              data-testid="palette-capture-idea"
+              leadingIcon={<Lightbulb />}
+              onClick={() => {
+                onClose();
+                onOpenQuickIdea();
+              }}
+            >
+              {tx('闪记灵感', 'Capture Idea')}
+            </Button>
+          )}
+          <IconButton
             onClick={onClose}
-            aria-label={tx('关闭', 'Close')}
-            className="tactile-press rounded-lg p-1.5 text-[#526074] hover:bg-[#F1F4F9] hover:text-[#0F172A]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+            label={tx('关闭', 'Close')}
+            icon={<X />}
+            className="wf-palette__close"
+          />
         </div>
 
-        {captureMode && (
-          <form
-            onSubmit={handleCaptureSubmit}
-            className="border-b border-[#E3E8F0] bg-[#F8FAFC] p-4 space-y-3"
+        <div className="wf-dialog__body">
+          <div
+            id={resultsId}
+            role="listbox"
+            aria-label={tx('搜索结果', 'Search results')}
+            className="wf-palette__results"
           >
-            <textarea
-              ref={captureRef}
-              data-testid="quick-capture-input"
-              rows={2}
-              value={ideaContent}
-              onChange={(e) => setIdeaContent(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  if (ideaContent.trim() && !submitting) {
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }
-              }}
-              placeholder={tx('写下你的灵感…', 'Write your idea...')}
-              className="rubber-input w-full resize-y rounded-lg border border-[#D6DCE6] bg-white px-3 py-2 text-[14px] text-[#0F172A] placeholder:text-[#526074] focus:outline-none"
-            />
-            <div className="flex items-center justify-between gap-2">
-              <select
-                aria-label={tx('关联项目', 'Linked project')}
-                value={ideaProjectId}
-                onChange={(e) => setIdeaProjectId(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1.5 text-[13px] text-[#0F172A] sm:max-w-xs focus:border-[#2563EB] focus:outline-none"
-              >
-                <option value="">{tx('通用', 'General')}</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                data-testid="quick-capture-submit"
-                disabled={!ideaContent.trim() || submitting}
-                className="tactile-press shrink-0 rounded-lg border border-[#1D4ED8] bg-[#2563EB] px-4 py-1.5 text-[13px] font-semibold text-white shadow-[var(--shadow-btn-primary)] hover:bg-[#1D4ED8] disabled:pointer-events-none disabled:bg-[#E5E9F0] disabled:border-[#D8DEE8] disabled:text-[#64748B] disabled:shadow-none"
-              >
-                {submitting ? tx('保存中…', 'Saving...') : tx('保存', 'Save')}
-              </button>
-            </div>
-            {errorMsg && (
-              <div className="text-[13px] text-[#BE123C]">{errorMsg}</div>
-            )}
-          </form>
-        )}
-
-        <div role="listbox" className="max-h-80 overflow-y-auto divide-y divide-[#EEF2F7]">
-          {items.length === 0 ? (
-            <div className="px-4 py-7 text-center text-[13px] text-[#64748B]">
-              {tx('无匹配结果', 'No results')}
-            </div>
-          ) : (
-            items.map((item, idx) => {
+            {items.map((item, idx) => {
               const selected = idx === clampedIdx;
               return (
                 <div
                   key={item.id}
+                  id={resultsId + '-option-' + idx}
+                  data-testid={`palette-item-${item.id}`}
                   ref={(el) => {
                     itemRefs.current[idx] = el;
                   }}
@@ -602,16 +560,8 @@ function CommandPaletteModal({
                   title={`${item.label} — ${item.detail}`}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => void item.run()}
-                  className={`relative w-full cursor-pointer flex items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-100 ${
-                    selected ? 'bg-[#EFF6FF]/90' : 'bg-white hover:bg-[#F8FAFD]'
-                  }`}
+                  className="wf-palette__option"
                 >
-                  <span
-                    aria-hidden="true"
-                    className={`absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-gradient-to-b from-[#2563EB] to-[#06B6D4] transition-[opacity,transform] duration-100 ease-out ${
-                      selected ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-50'
-                    }`}
-                  />
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     {item.id === 'create-skill' ? (
                       <Plus className="h-4 w-4 shrink-0 text-[#2563EB]" />
@@ -630,7 +580,7 @@ function CommandPaletteModal({
                     ) : item.kind === 'project' ? (
                       <FolderKanban className="h-4 w-4 shrink-0 text-[#2563EB]" />
                     ) : item.id === 'nav-ecpa' ? (
-                      <OssAccountTreeIcon className="h-4 w-4 shrink-0 text-[#0F172A]" />
+                      <Network className="h-4 w-4 shrink-0 text-[#0F172A]" />
                     ) : item.id === 'nav-sync' ? (
                       <Sparkles className="h-4 w-4 shrink-0 text-[#2563EB]" />
                     ) : item.id === 'nav-usage' ? (
@@ -649,29 +599,37 @@ function CommandPaletteModal({
                       </div>
                     </div>
                   </div>
+                  <ChevronRight aria-hidden="true" className="wf-palette__indicator" />
                 </div>
               );
-            })
+            })}
+          </div>
+          {items.length === 0 && (
+            <EmptyState
+              title={tx('无匹配结果', 'No results')}
+              description={tx('试试更短的关键词。', 'Try a shorter search term.')}
+              icon={<SearchX size={16} />}
+            />
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#E6EDF7] bg-[#F8FAFD] px-3.5 py-2 text-[12px] text-[#64748B]">
+        <div className="wf-dialog__footer flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#475569]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F172A]">
+              <kbd className="wf-palette__key">
                 ↑↓
               </kbd>
               <span>{tx('切换', 'Navigate')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F172A]">
+              <kbd className="wf-palette__key">
                 ↵
               </kbd>
               <span>{tx('执行', 'Run')}</span>
             </span>
           </div>
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F172A]">
+            <kbd className="wf-palette__key">
               Esc
             </kbd>
             <span>{tx('关闭', 'Close')}</span>

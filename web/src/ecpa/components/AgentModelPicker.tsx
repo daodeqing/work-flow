@@ -9,7 +9,7 @@ import {
   useState,
   type KeyboardEvent,
 } from 'react';
-import { Check, ChevronDown, LoaderCircle, RefreshCw, Search, X } from 'lucide-react';
+import { Check, ChevronDown, LoaderCircle, RefreshCw, Search, X } from '../../assets/work-flow-action-icons';
 import {
   agentModelAlias,
   filterAgentModels,

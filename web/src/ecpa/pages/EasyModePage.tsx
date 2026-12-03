@@ -21,7 +21,7 @@ import {
   LoaderCircle,
   RefreshCw,
   X,
-} from "lucide-react";
+} from "../../assets/work-flow-action-icons";
 import { useI18n, languageOptions, type AppLocale } from "../i18n";
 import type { MessageKey } from "../i18n/resources";
 import { MessageNotice, FloatingNotice, useAppNotice, type NoticeMessage } from "../appNotice";

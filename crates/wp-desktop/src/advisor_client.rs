@@ -148,7 +148,7 @@ fn terminate_pid_tree(pid: u32) {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ImportedClientRecord {
     pub(crate) id: String,
@@ -232,11 +232,11 @@ pub(crate) struct ParsedLocalClient {
     pub(crate) models: Vec<String>,
 }
 
-fn registry_path() -> Result<PathBuf, String> {
+pub(crate) fn registry_path() -> Result<PathBuf, String> {
     Ok(core_base_dir()?.join(REGISTRY_FILE_NAME))
 }
 
-fn load_imported_clients_from(path: &Path) -> Vec<ImportedClientRecord> {
+pub(crate) fn load_imported_clients_from(path: &Path) -> Vec<ImportedClientRecord> {
     let Ok(raw) = fs::read_to_string(path) else {
         return Vec::new();
     };
@@ -252,17 +252,17 @@ fn save_imported_clients_to(path: &Path, items: &[ImportedClientRecord]) -> Resu
     fs::write(path, json).map_err(|e| format!("Failed to write advisor registry: {e}"))
 }
 
-fn is_cli_path_record(rec: &ImportedClientRecord) -> bool {
+pub(crate) fn is_cli_path_record(rec: &ImportedClientRecord) -> bool {
     rec.record_kind.as_deref() == Some(RECORD_KIND_CLI_PATH)
 }
 
-fn clean_display_path(path: &Path) -> String {
+pub(crate) fn clean_display_path(path: &Path) -> String {
     let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let text = canon.to_string_lossy().into_owned();
     text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
 }
 
-fn home_directory() -> Option<PathBuf> {
+pub(crate) fn home_directory() -> Option<PathBuf> {
     #[cfg(windows)]
     {
         std::env::var_os("USERPROFILE")
@@ -291,7 +291,7 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
-fn read_non_empty_str(val: Option<&Value>) -> Option<String> {
+pub(crate) fn read_non_empty_str(val: Option<&Value>) -> Option<String> {
     val.and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -369,30 +369,41 @@ fn normalize_cli_kind(raw: &str) -> Result<&'static str, String> {
     }
 }
 
-fn normalize_reasoning_effort(raw: Option<&str>) -> Option<&'static str> {
-    match raw.map(str::trim).unwrap_or("").to_ascii_lowercase().as_str() {
-        "none" | "off" | "0" => Some("none"),
-        "low" => Some("low"),
-        "medium" | "med" => Some("medium"),
-        "high" => Some("high"),
-        "xhigh" | "extra_high" | "extra-high" => Some("xhigh"),
-        "max" => Some("max"),
-        "" | "auto" | "default" => None,
-        _ => None,
+fn normalize_reasoning_effort(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return None;
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "auto" | "default" => None,
+        "none" | "off" | "0" => Some("none".to_string()),
+        "low" => Some("low".to_string()),
+        "medium" | "med" => Some("medium".to_string()),
+        "high" => Some("high".to_string()),
+        "xhigh" | "extra_high" | "extra-high" => Some("xhigh".to_string()),
+        "max" => Some("max".to_string()),
+        _ => {
+            if trimmed.len() <= 64 && !trimmed.chars().any(char::is_control) {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        }
     }
 }
 
 fn effective_max_tokens_for_reasoning(requested: u32, effort: Option<&str>) -> u32 {
     match effort {
+        Some("minimal") => requested.max(2048),
         Some("low") => requested.max(4096),
         Some("medium") => requested.max(8192),
         Some("high") => requested.max(16384),
-        Some("xhigh") | Some("max") => requested.max(32768),
+        Some("xhigh") | Some("max") | Some("ultra") => requested.max(32768),
         _ => requested,
     }
 }
 
-fn find_in_path(names: &[&str]) -> Option<PathBuf> {
+pub(crate) fn find_in_path(names: &[&str]) -> Option<PathBuf> {
     let path_env = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_env) {
         if dir.as_os_str().is_empty() {
@@ -422,7 +433,43 @@ fn read_codex_cli_path_hint_from_config(codex_dir: &Path) -> Option<PathBuf> {
     p.is_file().then_some(p)
 }
 
-fn discover_cli_binary(cli_kind: &str, custom_override: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn home_cli_binary_candidates(home: &Path, cli_kind: &str) -> Vec<PathBuf> {
+    match cli_kind {
+        "codex" => vec![
+            home.join(".local/bin/codex.exe"),
+            home.join(".local/bin/codex.cmd"),
+            home.join(".local/bin/codex"),
+            home.join(".codex/plugins/.plugin-appserver/codex.exe"),
+            home.join(".codex/plugins/.plugin-appserver/codex"),
+            home.join(".npm-global/bin/codex"),
+        ],
+        "claude" => vec![
+            home.join(".local/bin/claude.exe"),
+            home.join(".local/bin/claude.cmd"),
+            home.join(".local/bin/claude"),
+            home.join(".claude/local/claude.exe"),
+            home.join(".claude/local/claude"),
+            home.join(".claude/local/node_modules/.bin/claude.cmd"),
+            home.join(".npm-global/bin/claude"),
+        ],
+        "gemini" => vec![
+            home.join(".local/bin/gemini.exe"),
+            home.join(".local/bin/gemini.cmd"),
+            home.join(".local/bin/gemini"),
+            home.join(".npm-global/bin/gemini"),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn find_home_cli_binary(home: Option<&Path>, cli_kind: &str) -> Option<PathBuf> {
+    let h = home?;
+    home_cli_binary_candidates(h, cli_kind)
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+pub(crate) fn discover_cli_binary(cli_kind: &str, custom_override: Option<&str>) -> Option<PathBuf> {
     if let Some(raw) = custom_override.map(str::trim).filter(|s| !s.is_empty()) {
         let p = PathBuf::from(raw);
         if p.is_file() {
@@ -480,24 +527,10 @@ fn discover_cli_binary(cli_kind: &str, custom_override: Option<&str>) -> Option<
             }
             if let Some(ref h) = home {
                 let codex_dir = h.join(".codex");
-                candidates.push(
-                    codex_dir
-                        .join("plugins")
-                        .join(".plugin-appserver")
-                        .join("codex.exe"),
-                );
-                candidates.push(
-                    codex_dir
-                        .join("plugins")
-                        .join(".plugin-appserver")
-                        .join("codex"),
-                );
+                candidates.extend(home_cli_binary_candidates(h, "codex"));
                 if let Some(hint) = read_codex_cli_path_hint_from_config(&codex_dir) {
                     candidates.push(hint);
                 }
-                candidates.push(h.join(".local").join("bin").join("codex.exe"));
-                candidates.push(h.join(".local").join("bin").join("codex"));
-                candidates.push(h.join(".npm-global").join("bin").join("codex"));
             }
             if let Some(ref lad) = local_app_data {
                 let openai_codex = lad.join("OpenAI").join("Codex");
@@ -526,18 +559,7 @@ fn discover_cli_binary(cli_kind: &str, custom_override: Option<&str>) -> Option<
         }
         "claude" => {
             if let Some(ref h) = home {
-                candidates.push(h.join(".local").join("bin").join("claude.exe"));
-                candidates.push(h.join(".local").join("bin").join("claude"));
-                candidates.push(h.join(".claude").join("local").join("claude.exe"));
-                candidates.push(h.join(".claude").join("local").join("claude"));
-                candidates.push(
-                    h.join(".claude")
-                        .join("local")
-                        .join("node_modules")
-                        .join(".bin")
-                        .join("claude.cmd"),
-                );
-                candidates.push(h.join(".npm-global").join("bin").join("claude"));
+                candidates.extend(home_cli_binary_candidates(h, "claude"));
             }
             if let Some(ref ad) = app_data {
                 candidates.push(ad.join("npm").join("claude.cmd"));
@@ -558,9 +580,7 @@ fn discover_cli_binary(cli_kind: &str, custom_override: Option<&str>) -> Option<
                 candidates.push(ad.join("npm").join("gemini.exe"));
             }
             if let Some(ref h) = home {
-                candidates.push(h.join(".local").join("bin").join("gemini.exe"));
-                candidates.push(h.join(".local").join("bin").join("gemini"));
-                candidates.push(h.join(".npm-global").join("bin").join("gemini"));
+                candidates.extend(home_cli_binary_candidates(h, "gemini"));
             }
             #[cfg(not(windows))]
             {
@@ -595,7 +615,7 @@ fn extract_visible_codex_catalog_slugs(raw_json: &str, out: &mut Vec<String>, se
     }
 }
 
-fn discover_codex_models_from_dir(codex_dir: Option<&Path>) -> Vec<String> {
+pub(crate) fn discover_codex_models_from_dir(codex_dir: Option<&Path>) -> Vec<String> {
     let mut models = Vec::new();
     let mut seen = HashSet::new();
 
@@ -643,13 +663,10 @@ fn discover_codex_models_from_dir(codex_dir: Option<&Path>) -> Vec<String> {
         extract_visible_codex_catalog_slugs(&embedded_json, &mut models, &mut seen);
     }
 
-    for fallback in ["gpt-5.4", "gpt-5.3-codex", "o3"] {
-        push_unique_model(&mut models, &mut seen, fallback);
-    }
     models
 }
 
-fn discover_claude_models_from_file(settings_path: Option<&Path>) -> Vec<String> {
+pub(crate) fn discover_claude_models_from_file(settings_path: Option<&Path>) -> Vec<String> {
     let mut models = Vec::new();
     let mut seen = HashSet::new();
 
@@ -676,13 +693,10 @@ fn discover_claude_models_from_file(settings_path: Option<&Path>) -> Vec<String>
         }
     }
 
-    for default_m in ["claude-opus-4-6", "claude-sonnet-4-6", "claude-haiku-4-5"] {
-        push_unique_model(&mut models, &mut seen, default_m);
-    }
     models
 }
 
-fn discover_gemini_models_from_file(settings_path: Option<&Path>) -> Vec<String> {
+pub(crate) fn discover_gemini_models_from_file(settings_path: Option<&Path>) -> Vec<String> {
     let mut models = Vec::new();
     let mut seen = HashSet::new();
 
@@ -699,9 +713,6 @@ fn discover_gemini_models_from_file(settings_path: Option<&Path>) -> Vec<String>
         }
     }
 
-    for default_m in ["gemini-2.5-pro", "gemini-2.5-flash"] {
-        push_unique_model(&mut models, &mut seen, default_m);
-    }
     models
 }
 
@@ -720,7 +731,7 @@ fn discover_cli_models(cli_kind: &str) -> Vec<String> {
             let file = home.as_ref().map(|h| h.join(".gemini").join("settings.json"));
             discover_gemini_models_from_file(file.as_deref())
         }
-        _ => vec!["default".to_string()],
+        _ => Vec::new(),
     }
 }
 
@@ -877,9 +888,6 @@ fn parse_normalized_client_value(
                         read_non_empty_str(prov.get("env_key")).and_then(|k| std::env::var(k).ok())
                     })
                     .and_then(|s| resolve_env_placeholder(&s));
-                if models.is_empty() {
-                    push_unique_model(&mut models, &mut seen, "gpt-5.4");
-                }
                 return Ok(ParsedLocalClient {
                     label: label.to_string(),
                     format: format.to_string(),
@@ -914,17 +922,6 @@ fn parse_normalized_client_value(
                 .or_else(|| read_non_empty_str(env_obj.get("ANTHROPIC_API_KEY")))
                 .or_else(|| read_non_empty_str(env_obj.get("OPENAI_API_KEY")))
                 .and_then(|s| resolve_env_placeholder(&s));
-            if models.is_empty() {
-                push_unique_model(
-                    &mut models,
-                    &mut seen,
-                    if is_oai {
-                        "gpt-5.4"
-                    } else {
-                        "claude-sonnet-4-6"
-                    },
-                );
-            }
             return Ok(ParsedLocalClient {
                 label: label.to_string(),
                 format: format.to_string(),
@@ -962,9 +959,6 @@ fn parse_normalized_client_value(
         .or_else(|| read_non_empty_str(val.get("token")))
         .or_else(|| read_non_empty_str(val.get("auth_token")))
         .and_then(|s| resolve_env_placeholder(&s));
-    if models.is_empty() {
-        push_unique_model(&mut models, &mut seen, "default");
-    }
     Ok(ParsedLocalClient {
         label: label.to_string(),
         format: format.to_string(),
@@ -1016,11 +1010,11 @@ fn upstream_reqwest_client(
     }
 }
 
-async fn fetch_ecpa_kernel_models(config: &GuiConfigFile) -> Vec<String> {
+pub(crate) async fn fetch_ecpa_kernel_models(config: &GuiConfigFile) -> Vec<String> {
     if config.port == 0 {
         return Vec::new();
     }
-    let Ok(client) = core_reqwest_client(config, 4) else {
+    let Ok(client) = core_reqwest_client(config, 2) else {
         return Vec::new();
     };
     let origin = managed_core_loopback_origin(config.port);
@@ -1068,7 +1062,7 @@ fn extract_model_ids_from_json(val: &Value) -> Vec<String> {
     out
 }
 
-fn enumerate_oauth_auth_files(config: &GuiConfigFile) -> Vec<(String, String, String)> {
+pub(crate) fn enumerate_oauth_auth_files(config: &GuiConfigFile) -> Vec<(String, String, String)> {
     let Ok(install_dir) = super::core_install_dir() else {
         return Vec::new();
     };
@@ -1104,26 +1098,50 @@ fn enumerate_oauth_auth_files(config: &GuiConfigFile) -> Vec<(String, String, St
     out
 }
 
-fn list_cli_backends(records: &[ImportedClientRecord]) -> Vec<AdvisorBackendDto> {
+fn list_cli_backends_with_env(
+    records: &[ImportedClientRecord],
+    home: Option<&Path>,
+    use_system_env: bool,
+) -> Vec<AdvisorBackendDto> {
     let mut cli_entries = Vec::new();
 
     for kind in BUILTIN_CLI_KINDS {
         let override_rec = records
             .iter()
             .find(|r| is_cli_path_record(r) && r.cli_kind.as_deref() == Some(kind));
-        let detected = discover_cli_binary(kind, override_rec.map(|r| r.file_path.as_str()));
+        let detected = if use_system_env {
+            discover_cli_binary(kind, override_rec.map(|r| r.file_path.as_str()))
+        } else {
+            override_rec
+                .map(|r| PathBuf::from(&r.file_path))
+                .filter(|p| p.is_file())
+        };
         let label = override_rec
             .map(|r| r.label.trim())
             .filter(|s| !s.is_empty())
             .map(ToOwned::to_owned)
             .unwrap_or_else(|| default_cli_label(kind).to_string());
-        cli_entries.push(build_cli_backend_dto(
+        let models = match kind {
+            "codex" => discover_codex_models_from_dir(home.map(|h| h.join(".codex")).as_deref()),
+            "claude" => discover_claude_models_from_file(
+                home.map(|h| h.join(".claude").join("settings.json"))
+                    .as_deref(),
+            ),
+            "gemini" => discover_gemini_models_from_file(
+                home.map(|h| h.join(".gemini").join("settings.json"))
+                    .as_deref(),
+            ),
+            _ => Vec::new(),
+        };
+        let mut dto = build_cli_backend_dto(
             format!("cli:{kind}"),
             kind,
             label,
             detected,
             false,
-        ));
+        );
+        dto.models = models;
+        cli_entries.push(dto);
     }
 
     for rec in records
@@ -1146,25 +1164,34 @@ fn list_cli_backends(records: &[ImportedClientRecord]) -> Vec<AdvisorBackendDto>
     cli_entries
 }
 
-#[tauri::command]
-pub(crate) async fn advisor_list_backends(
-    app: tauri::AppHandle,
-    gui_config_state: tauri::State<'_, GuiConfigState>,
-    acp_state: tauri::State<'_, super::acp::AcpState>,
-) -> Result<Vec<AdvisorBackendDto>, String> {
-    let config = gui_config_state.snapshot()?;
-    let kernel_models = fetch_ecpa_kernel_models(&config).await;
-    let kernel_avail = !kernel_models.is_empty() && config.port > 0;
-    let registry_records = registry_path()
-        .map(|p| load_imported_clients_from(&p))
-        .unwrap_or_default();
-
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_advisor_backends_from_inputs(
+    kernel_port: u16,
+    kernel_models: &[String],
+    kernel_avail: bool,
+    oauth_files: &[(String, String, String)],
+    acp_info: Option<(bool, Vec<String>, Vec<(String, String, Option<String>)>)>,
+    registry_records: Vec<ImportedClientRecord>,
+    custom_clients: &[wp_core::dto::workflows::CustomClientEntry],
+    custom_models: &[wp_core::dto::workflows::CustomModelEntry],
+    home: Option<&Path>,
+    use_system_env: bool,
+) -> Vec<AdvisorBackendDto> {
     let mut backends = Vec::new();
 
     // 1. Native Read-Only Agent CLI backends FIRST (auto-detected + custom registered paths).
-    backends.extend(list_cli_backends(&registry_records));
+    for mut cli_backend in list_cli_backends_with_env(&registry_records, home, use_system_env) {
+        super::workflow_clients::merge_custom_models(
+            &mut cli_backend.models,
+            &cli_backend.id,
+            custom_models,
+        );
+        backends.push(cli_backend);
+    }
 
     // 2. ECPA Kernel (OpenAI Chat protocol).
+    let mut ecpa_models = kernel_models.to_vec();
+    super::workflow_clients::merge_custom_models(&mut ecpa_models, "ecpa_kernel", custom_models);
     backends.push(AdvisorBackendDto {
         id: "ecpa_kernel".to_string(),
         source_kind: "ecpa_kernel".to_string(),
@@ -1174,13 +1201,9 @@ pub(crate) async fn advisor_list_backends(
         supports_reasoning: true,
         reasoning_levels: reasoning_levels_for_protocol("openai-chat"),
         label: "ECPA Kernel".to_string(),
-        detail: format!("127.0.0.1:{}", config.port),
+        detail: format!("127.0.0.1:{kernel_port}"),
         protocol: "openai-chat".to_string(),
-        models: if kernel_models.is_empty() {
-            vec!["gpt-5.4".to_string(), "claude-sonnet-4-6".to_string()]
-        } else {
-            kernel_models.clone()
-        },
+        models: ecpa_models,
         available: kernel_avail,
         removable: false,
         note: if kernel_avail {
@@ -1191,9 +1214,12 @@ pub(crate) async fn advisor_list_backends(
     });
 
     // 3. ECPA OAuth auth files (read-only metadata only).
-    for (fname, provider, label) in enumerate_oauth_auth_files(&config) {
+    for (fname, provider, label) in oauth_files {
+        let id = format!("ecpa_oauth:{fname}");
+        let mut models = kernel_models.to_vec();
+        super::workflow_clients::merge_custom_models(&mut models, &id, custom_models);
         backends.push(AdvisorBackendDto {
-            id: format!("ecpa_oauth:{fname}"),
+            id,
             source_kind: "ecpa_oauth".to_string(),
             mode: "api".to_string(),
             cli_kind: None,
@@ -1201,13 +1227,9 @@ pub(crate) async fn advisor_list_backends(
             supports_reasoning: true,
             reasoning_levels: reasoning_levels_for_protocol("openai-chat"),
             label: format!("OAuth · {provider}"),
-            detail: label,
+            detail: label.clone(),
             protocol: "openai-chat".to_string(),
-            models: if kernel_models.is_empty() {
-                vec!["gpt-5.4".to_string(), "claude-sonnet-4-6".to_string()]
-            } else {
-                kernel_models.clone()
-            },
+            models,
             available: kernel_avail,
             removable: false,
             note: Some(format!("Auth file: {fname}")),
@@ -1215,27 +1237,21 @@ pub(crate) async fn advisor_list_backends(
     }
 
     // 4. ACP accounts.
-    if let Ok(acp_status) = super::acp::get_acp_status(app, acp_state) {
-        let acp_models: Vec<String> = acp_status.models.iter().map(|m| m.id.clone()).collect();
-        for acct in &acp_status.accounts {
+    if let Some((avail, acp_models, accounts)) = acp_info {
+        for (acct_id, acct_label, acct_email) in accounts {
+            let id = format!("acp:{acct_id}");
             let mut models = acp_models.clone();
-            if models.is_empty() && !acp_status.selected_model.trim().is_empty() {
-                models.push(acp_status.selected_model.clone());
-            }
-            if models.is_empty() {
-                models.push("default".to_string());
-            }
-            let avail = acp_status.upstream_enabled && acp_status.upstream_url.is_some();
+            super::workflow_clients::merge_custom_models(&mut models, &id, custom_models);
             backends.push(AdvisorBackendDto {
-                id: format!("acp:{}", acct.id),
+                id,
                 source_kind: "acp_account".to_string(),
                 mode: "api".to_string(),
                 cli_kind: None,
                 cli_path: None,
                 supports_reasoning: true,
                 reasoning_levels: reasoning_levels_for_protocol("openai-chat"),
-                label: format!("ACP · {}", acct.label),
-                detail: acct.email.clone().unwrap_or_else(|| acct.id.clone()),
+                label: format!("ACP · {acct_label}"),
+                detail: acct_email.unwrap_or(acct_id),
                 protocol: "openai-chat".to_string(),
                 models,
                 available: avail,
@@ -1251,12 +1267,14 @@ pub(crate) async fn advisor_list_backends(
 
     // 5. User-imported local client files (read-only .toml/.json).
     for rec in registry_records.into_iter().filter(|r| !is_cli_path_record(r)) {
+        let id = format!("local:{}", rec.id);
         let parsed = parse_local_client_config(Path::new(&rec.file_path), Some(&rec.label));
         match parsed {
-            Ok(p) => {
+            Ok(mut p) => {
                 let reasoning_levels = reasoning_levels_for_protocol(&p.protocol);
+                super::workflow_clients::merge_custom_models(&mut p.models, &id, custom_models);
                 backends.push(AdvisorBackendDto {
-                    id: format!("local:{}", rec.id),
+                    id,
                     source_kind: "local_file".to_string(),
                     mode: "api".to_string(),
                     cli_kind: None,
@@ -1274,8 +1292,10 @@ pub(crate) async fn advisor_list_backends(
             }
             Err(err) => {
                 let reasoning_levels = reasoning_levels_for_protocol(&rec.detected_protocol);
+                let mut models = Vec::new();
+                super::workflow_clients::merge_custom_models(&mut models, &id, custom_models);
                 backends.push(AdvisorBackendDto {
-                    id: format!("local:{}", rec.id),
+                    id,
                     source_kind: "local_file".to_string(),
                     mode: "api".to_string(),
                     cli_kind: None,
@@ -1285,7 +1305,7 @@ pub(crate) async fn advisor_list_backends(
                     label: rec.label,
                     detail: rec.file_path,
                     protocol: rec.detected_protocol,
-                    models: vec!["default".to_string()],
+                    models,
                     available: false,
                     removable: true,
                     note: Some(err),
@@ -1294,7 +1314,106 @@ pub(crate) async fn advisor_list_backends(
         }
     }
 
-    Ok(backends)
+    // 6. User-registered Custom Clients from WpCore.
+    for entry in custom_clients {
+        let already_exists = backends.iter().any(|b| {
+            b.id.eq_ignore_ascii_case(&entry.id)
+                || b.id.eq_ignore_ascii_case(&format!("cli:custom:{}", entry.id))
+        });
+        if already_exists {
+            continue;
+        }
+        let resolved_bin = super::workflow_clients::resolve_custom_cli_executable(
+            &entry.cli_command,
+            home,
+            use_system_env,
+        );
+        let has_cmd = !entry.cli_command.trim().is_empty();
+        let available = has_cmd && resolved_bin.is_some();
+        let mut models = Vec::new();
+        super::workflow_clients::merge_custom_models(&mut models, &entry.id, custom_models);
+        let detail = if has_cmd {
+            entry.cli_command.clone()
+        } else {
+            entry.description.clone()
+        };
+        let note = if !has_cmd {
+            Some("未配置 CLI 命令，仅支持工作流规则/MCP 同步。".to_string())
+        } else if resolved_bin.is_none() {
+            Some(format!(
+                "未检测到可执行命令「{}」，请检查路径。",
+                entry.cli_command.trim()
+            ))
+        } else if entry.description.trim().is_empty() {
+            None
+        } else {
+            Some(entry.description.clone())
+        };
+        backends.push(AdvisorBackendDto {
+            id: entry.id.clone(),
+            source_kind: "custom_client".to_string(),
+            mode: "cli".to_string(),
+            cli_kind: Some("custom".to_string()),
+            cli_path: resolved_bin.as_deref().map(clean_display_path),
+            supports_reasoning: true,
+            reasoning_levels: reasoning_levels_for_protocol("custom"),
+            label: entry.name.clone(),
+            detail,
+            protocol: "custom".to_string(),
+            models,
+            available,
+            removable: false,
+            note,
+        });
+    }
+
+    backends
+}
+
+#[tauri::command]
+pub(crate) async fn advisor_list_backends(
+    app: tauri::AppHandle,
+    gui_config_state: tauri::State<'_, GuiConfigState>,
+    acp_state: tauri::State<'_, super::acp::AcpState>,
+    core_state: tauri::State<'_, super::WpCoreState>,
+    hub_state: tauri::State<'_, super::WpHubState>,
+) -> Result<Vec<AdvisorBackendDto>, String> {
+    let config = gui_config_state.snapshot()?;
+    let kernel_models = fetch_ecpa_kernel_models(&config).await;
+    let kernel_avail = !kernel_models.is_empty() && config.port > 0;
+    let (custom_clients, custom_models, _t3_dir, _data_dir) =
+        super::workflow_clients::try_fetch_registry_and_settings(&core_state, &hub_state).await?;
+    let registry_records = registry_path()
+        .map(|p| load_imported_clients_from(&p))
+        .unwrap_or_default();
+    let oauth_files = enumerate_oauth_auth_files(&config);
+    let acp_info = super::acp::get_acp_status(app, acp_state).ok().map(|status| {
+        let mut models: Vec<String> = status.models.iter().map(|m| m.id.clone()).collect();
+        if models.is_empty() && !status.selected_model.trim().is_empty() {
+            models.push(status.selected_model.clone());
+        }
+        let avail = status.upstream_enabled && status.upstream_url.is_some();
+        let accounts = status
+            .accounts
+            .into_iter()
+            .map(|a| (a.id, a.label, a.email))
+            .collect();
+        (avail, models, accounts)
+    });
+    let home = home_directory();
+
+    Ok(build_advisor_backends_from_inputs(
+        config.port,
+        &kernel_models,
+        kernel_avail,
+        &oauth_files,
+        acp_info,
+        registry_records,
+        &custom_clients,
+        &custom_models,
+        home.as_deref(),
+        true,
+    ))
 }
 
 pub(crate) fn register_cli_path_at(
@@ -1454,7 +1573,8 @@ pub(crate) async fn advisor_remove_client_file(id: String) -> Result<(), String>
     remove_client_file_from(&reg, &id)
 }
 
-enum ResolvedTarget {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ResolvedTarget {
     AgentCli {
         cli_kind: String,
         cli_path: PathBuf,
@@ -1521,7 +1641,35 @@ fn resolve_cli_target(backend_id: &str) -> Result<ResolvedTarget, String> {
     Err(format!("Invalid CLI backend ID '{backend_id}'"))
 }
 
-fn resolve_backend_target(
+pub(crate) fn resolve_custom_client_target_from_entries(
+    backend_id: &str,
+    custom_clients: &[wp_core::dto::workflows::CustomClientEntry],
+    home: Option<&Path>,
+    use_system_env: bool,
+) -> Option<Result<ResolvedTarget, String>> {
+    let entry = custom_clients
+        .iter()
+        .find(|c| c.id.eq_ignore_ascii_case(backend_id))?;
+    let cmd = entry.cli_command.trim();
+    if cmd.is_empty() {
+        return Some(Err(format!(
+            "Custom client '{}' does not configure a CLI command",
+            entry.name
+        )));
+    }
+    match super::workflow_clients::resolve_custom_cli_executable(cmd, home, use_system_env) {
+        Some(cli_path) => Some(Ok(ResolvedTarget::AgentCli {
+            cli_kind: "custom".to_string(),
+            cli_path,
+        })),
+        None => Some(Err(format!(
+            "Custom CLI binary '{}' for '{}' was not found",
+            cmd, entry.name
+        ))),
+    }
+}
+
+async fn resolve_backend_target(
     app: &tauri::AppHandle,
     config: &GuiConfigFile,
     backend_id: &str,
@@ -1625,6 +1773,23 @@ fn resolve_backend_target(
         };
     }
 
+    if let (Some(core_state), Some(hub_state)) = (
+        app.try_state::<super::WpCoreState>(),
+        app.try_state::<super::WpHubState>(),
+    ) {
+        let (custom_clients, _, _, _) =
+            super::workflow_clients::try_fetch_registry_and_settings(&core_state, &hub_state)
+                .await?;
+        if let Some(res) = resolve_custom_client_target_from_entries(
+            backend_id,
+            &custom_clients,
+            home_directory().as_deref(),
+            true,
+        ) {
+            return res;
+        }
+    }
+
     Err(format!("Unknown advisor backend '{backend_id}'"))
 }
 
@@ -1692,9 +1857,19 @@ fn build_codex_cli_args(
         args.push(clean_model.to_string());
     }
     if let Some(effort) = normalize_reasoning_effort(reasoning_effort) {
-        let mapped = if effort == "max" { "xhigh" } else { effort };
-        args.push("-c".to_string());
-        args.push(format!("model_reasoning_effort=\"{mapped}\""));
+        let mapped = if effort == "max" {
+            "xhigh"
+        } else {
+            effort.as_str()
+        };
+        let sanitized: String = mapped
+            .chars()
+            .filter(|c| !c.is_control() && *c != '"' && *c != '\\')
+            .collect();
+        if !sanitized.is_empty() {
+            args.push("-c".to_string());
+            args.push(format!("model_reasoning_effort=\"{sanitized}\""));
+        }
     }
     if let Some(dir) = working_dir {
         args.push("-C".to_string());
@@ -1719,12 +1894,10 @@ fn build_claude_cli_args(model_id: &str, reasoning_effort: Option<&str>) -> Vec<
         args.push(clean_model.to_string());
     }
     if let Some(effort) = normalize_reasoning_effort(reasoning_effort) {
-        let mapped = match effort {
+        let mapped = match effort.as_str() {
+            "none" => None,
             "xhigh" | "max" => Some("max"),
-            "low" => Some("low"),
-            "medium" => Some("medium"),
-            "high" => Some("high"),
-            _ => None,
+            other => Some(other),
         };
         if let Some(level) = mapped {
             args.push("--effort".to_string());
@@ -2449,7 +2622,7 @@ fn build_chat_payload(
     reasoning_effort: Option<&str>,
 ) -> Value {
     let effort = normalize_reasoning_effort(reasoning_effort);
-    let scaled_max_tokens = effective_max_tokens_for_reasoning(max_tokens, effort);
+    let scaled_max_tokens = effective_max_tokens_for_reasoning(max_tokens, effort.as_deref());
 
     match target {
         ResolvedTarget::OpenAiChat { .. } => {
@@ -2465,8 +2638,8 @@ fn build_chat_payload(
             body.insert("messages".to_string(), Value::Array(msg_list));
             body.insert("max_tokens".to_string(), Value::from(scaled_max_tokens));
             body.insert("stream".to_string(), Value::Bool(stream));
-            if let Some(eff) = effort {
-                let mapped = if eff == "max" { "xhigh" } else { eff };
+            if let Some(ref eff) = effort {
+                let mapped = if eff == "max" { "xhigh" } else { eff.as_str() };
                 body.insert(
                     "reasoning_effort".to_string(),
                     Value::String(mapped.to_string()),
@@ -2491,8 +2664,8 @@ fn build_chat_payload(
                 Value::from(scaled_max_tokens),
             );
             body.insert("stream".to_string(), Value::Bool(stream));
-            if let Some(eff) = effort {
-                let mapped = if eff == "max" { "xhigh" } else { eff };
+            if let Some(ref eff) = effort {
+                let mapped = if eff == "max" { "xhigh" } else { eff.as_str() };
                 body.insert(
                     "reasoning".to_string(),
                     serde_json::json!({ "effort": mapped, "summary": "auto" }),
@@ -2512,12 +2685,14 @@ fn build_chat_payload(
                     serde_json::json!({ "role": role, "content": m.content })
                 })
                 .collect();
-            let thinking_budget: Option<u32> = match effort {
+            let thinking_budget: Option<u32> = match effort.as_deref() {
+                Some("minimal") => Some(1024),
                 Some("low") => Some(2048),
                 Some("medium") => Some(6144),
                 Some("high") => Some(12288),
-                Some("xhigh") | Some("max") => Some(24576),
-                _ => None,
+                Some("xhigh") | Some("max") | Some("ultra") => Some(24576),
+                Some("none") | None => None,
+                Some(other) => other.parse::<u32>().ok().filter(|&n| n >= 1024),
             };
             let final_max_tokens = match thinking_budget {
                 Some(budget) => scaled_max_tokens.max(budget + 4096),
@@ -2560,14 +2735,15 @@ fn build_chat_payload(
                 "maxOutputTokens".to_string(),
                 Value::from(scaled_max_tokens),
             );
-            if let Some(eff) = effort {
-                let budget: u32 = match eff {
+            if let Some(ref eff) = effort {
+                let budget: u32 = match eff.as_str() {
                     "none" => 0,
+                    "minimal" => 1024,
                     "low" => 2048,
                     "medium" => 6144,
                     "high" => 12288,
-                    "xhigh" | "max" => 24576,
-                    _ => 0,
+                    "xhigh" | "max" | "ultra" => 24576,
+                    other => other.parse::<u32>().unwrap_or(8192),
                 };
                 gen_cfg.insert(
                     "thinkingConfig".to_string(),
@@ -2866,6 +3042,10 @@ async fn test_cli_connection(cli_kind: &str, cli_path: &Path) -> AdvisorTestResu
     let mut cmd = tokio::process::Command::new(cli_path);
     configure_background_tokio_command(&mut cmd);
     cmd.arg("--version")
+        .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .env("DISABLE_AUTOUPDATER", "1")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .env("NO_UPDATE_NOTIFIER", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -2933,9 +3113,9 @@ pub(crate) async fn advisor_test_connection(
     model_id: String,
 ) -> Result<AdvisorTestResultDto, String> {
     let config = gui_config_state.snapshot()?;
-    let target = match resolve_backend_target(&app, &config, &backend_id) {
+    let target = match resolve_backend_target(&app, &config, &backend_id).await {
         Ok(t) => t,
-        Err(err) if backend_id.starts_with("cli:") => {
+        Err(err) if backend_id.starts_with("cli:") || err.starts_with("Custom ") => {
             return Ok(AdvisorTestResultDto {
                 ok: false,
                 latency_ms: 1,
@@ -3174,7 +3354,7 @@ pub(crate) async fn advisor_stream_chat(
     request: AdvisorStreamRequest,
 ) -> Result<String, String> {
     let config = gui_config_state.snapshot()?;
-    let target = resolve_backend_target(&app, &config, &request.backend_id)?;
+    let target = resolve_backend_target(&app, &config, &request.backend_id).await?;
     let stream_id = next_advisor_id("stream");
     let cancel = CancellationToken::new();
     advisor_state.register_stream(&stream_id, cancel.clone())?;
@@ -3345,229 +3525,113 @@ pub(crate) fn advisor_abort_stream(
     advisor_state.abort_stream(stream_id.trim())
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct PipelineReadonlyReviewRequest {
-    pub(crate) backend_id: String,
-    pub(crate) model_id: String,
-    #[serde(default)]
-    pub(crate) reasoning_effort: Option<String>,
-    pub(crate) worktree_path: String,
-    #[serde(default)]
-    pub(crate) base_branch: Option<String>,
-    pub(crate) review_kind: String,
-    pub(crate) contract_markdown: String,
-    #[serde(default)]
-    pub(crate) preflight_summary: Option<String>,
-    #[serde(default)]
-    pub(crate) diff_summary: Option<String>,
-    #[serde(default)]
-    pub(crate) custom_guardrails: Option<String>,
-    #[serde(default)]
-    pub(crate) is_shadow: Option<bool>,
-}
-
-fn validate_worktree_dir(raw: &str) -> Result<PathBuf, String> {
-    let clean = raw.trim();
-    if clean.is_empty() {
-        return Err("worktreePath cannot be empty".to_string());
-    }
-    let path = PathBuf::from(clean);
-    if !path.is_dir() {
-        return Err(format!("Worktree directory does not exist: {}", path.display()));
-    }
-    if !path.join(".git").exists() {
-        return Err(format!("Directory is not a Git worktree/repository: {}", path.display()));
-    }
-    Ok(fs::canonicalize(&path).unwrap_or(path))
-}
-
-fn validate_safe_cli_token(raw: &str, label: &str) -> Result<String, String> {
+pub(crate) fn validate_safe_cli_token(raw: &str, label: &str) -> Result<String, String> {
     let clean = raw.trim();
     if clean.is_empty()
-        || clean.len() > 128
-        || !clean
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'))
+        || clean.len() > 240
+        || !clean.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/' | '@' | '+')
+        })
     {
         return Err(format!("Invalid {label} token"));
     }
     Ok(clean.to_string())
 }
 
-pub(crate) fn build_readonly_review_prompt(req: &PipelineReadonlyReviewRequest) -> (String, String) {
-    let shadow_tag = if req.is_shadow.unwrap_or(false) {
-        " [SHADOW A/B REVIEW]"
-    } else {
-        ""
-    };
-    let system_prompt = format!(
-        "You are an independent strictly READ-ONLY {} code reviewer{shadow_tag}.\n\
-         RULES:\n\
-         1. NEVER modify any file, stage commits, or run destructive commands.\n\
-         2. Inspect git diff against `{}` inside `{}` and check architecture, edge cases, hardcoded values, dead code, and test quality.\n\
-         3. Return a crisp summary PLUS one fenced ```json block matching:\n\
-         {{\"verdict\":\"approved\"|\"changes_requested\",\"summary\":\"...\",\"findings\":[{{\"severity\":\"critical|high|medium|low\",\"category\":\"logic|architecture|security|testing|redundancy|style\",\"file\":\"rel/path\",\"line\":12,\"line_end\":15,\"summary\":\"...\",\"detail\":\"...\",\"evidence_snippet\":\"...\",\"suggestion\":\"...\"}}]}}\n\
-         4. Every finding MUST reference a real `file` and positive `line` number.",
-        req.review_kind,
-        req.base_branch.as_deref().unwrap_or("main"),
-        req.worktree_path,
-    );
-    let mut user_msg = format!("Review Kind: {}\n\nContract:\n{}", req.review_kind, req.contract_markdown);
-    if let Some(ref pf) = req.preflight_summary {
-        if !pf.trim().is_empty() {
-            user_msg.push_str("\n\nLayer 1 Zero-Token Pre-Flight Report:\n");
-            user_msg.push_str(pf.trim());
-        }
-    }
-    if let Some(ref ds) = req.diff_summary {
-        if !ds.trim().is_empty() {
-            user_msg.push_str("\n\nChanged Files & Diff Context:\n");
-            user_msg.push_str(ds.trim());
-        }
-    }
-    if let Some(ref cg) = req.custom_guardrails {
-        if !cg.trim().is_empty() {
-            user_msg.push_str("\n\nAdditional Role Guardrails:\n");
-            user_msg.push_str(cg.trim());
-        }
-    }
-    (system_prompt, user_msg)
-}
-
-#[tauri::command]
-pub(crate) async fn pipeline_run_readonly_review(
-    app: tauri::AppHandle,
-    gui_config_state: tauri::State<'_, GuiConfigState>,
-    advisor_state: tauri::State<'_, AdvisorClientState>,
-    request: PipelineReadonlyReviewRequest,
-) -> Result<String, String> {
-    let wt_dir = validate_worktree_dir(&request.worktree_path)?;
-    let wt_str = clean_display_path(&wt_dir);
-    let (system_prompt, user_content) = build_readonly_review_prompt(&PipelineReadonlyReviewRequest {
-        worktree_path: wt_str.clone(),
-        ..request.clone()
-    });
-    let stream_req = AdvisorStreamRequest {
-        backend_id: request.backend_id,
-        model_id: request.model_id,
-        system_prompt,
-        messages: vec![AdvisorChatMessageInput {
-            role: "user".to_string(),
-            content: user_content,
-        }],
-        max_tokens: Some(4096),
-        reasoning_effort: request.reasoning_effort,
-        cwd: Some(wt_str.clone()),
-        scope_paths: vec![wt_str],
-    };
-    advisor_stream_chat(app, gui_config_state, advisor_state, stream_req).await
-}
-
-#[tauri::command]
-pub(crate) async fn pipeline_run_shadow_review(
-    app: tauri::AppHandle,
-    gui_config_state: tauri::State<'_, GuiConfigState>,
-    advisor_state: tauri::State<'_, AdvisorClientState>,
-    mut request: PipelineReadonlyReviewRequest,
-) -> Result<String, String> {
-    request.is_shadow = Some(true);
-    pipeline_run_readonly_review(app, gui_config_state, advisor_state, request).await
-}
-
-pub(crate) fn build_worktree_cli_launch_spec(
-    client: &str,
-    session_id: Option<&str>,
-    model_id: Option<&str>,
-    reasoning_effort: Option<&str>,
-) -> Result<Vec<String>, String> {
-    let clean_client = client.trim().to_ascii_lowercase();
-    let sess_opt = match session_id.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(s) => Some(validate_safe_cli_token(s, "session_id")?),
-        None => None,
-    };
-    let model_opt = match model_id.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(m) => Some(validate_safe_cli_token(m, "model_id")?),
-        None => None,
-    };
-    let effort_opt = match reasoning_effort.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(e) => Some(validate_safe_cli_token(e, "reasoning_effort")?),
-        None => None,
-    };
-
-    let mut argv = Vec::new();
-    match clean_client.as_str() {
-        "codex" => {
-            argv.push("codex".to_string());
-            if let Some(sid) = sess_opt {
-                argv.push("resume".to_string());
-                argv.push(sid);
-            } else {
-                if let Some(m) = model_opt {
-                    argv.push("-m".to_string());
-                    argv.push(m);
-                }
-                if let Some(eff) = effort_opt {
-                    argv.push("-c".to_string());
-                    argv.push(format!("model_reasoning_effort=\"{eff}\""));
-                }
+#[cfg(target_os = "windows")]
+fn resolve_windows_resume_executable(bin: &str) -> String {
+    let mut where_cmd = Command::new("where.exe");
+    configure_background_command(&mut where_cmd);
+    if let Ok(out) = where_cmd.arg(bin).output() {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let candidates: Vec<String> = stdout
+                .lines()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            if let Some(best) = candidates
+                .iter()
+                .find(|line| {
+                    let lower = line.to_ascii_lowercase();
+                    lower.ends_with(".exe") || lower.ends_with(".cmd")
+                })
+                .or_else(|| candidates.first())
+            {
+                return best.clone();
             }
         }
-        "claude" => {
-            argv.push("claude".to_string());
-            if let Some(sid) = sess_opt {
-                argv.push("--resume".to_string());
-                argv.push(sid);
-            } else if let Some(m) = model_opt {
-                argv.push("--model".to_string());
-                argv.push(m);
+    }
+    if let Some(app_data) = std::env::var_os("APPDATA").map(PathBuf::from) {
+        for ext in ["exe", "cmd"] {
+            let candidate = app_data.join("npm").join(format!("{bin}.{ext}"));
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
             }
-        }
-        "gemini" => {
-            argv.push("gemini".to_string());
-            if let Some(m) = model_opt {
-                argv.push("-m".to_string());
-                argv.push(m);
-            }
-        }
-        "terminal" | "shell" => {}
-        other => {
-            return Err(format!("Unsupported CLI client '{other}' for worktree launch"));
         }
     }
-    Ok(argv)
+    if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let candidate = local_app_data
+            .join("Programs")
+            .join(bin)
+            .join(format!("{bin}.exe"));
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    bin.to_string()
 }
 
 fn spawn_terminal_in_directory(dir: Option<&Path>, argv: &[String]) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = Command::new("cmd");
-        configure_background_command(&mut cmd);
-        cmd.arg("/C").arg("start").arg("");
+        use super::agents::{windows_encoded_script, windows_powershell_single_quoted_literal};
+
+        let mut stmts: Vec<String> = Vec::new();
         if let Some(d) = dir {
-            cmd.arg("/D").arg(d);
+            stmts.push(format!(
+                "Set-Location -LiteralPath {}",
+                windows_powershell_single_quoted_literal(&d.to_string_lossy())
+            ));
         }
-        if argv.is_empty() {
-            cmd.arg("powershell").arg("-NoExit");
-        } else {
-            let joined = argv
-                .iter()
-                .map(|a| {
-                    if a.contains(' ') || a.contains('"') {
-                        format!("\"{}\"", a.replace('"', "\\\""))
-                    } else {
-                        a.clone()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            cmd.arg("cmd").arg("/K").arg(joined);
+        if !argv.is_empty() {
+            let exe = resolve_windows_resume_executable(&argv[0]);
+            let mut invoke_parts = vec![
+                "&".to_string(),
+                windows_powershell_single_quoted_literal(&exe),
+            ];
+            for arg in &argv[1..] {
+                invoke_parts.push(windows_powershell_single_quoted_literal(arg));
+            }
+            stmts.push(invoke_parts.join(" "));
         }
-        cmd.stdin(Stdio::null())
+        let script = stmts.join("; ");
+        let encoded = windows_encoded_script(&script);
+
+        let mut wt = Command::new("wt.exe");
+        wt.arg("new-tab");
+        if let Some(d) = dir {
+            wt.arg("-d").arg(d);
+        }
+        wt.args(["--", "powershell.exe", "-NoExit", "-EncodedCommand", &encoded])
+            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        cmd.spawn()
-            .map_err(|e| format!("Failed to open native terminal: {e}"))?;
+        if wt.spawn().is_ok() {
+            return Ok(());
+        }
+
+        let mut ps = Command::new("powershell.exe");
+        if let Some(d) = dir {
+            ps.current_dir(d);
+        }
+        ps.args(["-NoExit", "-EncodedCommand", &encoded])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        ps.spawn()
+            .map_err(|e| format!("Failed to open native PowerShell terminal: {e}"))?;
         Ok(())
     }
     #[cfg(target_os = "macos")]
@@ -3618,25 +3682,6 @@ fn spawn_terminal_in_directory(dir: Option<&Path>, argv: &[String]) -> Result<()
 }
 
 #[tauri::command]
-pub(crate) fn pipeline_launch_worktree_cli(
-    client: String,
-    worktree_path: String,
-    session_id: Option<String>,
-    model_id: Option<String>,
-    reasoning_effort: Option<String>,
-) -> Result<String, String> {
-    let dir = validate_worktree_dir(&worktree_path)?;
-    let argv = build_worktree_cli_launch_spec(
-        &client,
-        session_id.as_deref(),
-        model_id.as_deref(),
-        reasoning_effort.as_deref(),
-    )?;
-    spawn_terminal_in_directory(Some(&dir), &argv)?;
-    Ok(clean_display_path(&dir))
-}
-
-#[tauri::command]
 pub(crate) fn advisor_launch_session_resume(
     client: String,
     session_id: String,
@@ -3655,6 +3700,53 @@ pub(crate) fn advisor_launch_session_resume(
         .map(PathBuf::from)
         .filter(|p| p.is_dir());
     spawn_terminal_in_directory(valid_dir.as_deref(), &argv)
+}
+
+#[tauri::command]
+pub(crate) async fn workflow_discover_clients(
+    app: tauri::AppHandle,
+    gui_config_state: tauri::State<'_, GuiConfigState>,
+    acp_state: tauri::State<'_, super::acp::AcpState>,
+    core_state: tauri::State<'_, super::WpCoreState>,
+    hub_state: tauri::State<'_, super::WpHubState>,
+) -> Result<Vec<super::workflow_clients::WorkflowDiscoveredClientDto>, String> {
+    super::workflow_clients::run_workflow_discover_clients(
+        app,
+        gui_config_state,
+        acp_state,
+        core_state,
+        hub_state,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub(crate) async fn workflow_launch_client(
+    app: tauri::AppHandle,
+    gui_config_state: tauri::State<'_, GuiConfigState>,
+    core_state: tauri::State<'_, super::WpCoreState>,
+    hub_state: tauri::State<'_, super::WpHubState>,
+    client_id: String,
+    project_id: Option<String>,
+    project_path: Option<String>,
+    workflow_id: Option<String>,
+    prompt_text: Option<String>,
+    custom_cli_command: Option<String>,
+) -> Result<super::workflow_clients::WorkflowLaunchClientResultDto, String> {
+    super::workflow_clients::run_workflow_launch_client(
+        app,
+        gui_config_state,
+        core_state,
+        hub_state,
+        client_id,
+        project_id,
+        project_path,
+        workflow_id,
+        prompt_text,
+        custom_cli_command,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -4169,41 +4261,141 @@ experimental_bearer_token = "synthetic-codex-token-value"
         let claude_models = discover_claude_models_from_file(Some(&claude_settings));
         assert_eq!(claude_models.first().map(String::as_str), Some("claude-custom-top"));
         assert!(claude_models.contains(&"claude-env-model".to_string()));
-        assert!(claude_models.contains(&"claude-sonnet-4-6".to_string()));
+        assert!(!claude_models.contains(&"claude-sonnet-4-6".to_string()));
+
+        let empty_claude = root.join("empty-settings.json");
+        fs::write(&empty_claude, "{}").unwrap();
+        assert!(discover_claude_models_from_file(Some(&empty_claude)).is_empty());
 
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn validates_worktree_launch_and_builds_readonly_review_prompts() {
-        assert!(validate_worktree_dir("").is_err());
-        let non_git = crate::unique_test_temp_path("not-a-git-wt");
-        fs::create_dir_all(&non_git).unwrap();
-        assert!(validate_worktree_dir(&non_git.to_string_lossy()).is_err());
-        let _ = fs::remove_dir_all(&non_git);
+    fn allows_arbitrary_model_ids_and_reasoning_efforts_without_hardcoded_rejections() {
+        // 1. normalize_reasoning_effort preserves known aliases, maps auto/default/empty to None,
+        // and passes through arbitrary non-control strings up to 64 chars.
+        assert_eq!(normalize_reasoning_effort(None), None);
+        assert_eq!(normalize_reasoning_effort(Some("")), None);
+        assert_eq!(normalize_reasoning_effort(Some("auto")), None);
+        assert_eq!(normalize_reasoning_effort(Some("default")), None);
+        assert_eq!(normalize_reasoning_effort(Some("med")), Some("medium".into()));
+        assert_eq!(normalize_reasoning_effort(Some("off")), Some("none".into()));
+        assert_eq!(normalize_reasoning_effort(Some("0")), Some("none".into()));
+        assert_eq!(
+            normalize_reasoning_effort(Some("extra_high")),
+            Some("xhigh".into())
+        );
+        assert_eq!(
+            normalize_reasoning_effort(Some("extra-high")),
+            Some("xhigh".into())
+        );
+        assert_eq!(
+            normalize_reasoning_effort(Some("minimal")),
+            Some("minimal".into())
+        );
+        assert_eq!(
+            normalize_reasoning_effort(Some("ultra")),
+            Some("ultra".into())
+        );
+        assert_eq!(
+            normalize_reasoning_effort(Some("deep-think-v2")),
+            Some("deep-think-v2".into())
+        );
+        assert_eq!(normalize_reasoning_effort(Some("bad\neffort")), None);
+        assert_eq!(normalize_reasoning_effort(Some(&"a".repeat(65))), None);
 
-        assert!(build_worktree_cli_launch_spec("codex", Some("bad;id"), None, None).is_err());
-        assert!(build_worktree_cli_launch_spec("evil", None, None, None).is_err());
-        let codex_resume = build_worktree_cli_launch_spec("codex", Some("thr-123"), None, None).unwrap();
-        assert_eq!(codex_resume, vec!["codex", "resume", "thr-123"]);
-        let claude_new = build_worktree_cli_launch_spec("claude", None, Some("claude-next"), None).unwrap();
-        assert_eq!(claude_new, vec!["claude", "--model", "claude-next"]);
+        // 2. CLI arg builders pass through arbitrary models & reasoning efforts (while claude "none" omits --effort).
+        let arbitrary_model = "my-org/custom-model@2027+thinking";
+        let codex_args = build_codex_cli_args(arbitrary_model, Some("ultra"), None);
+        assert!(codex_args.contains(&arbitrary_model.to_string()));
+        assert!(codex_args.contains(&"model_reasoning_effort=\"ultra\"".to_string()));
 
-        let (sys, usr) = build_readonly_review_prompt(&PipelineReadonlyReviewRequest {
-            backend_id: "cli:codex".into(),
-            model_id: "gpt-next".into(),
-            reasoning_effort: Some("max".into()),
-            worktree_path: "/tmp/wt".into(),
-            base_branch: Some("main".into()),
-            review_kind: "backend".into(),
-            contract_markdown: "Contract".into(),
-            preflight_summary: Some("0 blocking".into()),
-            diff_summary: Some("crates/wp-core/src/pipeline.rs".into()),
-            custom_guardrails: Some("No unwrap".into()),
-            is_shadow: Some(true),
-        });
-        assert!(sys.contains("READ-ONLY"));
-        assert!(sys.contains("SHADOW A/B REVIEW"));
-        assert!(usr.contains("Layer 1 Zero-Token Pre-Flight Report"));
+        let claude_args = build_claude_cli_args(arbitrary_model, Some("minimal"));
+        assert!(claude_args.contains(&arbitrary_model.to_string()));
+        assert!(claude_args.contains(&"--effort".to_string()));
+        assert!(claude_args.contains(&"minimal".to_string()));
+        let claude_none = build_claude_cli_args(arbitrary_model, Some("none"));
+        assert!(!claude_none.contains(&"--effort".to_string()));
+
+        // 3. API payloads pass through arbitrary models & reasoning efforts cleanly across all 4 protocols.
+        let msgs = vec![AdvisorChatMessageInput {
+            role: "user".to_string(),
+            content: "Check status".to_string(),
+        }];
+        let oai_chat = build_chat_payload(
+            &ResolvedTarget::OpenAiChat {
+                url: "http://127.0.0.1:19999/v1/chat/completions".to_string(),
+                api_key: None,
+                extra_headers: vec![],
+                use_core_client: false,
+            },
+            arbitrary_model,
+            "sys",
+            &msgs,
+            1024,
+            false,
+            Some("ultra"),
+        );
+        assert_eq!(oai_chat["model"], arbitrary_model);
+        assert_eq!(oai_chat["reasoning_effort"], "ultra");
+
+        let oai_resp = build_chat_payload(
+            &ResolvedTarget::OpenAiResponses {
+                url: "http://127.0.0.1:19999/v1/responses".to_string(),
+                api_key: None,
+                use_core_client: false,
+            },
+            arbitrary_model,
+            "sys",
+            &msgs,
+            1024,
+            false,
+            Some("minimal"),
+        );
+        assert_eq!(oai_resp["model"], arbitrary_model);
+        assert_eq!(oai_resp["reasoning"]["effort"], "minimal");
+
+        let ant = build_chat_payload(
+            &ResolvedTarget::Anthropic {
+                url: "http://127.0.0.1:19998/v1/messages".to_string(),
+                api_key: None,
+            },
+            arbitrary_model,
+            "sys",
+            &msgs,
+            1024,
+            false,
+            Some("ultra"),
+        );
+        assert_eq!(ant["model"], arbitrary_model);
+        assert_eq!(ant["thinking"]["budget_tokens"], 24576);
+
+        let gem = build_chat_payload(
+            &ResolvedTarget::Gemini {
+                base_url: "http://127.0.0.1:19997".to_string(),
+                api_key: None,
+            },
+            arbitrary_model,
+            "sys",
+            &msgs,
+            1024,
+            false,
+            Some("deep-custom"),
+        );
+        assert_eq!(
+            gem["generationConfig"]["thinkingConfig"]["includeThoughts"],
+            true
+        );
+
+        // 4. validate_safe_cli_token allows @, +, and up to 240 chars while rejecting shell punctuation.
+        assert_eq!(
+            validate_safe_cli_token(arbitrary_model, "model_id").unwrap(),
+            arbitrary_model
+        );
+        let long_200 = format!("org/{}", "m".repeat(196));
+        assert_eq!(long_200.len(), 200);
+        assert!(validate_safe_cli_token(&long_200, "model_id").is_ok());
+        assert!(validate_safe_cli_token(&"x".repeat(241), "model_id").is_err());
+        assert!(validate_safe_cli_token("bad;token", "model_id").is_err());
     }
 }

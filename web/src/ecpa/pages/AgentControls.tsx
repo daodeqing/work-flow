@@ -3,12 +3,11 @@ import { MessageNotice } from '../appNotice';
 import type { ReactNode } from 'react';
 import { AgentEnvironmentDirectory } from './AgentEnvironmentDirectory';
 import type { AgentClientId } from '../services/agents';
-import { AppWindow, FolderOpen, LoaderCircle, Play, RefreshCw, Square, Terminal, Trash2 } from 'lucide-react';
+import { AppWindow, FolderOpen, LoaderCircle, Play, RefreshCw, Square, Terminal, Trash2 } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import {
   isTransientConnectBlockReason,
   type AgentConnectBlockReason,
-  type TransientConnectBlockReason,
 } from '../services/agentConnectBlock';
 
 type LaunchTarget = { id: 'app' | 'cli'; label: string; detail: string };

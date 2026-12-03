@@ -1591,6 +1591,8 @@ struct GhRunRaw {
     status: String,
     conclusion: Option<String>,
     head_branch: Option<String>,
+    #[serde(default)]
+    head_sha: Option<String>,
     html_url: String,
     created_at: String,
 }
@@ -1603,6 +1605,7 @@ impl GhRunRaw {
             status: self.status,
             conclusion: self.conclusion,
             head_branch: self.head_branch,
+            head_sha: self.head_sha,
             html_url: self.html_url,
             created_at: self.created_at,
         }

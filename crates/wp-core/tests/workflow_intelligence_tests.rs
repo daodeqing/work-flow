@@ -11,7 +11,7 @@ use wp_core::dto::ideas::CreateIdeaRequest;
 use wp_core::dto::intelligence::{
     AppendAdvisorMessageRequest, BuildAdvisorContextRequest, CreateAdvisorConversationRequest,
     CreateAdvisorReportRequest, CreateConfigSnapshotRequest, ErrorTriageRequest,
-    PatchExperienceCardRequest, SimulateSkillTriggerRequest, SnippetSearchQuery, TaskRouteRequest,
+    PatchExperienceCardRequest, SimulateSkillTriggerRequest, TaskRouteRequest,
     UpsertExperienceCardRequest, UpsertSessionFeedbackRequest, UpsertSkillReviewRequest,
     UpsertWorkModeRequest,
 };
@@ -380,32 +380,15 @@ fn migration_0011_and_end_to_end_intelligence_pipeline() {
     let diff = core.diff_config_snapshot(&snap.id).unwrap();
     assert!(!diff.items.is_empty());
 
-    // 6. Verify Friction, Idea Radar, Snippets, Error Triage, Secret Scan, Sanitize, Task Route
-    let snippets = core
-        .search_session_snippets(SnippetSearchQuery {
-            q: "health_check".to_string(),
-            language: None,
-            kind: None,
-            client: None,
-            limit: Some(10),
-        })
-        .unwrap();
-    assert!(!snippets.is_empty());
-
-    let radar = core.compute_idea_radar().unwrap();
-    assert_eq!(radar.total_inbox_ideas, 1);
-    assert_eq!(
-        radar.matches[0].recommended_project_id.as_deref(),
-        Some(proj.id.as_str())
-    );
-
+    // 6. Verify Friction, Error Triage, Sanitize, Task Route
     let triage = core
         .triage_error(ErrorTriageRequest {
-            error_text: format!("error E0502 in {}", env.repo_dir.display()),
+            error_text: format!("health_check error E0502 in {}", env.repo_dir.display()),
             project_id: Some(proj.id.clone()),
         })
         .unwrap();
     assert!(!triage.sanitized_error_text.contains(&repo_str));
+    assert!(!triage.local_matches.is_empty());
 
     let san = core
         .sanitize_text(&format!("secret={synthetic_tok} path={repo_str}"))
@@ -413,9 +396,6 @@ fn migration_0011_and_end_to_end_intelligence_pipeline() {
     assert!(!san.sanitized.contains(&synthetic_tok));
     assert!(!san.sanitized.contains(&repo_str));
     assert!(san.redactions_count >= 1);
-
-    let scan = core.scan_project_secrets(&proj.id).unwrap();
-    assert!(scan.passed);
 
     let route = core
         .recommend_task_route(TaskRouteRequest {
@@ -593,20 +573,7 @@ fn utf8_chinese_friction_triage_snippets_and_skill_trigger_safety() {
         "expected 2-char Chinese friction '错了' to be detected: {friction:?}"
     );
 
-    // 2. Chinese code snippet search
-    let snippets = core
-        .search_session_snippets(SnippetSearchQuery {
-            q: "数据库连接池".to_string(),
-            language: Some("rust".to_string()),
-            kind: None,
-            client: None,
-            limit: Some(5),
-        })
-        .unwrap();
-    assert!(!snippets.is_empty());
-    assert!(snippets[0].content.contains("数据库连接池"));
-
-    // 3. Error triage with Chinese message + Windows/Unix paths + secret token
+    // 2. Error triage with Chinese message + Windows/Unix paths + secret token (uses snippet index internally)
     let fake_tok = ["sk", "-99998888777766665555", "aaaa"].concat();
     let triage = core
         .triage_error(ErrorTriageRequest {

@@ -76,7 +76,7 @@
   gap: 8px 12px;
 }
 
-.credential-quota-dense .credential-quota-row:only-child {
+.credential-quota-dense > .credential-quota-rows > .credential-quota-row:only-child {
   grid-column: 1 / -1;
 }
 
@@ -203,7 +203,7 @@
   margin-bottom: 6px;
 }
 
-@container credential-quota (max-width: 180px) {
+@container credential-quota (max-width: 310px) {
   .credential-quota-dense .credential-quota-rows {
     grid-template-columns: minmax(0, 1fr);
   }

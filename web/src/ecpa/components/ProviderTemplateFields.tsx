@@ -1,6 +1,6 @@
 import { Checkbox } from './Checkbox';
 import type { ReactNode } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { Plus, Trash2 } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { providerText, type ProviderTemplateMessage } from '../i18n/providerTemplate';
 import { isRecord, readString } from '../services/managementApi';

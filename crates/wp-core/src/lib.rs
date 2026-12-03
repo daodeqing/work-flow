@@ -30,9 +30,7 @@ pub mod instructions;
 #[cfg(feature = "full")]
 pub mod knowledge;
 #[cfg(feature = "full")]
-pub mod pipeline;
-#[cfg(feature = "full")]
-pub mod pipeline_gate;
+pub mod mcp_inventory;
 #[cfg(feature = "full")]
 pub mod progress;
 #[cfg(feature = "full")]
@@ -50,6 +48,8 @@ pub mod retro;
 #[cfg(feature = "full")]
 pub mod review;
 #[cfg(feature = "full")]
+pub mod rule_resolver;
+#[cfg(feature = "full")]
 pub mod search;
 #[cfg(feature = "full")]
 pub mod sessions;
@@ -63,6 +63,10 @@ pub mod skills;
 pub mod sync;
 #[cfg(feature = "full")]
 pub mod usage;
+#[cfg(feature = "full")]
+pub mod verifications;
+#[cfg(feature = "full")]
+pub mod workflows;
 #[cfg(feature = "full")]
 pub mod workspace;
 
@@ -750,6 +754,40 @@ mod core_facade {
             )
         }
 
+        pub fn list_skill_backups(
+            &self,
+            slug: &str,
+        ) -> WpResult<Vec<crate::dto::workbench::SkillBackupItemDto>> {
+            crate::skill_workbench::list_skill_backups(&self.data_root, slug)
+        }
+
+        pub fn diff_skill_backup(
+            &self,
+            slug: &str,
+            backup_id: &str,
+            client: Option<ClientSource>,
+        ) -> WpResult<crate::dto::workbench::SkillBackupDiffResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            crate::skill_workbench::diff_skill_backup(
+                &self.data_root,
+                &resolved,
+                slug,
+                backup_id,
+                client,
+            )
+        }
+
+        pub fn restore_skill_backup(
+            &self,
+            slug: &str,
+            req: crate::dto::workbench::RestoreSkillBackupRequest,
+        ) -> WpResult<crate::dto::workbench::RestoreSkillBackupResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            crate::skill_workbench::restore_skill_backup(&self.data_root, &resolved, slug, req)
+        }
+
         pub fn get_instructions_overview(&self) -> WpResult<InstructionsOverviewResponse> {
             let cfg = self.config()?;
             let resolved = self.effective_client_roots(&cfg);
@@ -921,7 +959,7 @@ mod core_facade {
 
         pub fn sync_rollback(&self, req: SyncRollbackRequest) -> WpResult<SyncRollbackResponse> {
             let conn = self.conn()?;
-            crate::sync::sync_rollback(&conn, req)
+            crate::sync::sync_rollback_locked(&conn, &self.data_root, req)
         }
 
         // --- Safe MCP Registration / Rollback (F11) ---
@@ -945,7 +983,7 @@ mod core_facade {
 
         pub fn mcp_rollback(&self, req: SyncRollbackRequest) -> WpResult<SyncRollbackResponse> {
             let conn = self.conn()?;
-            crate::sync::mcp::mcp_rollback(&conn, req)
+            crate::sync::mcp::mcp_rollback_locked(&conn, &self.data_root, req)
         }
 
         // --- Read-Only Session Log Indexer & Search (F17) ---
@@ -1056,6 +1094,48 @@ mod core_facade {
         pub fn delete_project_milestone(&self, milestone_id: &str) -> WpResult<()> {
             let conn = self.conn()?;
             crate::progress::delete_project_milestone(&conn, milestone_id)
+        }
+
+        pub fn list_project_verifications(
+            &self,
+            project_id_or_slug: &str,
+            limit_commits: Option<usize>,
+        ) -> WpResult<crate::dto::progress::ProjectVerificationsResponse> {
+            let conn = self.conn()?;
+            crate::verifications::list_project_verifications(
+                &conn,
+                project_id_or_slug,
+                limit_commits,
+            )
+        }
+
+        pub fn record_commit_verification(
+            &self,
+            project_id_or_slug: &str,
+            req: crate::dto::progress::RecordVerificationRequest,
+        ) -> WpResult<crate::dto::progress::CommitVerificationDto> {
+            let conn = self.conn()?;
+            crate::verifications::record_commit_verification(&conn, project_id_or_slug, req)
+        }
+
+        pub fn mcp_record_verification(
+            &self,
+            input: crate::dto::mcp::RecordVerificationInput,
+        ) -> WpResult<crate::dto::progress::CommitVerificationDto> {
+            let req = crate::dto::progress::RecordVerificationRequest {
+                commit_sha: input.commit_sha,
+                branch: input.branch,
+                check_kind: input.check_kind,
+                status: input.status,
+                label: input.label,
+                command: input.command,
+                exit_code: input.exit_code,
+                summary: input.summary,
+                log_excerpt: input.log_excerpt,
+                source: Some("mcp".to_string()),
+                external_url: None,
+            };
+            self.record_commit_verification(&input.project_slug_or_path, req)
         }
 
         pub fn apply_milestone_template(
@@ -1339,6 +1419,37 @@ mod core_facade {
             crate::skill_intel::simulate_skill_trigger(&conn, &self.data_root, &resolved, req)
         }
 
+        pub fn resolve_effective_rules(
+            &self,
+            req: crate::dto::intelligence::ResolveEffectiveRulesRequest,
+        ) -> WpResult<crate::dto::intelligence::ResolveEffectiveRulesResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::rule_resolver::resolve_effective_rules(&conn, &resolved, req)
+        }
+
+        pub fn list_mcp_inventory(
+            &self,
+            project_id: Option<&str>,
+        ) -> WpResult<crate::dto::intelligence::McpInventoryResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::mcp_inventory::list_mcp_inventory(&conn, &resolved, project_id)
+        }
+
+        pub fn resolve_mcp_probe_target(
+            &self,
+            server_id: &str,
+            project_id: Option<&str>,
+        ) -> WpResult<Option<crate::mcp_inventory::McpProbeTarget>> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::mcp_inventory::resolve_mcp_probe_target(&conn, &resolved, server_id, project_id)
+        }
+
         pub fn audit_instructions(
             &self,
         ) -> WpResult<crate::dto::intelligence::InstructionAuditOverviewDto> {
@@ -1526,22 +1637,6 @@ mod core_facade {
             crate::friction::distill_friction_patterns(&conn, limit_sessions.unwrap_or(50))
         }
 
-        pub fn compute_idea_radar(
-            &self,
-        ) -> WpResult<crate::dto::intelligence::IdeaRadarResponseDto> {
-            let cfg = self.config()?;
-            let conn = self.conn()?;
-            crate::friction::compute_idea_radar(&conn, cfg.stale_days)
-        }
-
-        pub fn search_session_snippets(
-            &self,
-            query: crate::dto::intelligence::SnippetSearchQuery,
-        ) -> WpResult<Vec<crate::dto::intelligence::SessionSnippetHitDto>> {
-            let conn = self.conn()?;
-            crate::friction::search_session_snippets(&conn, query)
-        }
-
         pub fn triage_error(
             &self,
             req: crate::dto::intelligence::ErrorTriageRequest,
@@ -1549,15 +1644,6 @@ mod core_facade {
             let cfg = self.config()?;
             let conn = self.conn()?;
             crate::friction::triage_error(&conn, &self.data_root, cfg.stale_days, req)
-        }
-
-        pub fn scan_project_secrets(
-            &self,
-            project_id_or_slug: &str,
-        ) -> WpResult<crate::dto::intelligence::SecretScanResponseDto> {
-            let cfg = self.config()?;
-            let conn = self.conn()?;
-            crate::friction::scan_project_secrets(&conn, cfg.stale_days, project_id_or_slug)
         }
 
         pub fn sanitize_text(
@@ -1600,371 +1686,288 @@ mod core_facade {
             )
         }
 
-        // --- Multi-Client Model-Agnostic Delivery Pipeline ---
-
-        pub fn list_pipeline_roles(
-            &self,
-        ) -> WpResult<Vec<crate::dto::pipeline::PipelineRoleProfileDto>> {
-            let conn = self.conn()?;
-            crate::pipeline::list_role_profiles(&conn)
-        }
-
-        pub fn update_pipeline_role(
-            &self,
-            role_key: &str,
-            req: crate::dto::pipeline::UpdateRoleProfileRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineRoleProfileDto> {
-            let conn = self.conn()?;
-            crate::pipeline::update_role_profile(&conn, role_key, req)
-        }
-
-        pub fn apply_pipeline_role_preset(
-            &self,
-            req: crate::dto::pipeline::ApplyRolePresetRequest,
-        ) -> WpResult<Vec<crate::dto::pipeline::PipelineRoleProfileDto>> {
-            let conn = self.conn()?;
-            crate::pipeline::apply_role_preset(&conn, req)
-        }
-
-        pub fn list_pipeline_runs(
-            &self,
-            project_id: Option<&str>,
-        ) -> WpResult<Vec<crate::dto::pipeline::PipelineRunDto>> {
-            let conn = self.conn()?;
-            crate::pipeline::list_runs(&conn, project_id)
-        }
-
-        pub fn create_pipeline_run(
-            &self,
-            req: crate::dto::pipeline::CreatePipelineRunRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineRunDetailDto> {
-            let cfg = self.config()?;
-            let conn = self.conn()?;
-            crate::pipeline::create_run(&conn, cfg.stale_days, req)
-        }
-
-        pub fn get_pipeline_run(
-            &self,
-            run_id: &str,
-        ) -> WpResult<crate::dto::pipeline::PipelineRunDetailDto> {
-            let conn = self.conn()?;
-            crate::pipeline::get_run_detail(&conn, run_id)
-        }
-
-        pub fn update_pipeline_run(
-            &self,
-            run_id: &str,
-            req: crate::dto::pipeline::UpdatePipelineRunRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineRunDto> {
-            let conn = self.conn()?;
-            crate::pipeline::update_run(&conn, run_id, req)
-        }
-
-        pub fn delete_pipeline_run(&self, run_id: &str) -> WpResult<()> {
-            let conn = self.conn()?;
-            crate::pipeline::delete_run(&conn, run_id)
-        }
-
-        pub fn create_pipeline_slice(
-            &self,
-            run_id: &str,
-            req: crate::dto::pipeline::CreatePipelineSliceRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::create_slice(&conn, run_id, req)
-        }
-
-        pub fn update_pipeline_slice(
-            &self,
-            slice_id: &str,
-            req: crate::dto::pipeline::UpdatePipelineSliceRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::update_slice(&conn, slice_id, req)
-        }
-
-        pub fn delete_pipeline_slice(&self, slice_id: &str) -> WpResult<()> {
-            let conn = self.conn()?;
-            crate::pipeline::delete_slice(&conn, slice_id)
-        }
-
-        pub fn commit_pipeline_slice_plan(
-            &self,
-            slice_id: &str,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::commit_plan_to_base(&conn, slice_id)
-        }
-
-        pub fn record_pipeline_design_decision(
-            &self,
-            slice_id: &str,
-            req: crate::dto::pipeline::RecordDesignDecisionRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::record_design_decision(&conn, slice_id, req)
-        }
-
-        pub fn create_pipeline_slice_worktree(
-            &self,
-            slice_id: &str,
-            req: crate::dto::pipeline::CreateSliceWorktreeRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::create_slice_worktree(&conn, slice_id, req)
-        }
-
-        pub fn submit_pipeline_slice_evidence(
-            &self,
-            slice_id: &str,
-            req: crate::dto::pipeline::SubmitSliceEvidenceRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::submit_slice_evidence(&conn, slice_id, req)
-        }
-
-        pub fn submit_pipeline_slice_review(
-            &self,
-            slice_id: &str,
-            req: crate::dto::pipeline::SubmitSliceReviewRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineReviewDto> {
-            let conn = self.conn()?;
-            crate::pipeline::submit_slice_review(&conn, slice_id, req)
-        }
-
-        pub fn request_pipeline_slice_rework(
-            &self,
-            slice_id: &str,
-            req: crate::dto::pipeline::RequestSliceReworkRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::request_slice_rework(&conn, slice_id, req)
-        }
-
-        pub fn preview_pipeline_merge_dry_run(
-            &self,
-            slice_id: &str,
-        ) -> WpResult<crate::dto::pipeline::MergeDryRunDto> {
-            let conn = self.conn()?;
-            crate::pipeline::preview_merge_dry_run(&conn, slice_id)
-        }
-
-        pub fn submit_pipeline_main_verify(
-            &self,
-            slice_id: &str,
-            req: crate::dto::pipeline::SubmitMainVerifyRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::submit_main_verify(&conn, slice_id, req)
-        }
-
-        pub fn merge_and_archive_pipeline_slice(
-            &self,
-            slice_id: &str,
-            req: crate::dto::pipeline::MergeArchiveSliceRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::merge_and_archive_slice(&conn, slice_id, req)
-        }
-
-        pub fn revert_pipeline_merged_slice(
-            &self,
-            slice_id: &str,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::revert_merged_slice(&conn, slice_id)
-        }
-
-        pub fn find_pipeline_worktree_sessions(
-            &self,
-            slice_id: &str,
-        ) -> WpResult<Vec<crate::dto::pipeline::WorktreeSessionCandidateDto>> {
-            let conn = self.conn()?;
-            crate::pipeline::find_candidate_worktree_sessions(&conn, slice_id)
-        }
-
-        pub fn submit_pipeline_run_audit(
-            &self,
-            run_id: &str,
-            req: crate::dto::pipeline::SubmitRunAuditRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineReviewDto> {
-            let conn = self.conn()?;
-            crate::pipeline::submit_run_audit(&conn, run_id, req)
-        }
-
-        pub fn triage_pipeline_review(
-            &self,
-            review_id: &str,
-            req: crate::dto::pipeline::TriageReviewRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineReviewDto> {
-            let conn = self.conn()?;
-            crate::pipeline::triage_audit_review(&conn, review_id, req)
-        }
-
-        pub fn spawn_pipeline_cleanup_slice(
-            &self,
-            review_id: &str,
-            req: crate::dto::pipeline::SpawnCleanupSliceRequest,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
-            let conn = self.conn()?;
-            crate::pipeline::spawn_cleanup_slice(&conn, review_id, req)
-        }
-
-        pub fn get_pipeline_guardrail_template(
+        pub fn get_guardrail_template(
             &self,
             client: &str,
-        ) -> WpResult<crate::dto::pipeline::GuardrailTemplateDto> {
-            crate::pipeline::get_guardrail_template(client)
+        ) -> WpResult<crate::dto::intelligence::GuardrailTemplateDto> {
+            crate::instruction_audit::get_guardrail_template(client)
         }
 
-        // --- 5 Cross-Client Pipeline MCP Handlers ---
+        // --- Multi-Workflow Orchestration, Custom Registry & Safe Sync ---
 
-        pub fn pipeline_get_routing(
+        pub fn list_workflows(
             &self,
-            input: crate::dto::mcp::PipelineGetRoutingInput,
-        ) -> WpResult<crate::dto::mcp::PipelineGetRoutingOutput> {
+            project_id: Option<&str>,
+        ) -> WpResult<Vec<crate::dto::workflows::WorkflowConfig>> {
             let conn = self.conn()?;
-            let roles = crate::pipeline::list_role_profiles(&conn)?;
-            let runs = crate::pipeline::list_runs(&conn, input.project_id.as_deref())?;
-            Ok(crate::dto::mcp::PipelineGetRoutingOutput { roles, runs })
+            crate::workflows::list_workflows(&conn, project_id)
         }
 
-        pub fn pipeline_get_contract(
+        pub fn get_workflow(
             &self,
-            input: crate::dto::mcp::PipelineGetContractInput,
-        ) -> WpResult<crate::dto::mcp::PipelineGetContractOutput> {
+            workflow_id: &str,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
             let conn = self.conn()?;
-            let slice = crate::pipeline::get_slice_dto(&conn, &input.slice_id)?;
-            let run = crate::pipeline::get_run_detail(&conn, &slice.run_id)?.run;
-            let roles = crate::pipeline::list_role_profiles(&conn)?;
-            Ok(crate::dto::mcp::PipelineGetContractOutput { run, slice, roles })
+            crate::workflows::get_workflow(&conn, workflow_id)
         }
 
-        pub fn pipeline_submit_evidence(
+        pub fn create_workflow(
             &self,
-            input: crate::dto::mcp::PipelineSubmitEvidenceInput,
-        ) -> WpResult<crate::dto::pipeline::PipelineSliceDto> {
+            req: crate::dto::workflows::CreateWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
             let conn = self.conn()?;
-            crate::pipeline::submit_slice_evidence(
+            crate::workflows::create_workflow(&conn, req)
+        }
+
+        pub fn update_workflow(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::UpdateWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let conn = self.conn()?;
+            crate::workflows::update_workflow(&conn, workflow_id, req)
+        }
+
+        pub fn clone_workflow(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::CloneWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let conn = self.conn()?;
+            crate::workflows::clone_workflow(&conn, workflow_id, req)
+        }
+
+        pub fn delete_workflow(&self, workflow_id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::workflows::delete_workflow(&conn, workflow_id)
+        }
+
+        pub fn reset_builtin_workflow(
+            &self,
+            workflow_id: &str,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let conn = self.conn()?;
+            crate::workflows::reset_builtin_workflow(&conn, workflow_id)
+        }
+
+        pub fn set_workflow_projects(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::SetWorkflowProjectsRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::set_workflow_projects(&conn, cfg.stale_days, workflow_id, req)
+        }
+
+        pub fn add_workflow_project(
+            &self,
+            workflow_id: &str,
+            project_id_or_slug: &str,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::add_workflow_project(
                 &conn,
-                &input.slice_id,
-                crate::dto::pipeline::SubmitSliceEvidenceRequest {
-                    command: input.command,
-                    exit_code: input.exit_code,
-                    output_excerpt: input.output_excerpt,
-                    implementer_client: input.implementer_client,
-                    implementer_model: input.implementer_model,
-                    implementer_session_id: input.implementer_session_id,
-                    waive_preflight_reason: input.waive_preflight_reason,
-                },
+                cfg.stale_days,
+                workflow_id,
+                project_id_or_slug,
             )
         }
 
-        pub fn pipeline_submit_review(
+        pub fn remove_workflow_project(
             &self,
-            input: crate::dto::mcp::PipelineSubmitReviewInput,
-        ) -> WpResult<crate::dto::pipeline::PipelineReviewDto> {
+            workflow_id: &str,
+            project_id_or_slug: &str,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let cfg = self.config()?;
             let conn = self.conn()?;
-            crate::pipeline::submit_slice_review(
+            crate::workflows::remove_workflow_project(
                 &conn,
-                &input.slice_id,
-                crate::dto::pipeline::SubmitSliceReviewRequest {
-                    review_kind: input.review_kind,
-                    reviewer_role: input.reviewer_role,
-                    reviewer_client: input.reviewer_client,
-                    reviewer_model: input.reviewer_model,
-                    reviewer_reasoning: input.reviewer_reasoning,
-                    reviewer_session_id: input.reviewer_session_id,
-                    reviewed_commit_sha: input.reviewed_commit_sha,
-                    is_shadow: input.is_shadow,
-                    verdict: input.verdict,
-                    summary: input.summary,
-                    findings: input.findings,
-                    raw_report_markdown: input.raw_report_markdown,
-                    duration_ms: None,
-                },
+                cfg.stale_days,
+                workflow_id,
+                project_id_or_slug,
             )
         }
 
-        pub fn pipeline_record_decision(
+        pub fn list_workflows_for_project(
             &self,
-            input: crate::dto::mcp::PipelineRecordDecisionInput,
-        ) -> WpResult<crate::dto::mcp::PipelineRecordDecisionOutput> {
+            project_id_or_path: &str,
+        ) -> WpResult<Vec<crate::dto::workflows::WorkflowConfig>> {
+            let cfg = self.config()?;
             let conn = self.conn()?;
-            let kind = input.decision_kind.trim().to_string();
-            match kind.as_str() {
-                "design_mockup" => {
-                    let slice_id = input.slice_id.as_deref().ok_or_else(|| {
-                        WpError::Validation("design_mockup decision requires slice_id".to_string())
-                    })?;
-                    let selected_option = input.selected_option.ok_or_else(|| {
-                        WpError::Validation("design_mockup decision requires selected_option".to_string())
-                    })?;
-                    let slice = crate::pipeline::record_design_decision(
-                        &conn,
-                        slice_id,
-                        crate::dto::pipeline::RecordDesignDecisionRequest {
-                            selected_option,
-                            decision_note: input.decision_note,
-                        },
-                    )?;
-                    Ok(crate::dto::mcp::PipelineRecordDecisionOutput {
-                        ok: true,
-                        decision_kind: kind,
-                        message: "Design mockup selection recorded".to_string(),
-                        slice: Some(slice),
-                        review: None,
-                    })
-                }
-                "triage" => {
-                    let review_id = input.review_id.as_deref().ok_or_else(|| {
-                        WpError::Validation("triage decision requires review_id".to_string())
-                    })?;
-                    let updates = input.triage_updates.unwrap_or_default();
-                    let rev = crate::pipeline::triage_audit_review(
-                        &conn,
-                        review_id,
-                        crate::dto::pipeline::TriageReviewRequest { updates },
-                    )?;
-                    Ok(crate::dto::mcp::PipelineRecordDecisionOutput {
-                        ok: true,
-                        decision_kind: kind,
-                        message: "Audit finding triage recorded".to_string(),
-                        slice: None,
-                        review: Some(rev),
-                    })
-                }
-                "main_verify" => {
-                    let slice_id = input.slice_id.as_deref().ok_or_else(|| {
-                        WpError::Validation("main_verify decision requires slice_id".to_string())
-                    })?;
-                    let command = input.main_verify_command.ok_or_else(|| {
-                        WpError::Validation("main_verify decision requires main_verify_command".to_string())
-                    })?;
-                    let exit_code = input.main_verify_exit_code.unwrap_or(-1);
-                    let output_excerpt = input.main_verify_excerpt.unwrap_or_default();
-                    let slice = crate::pipeline::submit_main_verify(
-                        &conn,
-                        slice_id,
-                        crate::dto::pipeline::SubmitMainVerifyRequest {
-                            command,
-                            exit_code,
-                            output_excerpt,
-                            ui_verified: input.ui_verified,
-                        },
-                    )?;
-                    Ok(crate::dto::mcp::PipelineRecordDecisionOutput {
-                        ok: true,
-                        decision_kind: kind,
-                        message: "Main branch verification recorded".to_string(),
-                        slice: Some(slice),
-                        review: None,
-                    })
-                }
-                other => Err(WpError::Validation(format!(
-                    "Unsupported decision_kind '{other}' (expected design_mockup, triage, or main_verify)"
-                ))),
-            }
+            let (_, workflows) = crate::workflows::list_workflows_for_project(
+                &conn,
+                cfg.stale_days,
+                project_id_or_path,
+            )?;
+            Ok(workflows)
+        }
+
+        pub fn list_custom_models(
+            &self,
+            client_id: Option<&str>,
+        ) -> WpResult<Vec<crate::dto::workflows::CustomModelEntry>> {
+            let conn = self.conn()?;
+            crate::workflows::list_custom_models(&conn, client_id)
+        }
+
+        pub fn create_custom_model(
+            &self,
+            req: crate::dto::workflows::UpsertCustomModelRequest,
+        ) -> WpResult<crate::dto::workflows::CustomModelEntry> {
+            let conn = self.conn()?;
+            crate::workflows::create_custom_model(&conn, req)
+        }
+
+        pub fn update_custom_model(
+            &self,
+            id: &str,
+            req: crate::dto::workflows::UpsertCustomModelRequest,
+        ) -> WpResult<crate::dto::workflows::CustomModelEntry> {
+            let conn = self.conn()?;
+            crate::workflows::update_custom_model(&conn, id, req)
+        }
+
+        pub fn delete_custom_model(&self, id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::workflows::delete_custom_model(&conn, id)
+        }
+
+        pub fn list_custom_clients(
+            &self,
+        ) -> WpResult<Vec<crate::dto::workflows::CustomClientEntry>> {
+            let conn = self.conn()?;
+            crate::workflows::list_custom_clients(&conn)
+        }
+
+        pub fn get_custom_client(
+            &self,
+            id: &str,
+        ) -> WpResult<crate::dto::workflows::CustomClientEntry> {
+            let conn = self.conn()?;
+            crate::workflows::get_custom_client(&conn, id)
+        }
+
+        pub fn create_custom_client(
+            &self,
+            req: crate::dto::workflows::UpsertCustomClientRequest,
+        ) -> WpResult<crate::dto::workflows::CustomClientEntry> {
+            let conn = self.conn()?;
+            crate::workflows::create_custom_client(&conn, req)
+        }
+
+        pub fn update_custom_client(
+            &self,
+            id: &str,
+            req: crate::dto::workflows::UpsertCustomClientRequest,
+        ) -> WpResult<crate::dto::workflows::CustomClientEntry> {
+            let conn = self.conn()?;
+            crate::workflows::update_custom_client(&conn, id, req)
+        }
+
+        pub fn delete_custom_client(&self, id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::workflows::delete_custom_client(&conn, id)
+        }
+
+        pub fn sync_workflow(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::SyncWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::SyncWorkflowResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::sync::workflow::sync_workflow(
+                &conn,
+                &self.data_root,
+                cfg.stale_days,
+                &resolved,
+                workflow_id,
+                req,
+            )
+        }
+
+        pub fn sync_workflow_with_roots(
+            &self,
+            roots: &ClientRootsConfig,
+            workflow_id: &str,
+            req: crate::dto::workflows::SyncWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::SyncWorkflowResponse> {
+            let cfg = self.config()?;
+            let resolved = roots.resolve_with(&cfg);
+            let conn = self.conn()?;
+            crate::sync::workflow::sync_workflow(
+                &conn,
+                &self.data_root,
+                cfg.stale_days,
+                &resolved,
+                workflow_id,
+                req,
+            )
+        }
+
+        pub fn workflow_sync_rollback(
+            &self,
+            req: SyncRollbackRequest,
+        ) -> WpResult<SyncRollbackResponse> {
+            let (resp, _) = self.workflow_sync_rollback_with_workflow_id(req)?;
+            Ok(resp)
+        }
+
+        pub fn workflow_sync_rollback_with_workflow_id(
+            &self,
+            req: SyncRollbackRequest,
+        ) -> WpResult<(SyncRollbackResponse, Option<String>)> {
+            let conn = self.conn()?;
+            crate::sync::workflow::workflow_sync_rollback_locked_with_workflow_id(
+                &conn,
+                &self.data_root,
+                req,
+            )
+        }
+
+        pub fn build_workflow_launch_prompt(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::GenerateWorkflowLaunchPromptRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowLaunchPromptResponse> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::build_workflow_launch_prompt(
+                &conn,
+                &self.data_root,
+                cfg.stale_days,
+                cfg.context_budget_tokens,
+                workflow_id,
+                req,
+            )
+        }
+
+        pub fn mcp_workflow_list(
+            &self,
+            input: crate::dto::mcp::WorkflowListInput,
+        ) -> WpResult<crate::dto::mcp::WorkflowListOutput> {
+            let conn = self.conn()?;
+            crate::workflows::mcp_workflow_list(&conn, input)
+        }
+
+        pub fn mcp_workflow_get(
+            &self,
+            input: crate::dto::mcp::WorkflowGetInput,
+        ) -> WpResult<crate::dto::mcp::WorkflowGetOutput> {
+            let conn = self.conn()?;
+            crate::workflows::mcp_workflow_get(&conn, input)
+        }
+
+        pub fn mcp_workflow_get_for_project(
+            &self,
+            input: crate::dto::mcp::WorkflowGetForProjectInput,
+        ) -> WpResult<crate::dto::mcp::WorkflowGetForProjectOutput> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::mcp_workflow_get_for_project(&conn, cfg.stale_days, input)
         }
     }
 }

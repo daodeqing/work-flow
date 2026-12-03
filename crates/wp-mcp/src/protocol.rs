@@ -1,8 +1,8 @@
 use serde_json::{json, Map, Value};
 use wp_core::dto::mcp::{
-    CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput, HandoffUpdateInput,
-    PipelineGetContractInput, PipelineGetRoutingInput, PipelineRecordDecisionInput,
-    PipelineSubmitEvidenceInput, PipelineSubmitReviewInput, SearchMemoryInput,
+    mcp_tools_schema, CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput,
+    HandoffUpdateInput, RecordVerificationInput, SearchMemoryInput, WorkflowGetForProjectInput,
+    WorkflowGetInput, WorkflowListInput,
 };
 
 use crate::bridge::{format_tool_outcome, McpBridge};
@@ -84,15 +84,13 @@ impl McpServer {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        if !jsonrpc_ok || method_opt.is_none() {
+        let Some(method) = method_opt.filter(|_| jsonrpc_ok) else {
             return Some(jsonrpc_error(
                 id_opt.unwrap_or(Value::Null),
                 -32600,
                 "invalid request: requires jsonrpc \"2.0\" and non-empty string method",
             ));
-        }
-
-        let method = method_opt.unwrap();
+        };
         let params = obj.get("params").cloned();
 
         // Notification (no "id" key present): never emit a response
@@ -197,40 +195,29 @@ impl McpServer {
                     return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
                 }
             },
-            "pipeline_get_routing" => match serde_json::from_value::<PipelineGetRoutingInput>(args)
-            {
-                Ok(input) => self.bridge.execute_pipeline_get_routing(input),
+            "workflow_list" => match serde_json::from_value::<WorkflowListInput>(args) {
+                Ok(input) => self.bridge.execute_workflow_list(input),
                 Err(err) => {
                     return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
                 }
             },
-            "pipeline_get_contract" => {
-                match serde_json::from_value::<PipelineGetContractInput>(args) {
-                    Ok(input) => self.bridge.execute_pipeline_get_contract(input),
+            "workflow_get" => match serde_json::from_value::<WorkflowGetInput>(args) {
+                Ok(input) => self.bridge.execute_workflow_get(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
+            "workflow_get_for_project" => {
+                match serde_json::from_value::<WorkflowGetForProjectInput>(args) {
+                    Ok(input) => self.bridge.execute_workflow_get_for_project(input),
                     Err(err) => {
                         return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
                     }
                 }
             }
-            "pipeline_submit_evidence" => {
-                match serde_json::from_value::<PipelineSubmitEvidenceInput>(args) {
-                    Ok(input) => self.bridge.execute_pipeline_submit_evidence(input),
-                    Err(err) => {
-                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
-                    }
-                }
-            }
-            "pipeline_submit_review" => {
-                match serde_json::from_value::<PipelineSubmitReviewInput>(args) {
-                    Ok(input) => self.bridge.execute_pipeline_submit_review(input),
-                    Err(err) => {
-                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
-                    }
-                }
-            }
-            "pipeline_record_decision" => {
-                match serde_json::from_value::<PipelineRecordDecisionInput>(args) {
-                    Ok(input) => self.bridge.execute_pipeline_record_decision(input),
+            "project_record_verification" => {
+                match serde_json::from_value::<RecordVerificationInput>(args) {
+                    Ok(input) => self.bridge.execute_record_verification(input),
                     Err(err) => {
                         return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
                     }
@@ -273,179 +260,4 @@ fn jsonrpc_error(id: Value, code: i32, message: impl Into<String>) -> Value {
             "message": message.into()
         }
     })
-}
-
-pub fn mcp_tools_schema() -> Vec<Value> {
-    vec![
-        json!({
-            "name": "capture_idea",
-            "description": "Capture a new idea into the Work Platform Idea Inbox.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["title"],
-                "properties": {
-                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                    "body": { "type": "string" },
-                    "tags": { "type": "array", "items": { "type": "string" } },
-                    "project_hint": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "get_project_context",
-            "description": "Fetch active STATUS.md, recent handoffs, uncommitted git warning, and context budget for a project.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path"],
-                "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "handoff_update",
-            "description": "Record a 3-5 line cross-client handoff summary, update STATUS.md, and sync managed blocks.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path", "summary_lines", "client_source"],
-                "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 },
-                    "summary_lines": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "minItems": 3,
-                        "maxItems": 5
-                    },
-                    "next_action": { "type": "string" },
-                    "client_source": {
-                        "type": "string",
-                        "enum": ["antigravity", "codex", "cindy", "t3", "claude", "manual"]
-                    },
-                    "decision": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "search_memory",
-            "description": "Search across project MEMORY.md, DECISIONS.md, indexed sessions, and ideas.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string", "minLength": 1 },
-                    "scope": {
-                        "type": "string",
-                        "enum": ["all", "memory", "decisions", "sessions", "ideas"],
-                        "default": "all"
-                    },
-                    "project_id": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
-                }
-            }
-        }),
-        json!({
-            "name": "get_workflow_brief",
-            "description": "Read-only advisor brief: workflow health score, next steps, pinned experiences, dominant model, and skill hints.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "project_slug_or_path": { "type": "string" },
-                    "include_experiences": { "type": "boolean", "default": true },
-                    "include_skill_hints": { "type": "boolean", "default": true }
-                }
-            }
-        }),
-        json!({
-            "name": "pipeline_get_routing",
-            "description": "Read model-agnostic pipeline role routing matrix and active pipeline runs.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "project_id": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "pipeline_get_contract",
-            "description": "Fetch self-contained slice contract, allowed file globs, design approval, rework checklist, and role profiles.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["slice_id"],
-                "properties": {
-                    "slice_id": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "pipeline_submit_evidence",
-            "description": "Submit real execution verification command output (exit_code=0 required) and trigger Layer 1 zero-token preflight gate.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["slice_id", "command", "exit_code", "output_excerpt"],
-                "properties": {
-                    "slice_id": { "type": "string", "minLength": 1 },
-                    "command": { "type": "string", "minLength": 1 },
-                    "exit_code": { "type": "integer" },
-                    "output_excerpt": { "type": "string" },
-                    "implementer_client": { "type": "string" },
-                    "implementer_model": { "type": "string" },
-                    "implementer_session_id": { "type": "string" },
-                    "waive_preflight_reason": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "pipeline_submit_review",
-            "description": "Submit structured read-only independent review (anti-self-review + grounding enforced; supports shadow A/B mode).",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["slice_id", "review_kind", "reviewer_client", "reviewer_model", "verdict"],
-                "properties": {
-                    "slice_id": { "type": "string", "minLength": 1 },
-                    "review_kind": { "type": "string", "minLength": 1 },
-                    "reviewer_role": { "type": "string" },
-                    "reviewer_client": { "type": "string", "minLength": 1 },
-                    "reviewer_model": { "type": "string", "minLength": 1 },
-                    "reviewer_reasoning": { "type": "string" },
-                    "reviewer_session_id": { "type": "string" },
-                    "reviewed_commit_sha": { "type": "string" },
-                    "is_shadow": { "type": "boolean" },
-                    "verdict": { "type": "string", "enum": ["approved", "changes_requested", "audit_recorded"] },
-                    "summary": { "type": "string" },
-                    "findings": { "type": "array", "items": { "type": "object" } },
-                    "raw_report_markdown": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "pipeline_record_decision",
-            "description": "Record design_mockup selection, verifier triage verdicts, or final main_verify evidence.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["decision_kind"],
-                "properties": {
-                    "decision_kind": { "type": "string", "enum": ["design_mockup", "triage", "main_verify"] },
-                    "slice_id": { "type": "string" },
-                    "review_id": { "type": "string" },
-                    "selected_option": { "type": "string" },
-                    "decision_note": { "type": "string" },
-                    "triage_updates": { "type": "array", "items": { "type": "object" } },
-                    "main_verify_command": { "type": "string" },
-                    "main_verify_exit_code": { "type": "integer" },
-                    "main_verify_excerpt": { "type": "string" },
-                    "ui_verified": { "type": "boolean" }
-                }
-            }
-        }),
-    ]
 }

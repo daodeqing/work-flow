@@ -22,7 +22,6 @@
     "diff": "^8.0.2",
     "konva": "10.11.0",
     "lottie-web": "^5.13.0",
-    "lucide-react": "^1.24.0",
     "motion": "^12.0.0",
     "ola": "^1.2.2",
     "react": "^19.1.0",
@@ -30,7 +29,6 @@
     "react-markdown": "^10.1.0",
     "shifty": "3.0.9",
     "sonner": "^2.0.8",
-    "three": "0.187.0",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
@@ -38,7 +36,6 @@
     "@types/ola": "^1.2.3",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "@types/three": "0.187.0",
     "@vitejs/plugin-react": "^4.5.0",
     "sass": "^1.106.1",
     "tailwindcss": "^4.1.0",

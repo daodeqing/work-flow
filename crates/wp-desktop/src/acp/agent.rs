@@ -9,6 +9,18 @@ pub(super) const MIN_MAX_LIVE: usize = 4;
 pub(super) const MAX_MAX_LIVE: usize = 256;
 const IDLE: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(50);
+const MAX_EMPTY_TOOL_RESULT_RECOVERIES: usize = 1;
+
+fn should_recover_empty_turn(
+    saw_text: bool,
+    tool_generation_before: usize,
+    tool_generation_after: usize,
+    recoveries: usize,
+) -> bool {
+    !saw_text
+        && tool_generation_after > tool_generation_before
+        && recoveries < MAX_EMPTY_TOOL_RESULT_RECOVERIES
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Protocol {
@@ -88,6 +100,7 @@ pub(super) struct Session {
     identity: Identity,
     expires: Instant,
     supports_images: bool,
+    tool_result_generation: Arc<AtomicUsize>,
 }
 
 impl Drop for Session {
@@ -322,13 +335,19 @@ impl Sessions {
                 .try_send(request.prompt.clone())
                 .map_err(|_| ())
         } else {
-            results.into_iter().try_for_each(|(id, content)| {
+            let previous_generation = turn.tool_result_generation.fetch_add(1, Ordering::AcqRel);
+            let sent = results.into_iter().try_for_each(|(id, content)| {
                 turn.pending
                     .remove(id)
                     .unwrap()
                     .try_send(json!({"content":[{"type":"text","text":content}]}))
                     .map_err(|_| ())
-            })
+            });
+            if sent.is_err() {
+                turn.tool_result_generation
+                    .store(previous_generation, Ordering::Release);
+            }
+            sent
         };
         if delivery.is_err() {
             live.cancel.store(true, Ordering::Release);
@@ -363,6 +382,7 @@ impl Sessions {
         let (sender, receiver) = mpsc::sync_channel(128);
         let (commands, prompts) = mpsc::sync_channel(1);
         let cancel = Arc::new(AtomicBool::new(false));
+        let tool_result_generation = Arc::new(AtomicUsize::new(0));
         let live = Live {
             account_id,
             turn: Arc::new(Mutex::new(Session {
@@ -375,6 +395,7 @@ impl Sessions {
                 identity,
                 expires: Instant::now() + TOOL_WAIT,
                 supports_images: client.supports_prompt_images(),
+                tool_result_generation: tool_result_generation.clone(),
             })),
             cancel: cancel.clone(),
         };
@@ -391,7 +412,7 @@ impl Sessions {
                     None
                 } else {
                     client.allow_api_tools(&tools);
-                    instructions.push_str("\n\nThe API client provides tools through api_client. Use only those tools when needed. Do not use local built-in tools. Their results will arrive from the API client; wait for each result before continuing.");
+                    instructions.push_str("\n\nThe API client provides tools through the api_client MCP server (exposed as mcp_api_client_<tool>). Always call the mcp_api_client_<tool> tool when needed even if a local built-in tool has a similar name. Do not use local built-in tools. Their results will arrive from the API client; wait for each result before continuing.");
                     Some(Transport::start(&tools, sender.clone(), cancel.clone())?)
                 };
                 let servers = transport
@@ -404,8 +425,10 @@ impl Sessions {
                     .filter(|id| !id.is_empty())
                     .ok_or_else(|| "ACP did not return a session ID".to_owned())?;
                 client.model(&session, &model, &cancel)?;
+                let mut empty_tool_recoveries = 0_usize;
                 loop {
                     let mut bytes = 0_usize;
+                    let tool_generation_before = tool_result_generation.load(Ordering::Acquire);
                     let result = client.agent_prompt(
                         json!({"sessionId":session_id,"prompt":prompt}),
                         &cancel,
@@ -431,6 +454,21 @@ impl Sessions {
                             format!("ACP agent turn stopped: {}", result["stopReason"]).into()
                         );
                     }
+                    let tool_generation_after = tool_result_generation.load(Ordering::Acquire);
+                    if should_recover_empty_turn(
+                        bytes > 0,
+                        tool_generation_before,
+                        tool_generation_after,
+                        empty_tool_recoveries,
+                    ) {
+                        empty_tool_recoveries += 1;
+                        prompt = vec![bridge::PromptBlock::Text {
+                            text: "Continue using the tool result you just received and provide your response."
+                                .to_string(),
+                        }];
+                        continue;
+                    }
+                    empty_tool_recoveries = 0;
                     if !persistent {
                         return Ok(());
                     }
@@ -744,6 +782,7 @@ mod tests {
                 identity,
                 expires: Instant::now() - POLL,
                 supports_images: false,
+                tool_result_generation: Arc::new(AtomicUsize::new(0)),
             })),
         };
         let id = format!("resp_acp_{}", "0".repeat(48));
@@ -771,6 +810,7 @@ mod tests {
                 transcript: None,
                 identity: identity("old", Protocol::Chat),
                 expires: Instant::now() + TOOL_WAIT,
+                tool_result_generation: Arc::new(AtomicUsize::new(0)),
             })),
         };
         state
@@ -810,6 +850,7 @@ mod tests {
                 transcript: None,
                 identity: first.clone(),
                 expires: Instant::now() + TOOL_WAIT,
+                tool_result_generation: Arc::new(AtomicUsize::new(0)),
             })),
         };
         sessions
@@ -873,6 +914,7 @@ mod tests {
                     transcript: None,
                     identity: identity(id, Protocol::Chat),
                     expires: Instant::now() + TOOL_WAIT,
+                    tool_result_generation: Arc::new(AtomicUsize::new(0)),
                 })),
             };
             (live, cancel)

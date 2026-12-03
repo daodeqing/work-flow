@@ -4,15 +4,14 @@ import { restartCoreProcess, startCoreProcess, stopCoreProcess } from '../servic
 import { getCoreConfigSettings, getCoreTlsSettings } from '../services/coreSettings';
 import { selectedRemoteEndpoint } from '../services/remoteCpa';
 import { getGuiSettings } from '../services/appSettings';
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { getVersion } from '../services/platform';
-import { Download, LoaderCircle, Play, RefreshCw, RotateCw, Square } from 'lucide-react';
+import { Download, LoaderCircle, Play, RefreshCw, RotateCw, Square } from '../../assets/work-flow-action-icons';
 import { useCoreRuntime } from '../coreRuntime';
 import { clientApiProfiles } from '../services/clientAccess';
 import { useI18n } from '../i18n';
 import { useAppUpdate } from '../appUpdate';
 import { FloatingNotice, useAppNotice } from '../appNotice';
-import { VersionManagementPage, displayAppVersion } from './VersionManagementPage';
 import { HomeAccessPanel } from './HomeAccessPanel';
 import { HomeOverviewCards } from './HomeOverviewCards';
 import { RoutingPanel } from '../components/routing/RoutingPanel';
@@ -22,13 +21,26 @@ import { EcpaLottieBeacon } from '../components/EcpaLottieBeacon';
 import { useHomeOverview } from './useHomeOverview';
 import './HomeDashboard.css';
 
+const LazyVersionManagementPage = lazy(() =>
+  import('./VersionManagementPage').then((m) => ({ default: m.VersionManagementPage })),
+);
+
+function displayAppVersion(version: string) {
+  const resolvedVersion = version.trim();
+  return resolvedVersion.startsWith('v') ? resolvedVersion : `v${resolvedVersion}`;
+}
+
 type CoreProcessCommand = 'start_core_process' | 'stop_core_process' | 'restart_core_process';
 
 export type KernelView = 'home' | 'versions';
 
 export function KernelPage({ view = 'home' }: { view?: KernelView }) {
   if (view === 'versions') {
-    return <VersionManagementPage />;
+    return (
+      <Suspense fallback={null}>
+        <LazyVersionManagementPage />
+      </Suspense>
+    );
   }
 
   const { t } = useI18n();
@@ -60,8 +72,8 @@ export function KernelPage({ view = 'home' }: { view?: KernelView }) {
     let disposed = false;
     let unlistenConfig: (() => void) | null = null;
 
-    void onConfigFilesChanged(() => {
-      if (disposed) return;
+    void onConfigFilesChanged((event) => {
+      if (disposed || event.payload?.affectsCoreConfig === false) return;
       setConfigRevision((value) => value + 1);
       void loadGuiSettings();
       void loadTlsSettings();

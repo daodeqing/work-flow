@@ -24,7 +24,7 @@ import {
   Trash2,
   TriangleAlert,
   X,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { Dialog } from '../components/Dialog';
 import {
@@ -333,6 +333,7 @@ export function CodexSessionsPanel() {
             type="button"
             className="secondary-button small-button"
             disabled={busy || loading}
+            aria-busy={loading || undefined}
             onClick={() => void loadPage(currentOffset)}
           >
             <RefreshCw size={15} className={loading ? 'spin' : ''} />
@@ -366,6 +367,7 @@ export function CodexSessionsPanel() {
               type="button"
               className="secondary-button small-button"
               disabled={busy || loading}
+              aria-busy={operation === 'preview' || undefined}
               onClick={() => void previewCleanup()}
             >
               {operation === 'preview' ? <LoaderCircle size={15} className="spin" /> : <ScanSearch size={15} />}
@@ -375,6 +377,7 @@ export function CodexSessionsPanel() {
               type="button"
               className="secondary-button small-button"
               disabled={busy}
+              aria-busy={operation === 'repair' || undefined}
               onClick={() => void repairSessions()}
             >
               {operation === 'repair' ? <LoaderCircle size={15} className="spin" /> : <ShieldCheck size={15} />}
@@ -395,6 +398,7 @@ export function CodexSessionsPanel() {
               <div
                 className="codex-session-progress-track"
                 role="progressbar"
+                aria-label={t('agents.sessions.repairTitle')}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={repairProgress.percent}
@@ -409,14 +413,14 @@ export function CodexSessionsPanel() {
 
       <MessageNotice message={notice?.message} tone={notice?.kind === 'warning' ? 'info' : notice?.kind ?? 'info'} onDismiss={() => setNotice(null)} />
 
-      <section className="surface-section codex-session-list-section">
+      <section className="surface-section codex-session-list-section" aria-busy={loading || undefined}>
         <div className="codex-session-list-head">
           <div>
             <strong>{t('agents.sessions.localSessions')}</strong>
             <span>{t('agents.sessions.pageDescription', { page: currentPage, size: page?.limit ?? PAGE_SIZE })}</span>
           </div>
           <div className="codex-session-selection-actions">
-            {selectionMode ? <span>{t('agents.sessions.selected', { count: selectedSessions.length })}</span> : null}
+            {selectionMode ? <span role="status">{t('agents.sessions.selected', { count: selectedSessions.length })}</span> : null}
             {selectionMode ? (
               <>
                 <button type="button" className="secondary-button small-button" disabled={busy || allSelected} onClick={() => setSelectedIds(new Set(sessions.map((session) => session.id)))}>{t('agents.sessions.selectAll')}</button>
@@ -428,12 +432,13 @@ export function CodexSessionsPanel() {
               type="button"
               className="secondary-button small-button"
               disabled={busy || sessions.length === 0}
+              aria-pressed={selectionMode}
               onClick={() => {
                 setSelectionMode((current) => !current);
                 setSelectedIds(new Set());
               }}
             >
-              {selectionMode ? t('common.cancel') : t('agents.sessions.multiSelect')}
+              {t('agents.sessions.multiSelect')}
             </button>
           </div>
         </div>
@@ -530,17 +535,17 @@ export function CodexSessionsPanel() {
         <Dialog className="config-dialog codex-session-cleanup-dialog" labelledBy="codex-session-cleanup-title" onClose={() => setCleanupPreview(null)} closeDisabled={operation === 'cleanup'}>
           <div className="config-dialog-heading">
             <div><TriangleAlert size={19} /><h2 id="codex-session-cleanup-title">{t('agents.sessions.cleanupTitle')}</h2></div>
-            <button type="button" className="icon-button quiet ghost tiny-button" aria-label={t('common.close')} onClick={() => setCleanupPreview(null)}><X size={16} /></button>
+            <button type="button" className="icon-button quiet ghost tiny-button" aria-label={t('common.close')} disabled={operation === 'cleanup'} onClick={() => setCleanupPreview(null)}><X size={16} /></button>
           </div>
           <p>{t('agents.sessions.cleanupDescription', { count: cleanupPreview.candidates.length })}</p>
           <label className="codex-session-cleanup-select-all">
-            <Checkbox checked={cleanupSelectedIds.size === cleanupPreview.candidates.length && cleanupPreview.candidates.length > 0} indeterminate={cleanupSelectedIds.size > 0 && cleanupSelectedIds.size < cleanupPreview.candidates.length} onChange={(event) => setCleanupSelectedIds(event.currentTarget.checked ? new Set(cleanupPreview.candidates.map((candidate) => candidate.id)) : new Set())} />
+            <Checkbox checked={cleanupSelectedIds.size === cleanupPreview.candidates.length && cleanupPreview.candidates.length > 0} indeterminate={cleanupSelectedIds.size > 0 && cleanupSelectedIds.size < cleanupPreview.candidates.length} disabled={operation === 'cleanup'} onChange={(event) => setCleanupSelectedIds(event.currentTarget.checked ? new Set(cleanupPreview.candidates.map((candidate) => candidate.id)) : new Set())} />
             <span>{t('agents.sessions.cleanupSelectAll')}</span>
           </label>
           <div className="surface-section codex-session-cleanup-list">
             {cleanupPreview.candidates.map((candidate) => (
               <label key={candidate.id}>
-                <Checkbox checked={cleanupSelectedIds.has(candidate.id)} onChange={(event) => {
+                <Checkbox checked={cleanupSelectedIds.has(candidate.id)} disabled={operation === 'cleanup'} onChange={(event) => {
                     const checked = event.currentTarget.checked;
                     setCleanupSelectedIds((current) => {
                       const next = new Set(current);
@@ -555,7 +560,7 @@ export function CodexSessionsPanel() {
           </div>
           <div className="config-dialog-actions two-actions">
             <button type="button" className="secondary-button" disabled={operation === 'cleanup'} onClick={() => setCleanupPreview(null)}>{t('common.cancel')}</button>
-            <button type="button" className="danger-button" disabled={operation === 'cleanup' || cleanupSelectedIds.size === 0} onClick={() => void applyCleanup()}>
+            <button type="button" className="danger-button" disabled={operation === 'cleanup' || cleanupSelectedIds.size === 0} aria-busy={operation === 'cleanup' || undefined} onClick={() => void applyCleanup()}>
               {operation === 'cleanup' ? <LoaderCircle size={15} className="spin" /> : <Trash2 size={15} />}
               {t('agents.sessions.cleanupConfirm', { count: cleanupSelectedIds.size })}
             </button>

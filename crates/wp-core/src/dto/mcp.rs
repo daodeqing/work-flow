@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
-use super::common::ClientSource;
 use super::context::ContextBudgetSummary;
 use super::git::GitUncommittedWarning;
-use super::projects::{HandoffDto, ProjectSummaryRef};
+use super::projects::{HandoffContextDto, HandoffDto, ProjectSummaryRef};
+use super::workflows::WorkflowConfig;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CaptureIdeaInput {
@@ -43,9 +44,11 @@ pub struct HandoffUpdateInput {
     pub summary_lines: Vec<String>,
     #[serde(default)]
     pub next_action: Option<String>,
-    pub client_source: ClientSource,
+    pub client_source: String,
     #[serde(default)]
     pub decision: Option<String>,
+    #[serde(default)]
+    pub context: Option<HandoffContextDto>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -117,98 +120,227 @@ pub struct GetWorkflowBriefOutput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct PipelineGetRoutingInput {
+pub struct WorkflowListInput {
     #[serde(default)]
     pub project_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PipelineGetRoutingOutput {
-    pub roles: Vec<super::pipeline::PipelineRoleProfileDto>,
-    pub runs: Vec<super::pipeline::PipelineRunDto>,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowListOutput {
+    pub workflows: Vec<WorkflowConfig>,
+    pub total: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PipelineGetContractInput {
-    pub slice_id: String,
+pub struct WorkflowGetInput {
+    pub workflow_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PipelineGetContractOutput {
-    pub run: super::pipeline::PipelineRunDto,
-    pub slice: super::pipeline::PipelineSliceDto,
-    pub roles: Vec<super::pipeline::PipelineRoleProfileDto>,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowGetOutput {
+    pub workflow: WorkflowConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PipelineSubmitEvidenceInput {
-    pub slice_id: String,
-    pub command: String,
-    pub exit_code: i32,
-    pub output_excerpt: String,
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct WorkflowGetForProjectInput {
     #[serde(default)]
-    pub implementer_client: Option<String>,
+    pub project_id: Option<String>,
     #[serde(default)]
-    pub implementer_model: Option<String>,
+    pub project_path: Option<String>,
     #[serde(default)]
-    pub implementer_session_id: Option<String>,
-    #[serde(default)]
-    pub waive_preflight_reason: Option<String>,
+    pub project_slug_or_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PipelineSubmitReviewInput {
-    pub slice_id: String,
-    pub review_kind: String,
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowGetForProjectOutput {
+    pub project: ProjectSummaryRef,
+    pub workflows: Vec<WorkflowConfig>,
+    pub total: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_workflow: Option<WorkflowConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RecordVerificationInput {
+    pub project_slug_or_path: String,
     #[serde(default)]
-    pub reviewer_role: Option<String>,
-    pub reviewer_client: String,
-    pub reviewer_model: String,
+    pub commit_sha: Option<String>,
     #[serde(default)]
-    pub reviewer_reasoning: Option<String>,
+    pub branch: Option<String>,
+    pub check_kind: String,
+    pub status: String,
     #[serde(default)]
-    pub reviewer_session_id: Option<String>,
+    pub label: Option<String>,
     #[serde(default)]
-    pub reviewed_commit_sha: Option<String>,
+    pub command: Option<String>,
     #[serde(default)]
-    pub is_shadow: Option<bool>,
-    pub verdict: String,
+    pub exit_code: Option<i64>,
     #[serde(default)]
     pub summary: Option<String>,
     #[serde(default)]
-    pub findings: Vec<super::pipeline::PipelineFindingInput>,
-    #[serde(default)]
-    pub raw_report_markdown: String,
+    pub log_excerpt: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PipelineRecordDecisionInput {
-    pub decision_kind: String, // "design_mockup" | "triage" | "main_verify"
-    #[serde(default)]
-    pub slice_id: Option<String>,
-    #[serde(default)]
-    pub review_id: Option<String>,
-    #[serde(default)]
-    pub selected_option: Option<String>,
-    #[serde(default)]
-    pub decision_note: Option<String>,
-    #[serde(default)]
-    pub triage_updates: Option<Vec<super::pipeline::TriageFindingUpdate>>,
-    #[serde(default)]
-    pub main_verify_command: Option<String>,
-    #[serde(default)]
-    pub main_verify_exit_code: Option<i32>,
-    #[serde(default)]
-    pub main_verify_excerpt: Option<String>,
-    #[serde(default)]
-    pub ui_verified: Option<bool>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PipelineRecordDecisionOutput {
-    pub ok: bool,
-    pub decision_kind: String,
-    pub message: String,
-    pub slice: Option<super::pipeline::PipelineSliceDto>,
-    pub review: Option<super::pipeline::PipelineReviewDto>,
+pub fn mcp_tools_schema() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "capture_idea",
+            "description": "Capture a new idea into the Work Platform Idea Inbox.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["title"],
+                "properties": {
+                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+                    "body": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "project_hint": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "get_project_context",
+            "description": "Fetch active STATUS.md, recent handoffs, uncommitted git warning, and context budget for a project.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project_slug_or_path"],
+                "properties": {
+                    "project_slug_or_path": { "type": "string", "minLength": 1 }
+                }
+            }
+        }),
+        json!({
+            "name": "handoff_update",
+            "description": "Record a 3-5 line cross-client handoff summary, update STATUS.md, and sync managed blocks.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project_slug_or_path", "summary_lines", "client_source"],
+                "properties": {
+                    "project_slug_or_path": { "type": "string", "minLength": 1 },
+                    "summary_lines": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 3,
+                        "maxItems": 5
+                    },
+                    "next_action": { "type": "string" },
+                    "client_source": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "Client identifier (e.g. antigravity, codex, cindy, t3, claude, manual, or any custom client ID)."
+                    },
+                    "decision": { "type": "string" },
+                    "context": {
+                        "type": "object",
+                        "properties": {
+                            "branch": { "type": "string" },
+                            "last_test_command": { "type": "string" },
+                            "last_test_result": { "type": "string" },
+                            "changed_files": { "type": "array", "items": { "type": "string" } },
+                            "session_id": { "type": "string" },
+                            "client": { "type": "string" },
+                            "sub_path": { "type": "string" }
+                        }
+                    }
+                }
+            }
+        }),
+        json!({
+            "name": "search_memory",
+            "description": "Search across project MEMORY.md, DECISIONS.md, indexed sessions, and ideas.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string", "minLength": 1 },
+                    "scope": {
+                        "type": "string",
+                        "enum": ["all", "memory", "decisions", "sessions", "ideas"],
+                        "default": "all"
+                    },
+                    "project_id": { "type": "string" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                }
+            }
+        }),
+        json!({
+            "name": "get_workflow_brief",
+            "description": "Read-only advisor brief: workflow health score, next steps, pinned experiences, dominant model, and skill hints.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "project_slug_or_path": { "type": "string" },
+                    "include_experiences": { "type": "boolean", "default": true },
+                    "include_skill_hints": { "type": "boolean", "default": true }
+                }
+            }
+        }),
+        json!({
+            "name": "workflow_list",
+            "description": "List all configured workflows (planner, subagents, execution rules, and bound projects), optionally filtered by project_id.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "project_id": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "workflow_get",
+            "description": "Get full workflow configuration (planner, subagents, execution rules, bound projects, and synced clients) by workflow_id.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["workflow_id"],
+                "properties": {
+                    "workflow_id": { "type": "string", "minLength": 1 }
+                }
+            }
+        }),
+        json!({
+            "name": "workflow_get_for_project",
+            "description": "Resolve workflows bound to a project by project_id, project_path, or project_slug_or_path, returning planner, subagent roles, and execution rules.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "project_id": { "type": "string", "minLength": 1 },
+                    "project_path": { "type": "string", "minLength": 1 },
+                    "project_slug_or_path": { "type": "string", "minLength": 1 }
+                }
+            }
+        }),
+        json!({
+            "name": "project_record_verification",
+            "description": "Record a per-commit build, unit test, lint, host test, or custom verification check (pass or fail) for a project.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["project_slug_or_path", "check_kind", "status"],
+                "properties": {
+                    "project_slug_or_path": { "type": "string", "minLength": 1 },
+                    "commit_sha": { "type": "string" },
+                    "branch": { "type": "string" },
+                    "check_kind": {
+                        "type": "string",
+                        "enum": ["build", "test", "lint", "host_test", "ci", "custom"]
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": ["pass", "fail", "running", "skipped"]
+                    },
+                    "label": { "type": "string" },
+                    "command": { "type": "string" },
+                    "exit_code": { "type": "integer" },
+                    "summary": { "type": "string" },
+                    "log_excerpt": { "type": "string" }
+                }
+            }
+        }),
+    ]
 }

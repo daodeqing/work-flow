@@ -1,6 +1,6 @@
 import { EmptyState } from './EmptyState';
 import { useId, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Search, X } from 'lucide-react';
+import { ArrowRight, Search, X } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { modelSearchText, type ModelOption } from '../services/modelService';
 

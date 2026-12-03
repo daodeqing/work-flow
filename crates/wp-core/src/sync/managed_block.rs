@@ -9,6 +9,7 @@ pub const XDT_MANAGED_FILENAME: &str = "AGENTS.md.xdt-managed";
 pub enum ManagedScope {
     GlobalRules,
     ProjectHandoff,
+    WorkflowRules,
 }
 
 impl ManagedScope {
@@ -16,6 +17,7 @@ impl ManagedScope {
         match self {
             Self::GlobalRules => "global_rules",
             Self::ProjectHandoff => "project_handoff",
+            Self::WorkflowRules => "workflow_rules",
         }
     }
 
@@ -23,6 +25,7 @@ impl ManagedScope {
         match s {
             "global_rules" => Some(Self::GlobalRules),
             "project_handoff" => Some(Self::ProjectHandoff),
+            "workflow_rules" => Some(Self::WorkflowRules),
             _ => None,
         }
     }
@@ -55,7 +58,7 @@ pub fn is_antigravity_rule_path(path: &Path) -> bool {
         .collect();
     comps
         .windows(2)
-        .any(|w| w[0] == ".agents" && w[1] == "rules")
+        .any(|w| (w[0] == ".agent" || w[0] == ".agents") && w[1] == "rules")
 }
 
 pub fn enforce_antigravity_cap(path: &Path, content: &str) -> WpResult<()> {

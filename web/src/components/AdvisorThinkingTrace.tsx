@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
-import { Brain, ChevronDown, ChevronRight, Eye, Terminal } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Brain, ChevronDown, ChevronRight, Eye, Terminal } from '../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { truncateLabel } from '../lib/advisorPrefs';
+import { Button } from './ui/Button';
 
 export interface AdvisorThinkingTraceProps {
   reasoning?: string;
@@ -20,6 +21,7 @@ export function AdvisorThinkingTrace({
   mode,
   compact = false,
 }: AdvisorThinkingTraceProps) {
+  const traceId = useId();
   const { tx } = useI18n();
   const cleanReasoning = (reasoning ?? '').trim();
   const toolList = (tools ?? []).filter((t) => t.trim().length > 0);
@@ -85,13 +87,16 @@ export function AdvisorThinkingTrace({
           : 'border-[#E2E8F0] bg-[#F8FAFC]'
       } overflow-hidden`}
     >
-      <button
-        type="button"
+      <Button
+        variant="ghost"
+        size="xs"
+        aria-expanded={expanded}
+        aria-controls={expanded ? traceId : undefined}
         onClick={() => {
           userToggledRef.current = true;
           setExpanded((v) => !v);
         }}
-        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11.5px] font-medium text-[#334155] hover:bg-[#EFF6FF]/60"
+        className="w-full justify-between rounded-none px-3 text-left"
       >
         <span className="inline-flex items-center gap-1.5 min-w-0">
           {toolList.length > 0 && !cleanReasoning ? (
@@ -112,10 +117,11 @@ export function AdvisorThinkingTrace({
             <ChevronRight className="h-3.5 w-3.5" />
           )}
         </span>
-      </button>
+      </Button>
 
       {expanded && (
         <div
+          id={traceId}
           className={`border-t border-[#E2E8F0] px-3 py-2 space-y-2 ${
             compact ? 'max-h-[180px]' : 'max-h-[240px]'
           } overflow-y-auto`}

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  CircleAlert,
   Download,
   FolderCheck,
   FolderX,
@@ -8,10 +9,11 @@ import {
   Radar,
   RefreshCw,
   Search,
+  SearchX,
   Sparkles,
   X,
-} from 'lucide-react';
-import { AnimatePresence, motion } from 'motion/react';
+} from '../assets/work-flow-action-icons';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { toast } from 'sonner';
 import { hubApi } from '../api/client';
 import { useI18n } from '../i18n';
@@ -29,8 +31,8 @@ import {
   ClientSourceBadge,
   PROJECT_STATUS_THEMES,
 } from './StatusBadge';
-import { Button, MorphButton, OdometerNumber } from './ui/Button';
-import { LottieEmptyOrbit } from './ui/LottieMicro';
+import { Button, IconButton, MorphButton, OdometerNumber } from './ui/Button';
+import { EmptyState } from './ui/EmptyState';
 import { Skeleton } from './ui/Skeleton';
 import { useModalLayer } from './ui/modalStack';
 import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
@@ -95,8 +97,12 @@ function ProjectDiscoveryDialog({
   onNotice,
 }: Omit<ProjectDiscoveryModalProps, 'open'>) {
   const { tx, lang, statusLabel, clientLabel } = useI18n();
+  const reduceMotion = useReducedMotion();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const [loading, setLoading] = useState(true);
+  const [scanError, setScanError] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [result, setResult] = useState<ProjectDiscoveryResult | null>(null);
   const [clientFilter, setClientFilter] = useState<'all' | ClientSource>('all');
@@ -108,6 +114,7 @@ function ProjectDiscoveryDialog({
 
   const runDiscovery = useCallback(async () => {
     setLoading(true);
+    setScanError(null);
     try {
       const data = await hubApi.discoverProjects();
       setResult(data);
@@ -122,7 +129,7 @@ function ProjectDiscoveryDialog({
       setSelectedPaths(nextSelected);
       setStatusOverrides(nextStatus);
     } catch (err) {
-      toast.error(
+      setScanError(
         err instanceof Error
           ? err.message
           : tx('扫描本地客户端项目失败', 'Failed to scan local client projects'),
@@ -136,7 +143,7 @@ function ProjectDiscoveryDialog({
     void runDiscovery();
   }, [runDiscovery]);
 
-  useModalLayer('project-discovery-modal', onClose);
+  useModalLayer('project-discovery-modal', onClose, { dialogRef });
 
   const allProjects = result?.projects ?? [];
   const scannedClients = useMemo(
@@ -259,34 +266,43 @@ function ProjectDiscoveryDialog({
 
   return (
     <motion.div
-      initial={{ opacity: 0 }}
+      initial={reduceMotion ? false : { opacity: 0 }}
       animate={{ opacity: 1, transition: { duration: 0.14 } }}
       exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
-      className="fixed inset-0 z-[1050] flex items-center justify-center bg-[#0F172A]/45 px-3 py-4 sm:px-6"
+      className="wf-dialog-overlay wf-dialog-overlay--centered fixed inset-0 z-[1050] flex items-center justify-center px-3 sm:px-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <motion.div
+        ref={dialogRef}
         data-testid="project-discovery-modal"
         role="dialog"
         aria-modal="true"
         aria-label={tx('扫描项目', 'Discover Projects')}
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        tabIndex={-1}
+        initial={reduceMotion ? false : { opacity: 0, scale: 0.96, y: 10 }}
         animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
-        exit={{ opacity: 0, scale: 0.97, y: 4, transition: FAST_EXIT_TRANSITION }}
-        className="relative flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_64px_-16px_rgb(15_23_42/0.26)]"
+        exit={
+          reduceMotion
+            ? { opacity: 0, transition: FAST_EXIT_TRANSITION }
+            : { opacity: 0, scale: 0.97, y: 4, transition: FAST_EXIT_TRANSITION }
+        }
+        className="wf-dialog wf-dialog--wide relative"
       >
         {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E5E9F0] bg-[#FAFBFD] px-6 py-4">
+        <div className="wf-dialog__header flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#0F172A] text-white shadow-xs">
+            <div className="wf-dialog__mark">
               <Radar className="h-4.5 w-4.5" />
             </div>
             <div className="min-w-0">
               <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-                {tx('项目发现与同步', 'Discover & Sync')}
+                {tx('发现本地项目', 'Discover Local Projects')}
               </h2>
+              <p className="text-[11.5px] text-[#64748B]">
+                {tx('扫描本机 AI 对话记录与代码目录，一键导入工作台管理', 'Scan local AI sessions and folders to import into Work Flow')}
+              </p>
               {watcherStatus && (
                 <div className="flex items-center gap-1.5 text-[11.5px] text-[#64748B]">
                   <span
@@ -329,7 +345,7 @@ function ProjectDiscoveryDialog({
                     .finally(() => setSyncing(false));
                 }}
               >
-                {tx('增量同步', 'Sync')}
+                {tx('刷新记录', 'Sync')}
               </Button>
             )}
             <Button
@@ -341,32 +357,22 @@ function ProjectDiscoveryDialog({
             >
               {tx('扫描', 'Rescan')}
             </Button>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label={tx('关闭', 'Close')}
-              className="tactile-press rounded-lg p-1.5 text-[#526074] hover:bg-[#F1F4F9] hover:text-[#0F172A]"
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <IconButton onClick={onClose} label={tx('关闭', 'Close')} icon={<X />} />
           </div>
         </div>
 
         {/* Client filter pills + stats bar */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#E6EDF7] bg-[#F8FAFD] px-5 py-3">
           <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="xs"
+              aria-pressed={clientFilter === 'all'}
               onClick={() => setClientFilter('all')}
-              className={`tactile-press inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12px] font-semibold ${
-                clientFilter === 'all'
-                  ? 'border-[#2563EB] bg-gradient-to-r from-[#2563EB] to-[#0EA5E9] text-white shadow-xs'
-                  : 'border-[#DCE4F0] bg-white text-[#475569] hover:border-[#93C5FD]'
-              }`}
             >
               <span>{tx('全部', 'All')}</span>
-              <span className="tabular-nums opacity-90">{result?.total_discovered ?? 0}</span>
-            </button>
+              <span className="tabular-nums">{result?.total_discovered ?? 0}</span>
+            </Button>
 
             {scannedClients.map((sc) => {
               const theme = CLIENT_BRAND_THEMES[sc.client] ?? CLIENT_BRAND_THEMES.manual;
@@ -375,6 +381,7 @@ function ProjectDiscoveryDialog({
                 <button
                   key={sc.client}
                   type="button"
+                  aria-pressed={active}
                   onClick={() =>
                     setClientFilter((prev) => (prev === sc.client ? 'all' : sc.client))
                   }
@@ -395,28 +402,39 @@ function ProjectDiscoveryDialog({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="rubber-search-wrap w-44 sm:w-52">
-              <Search className="rubber-search-icon pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-[#64748B]" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={tx('搜索项目…', 'Search...')}
-                className="rubber-input w-full rounded-lg border border-[#D5DFEE] bg-white pl-8 pr-2.5 py-1 text-[12.5px] text-[#0F172A] focus:outline-none"
-              />
+            <div className="flex items-center gap-1.5">
+              <div className="wf-field-icon w-40 sm:w-48">
+                <Search aria-hidden="true" />
+                <input
+                  ref={searchRef}
+                  type="text"
+                  aria-label={tx('搜索项目', 'Search projects')}
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder={tx('搜索项目…', 'Search...')}
+                  className="wf-input"
+                />
+              </div>
+              {search && (
+                <IconButton
+                  label={tx('清除搜索', 'Clear search')}
+                  icon={<X />}
+                  onClick={() => {
+                    setSearch('');
+                    searchRef.current?.focus();
+                  }}
+                />
+              )}
             </div>
 
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              aria-pressed={onlyNew}
               onClick={() => setOnlyNew((v) => !v)}
-              className={`tactile-press rounded-lg border px-2.5 py-1 text-[12px] font-semibold ${
-                onlyNew
-                  ? 'border-[#7C3AED] bg-[#F5F3FF] text-[#6D28D9]'
-                  : 'border-[#D5DFEE] bg-white text-[#475569] hover:text-[#0F172A]'
-              }`}
             >
               {tx('仅未导入', 'New')}
-            </button>
+            </Button>
           </div>
         </div>
 
@@ -446,7 +464,19 @@ function ProjectDiscoveryDialog({
         </div>
 
         {/* Discovered list */}
-        <div className="flex-1 overflow-y-auto px-5 py-3.5 space-y-2.5 bg-[#F6F9FE]/70">
+        <div className="wf-dialog__body flex-1 px-5 py-3.5 space-y-2.5 bg-[#F6F9FE]/70">
+          {scanError && (
+            <div className="wf-inline-alert" role="alert">
+              <CircleAlert size={16} />
+              <div>
+                <p className="font-semibold">{tx('扫描失败', 'Scan failed')}</p>
+                <p>{scanError}</p>
+              </div>
+              <Button variant="danger" size="xs" onClick={() => void runDiscovery()}>
+                {tx('重试', 'Retry')}
+              </Button>
+            </div>
+          )}
           {loading ? (
             <div
               role="status"
@@ -482,15 +512,12 @@ function ProjectDiscoveryDialog({
                 </div>
               ))}
             </div>
-          ) : filteredProjects.length === 0 ? (
-            <div className="rounded-xl border border-[#DCE4F0] bg-white p-8 text-center space-y-2.5">
-              <LottieEmptyOrbit tone="violet" size={50} />
-              <div className="text-[14px] font-semibold text-[#0F172A]">
-                {allProjects.length === 0
-                  ? tx('未发现项目', 'No projects found')
-                  : tx('无匹配项目', 'No matches')}
-              </div>
-            </div>
+          ) : !result && scanError ? null : filteredProjects.length === 0 ? (
+            <EmptyState
+              icon={allProjects.length === 0 ? <Radar size={17} /> : <SearchX size={17} />}
+              title={allProjects.length === 0 ? tx('未发现项目', 'No projects found') : tx('无匹配项目', 'No matches')}
+              description={allProjects.length > 0 ? tx('清除筛选条件可查看其他项目。', 'Clear the filters to see other projects.') : undefined}
+            />
           ) : (
             filteredProjects.map((proj) => {
               const checked = selectedPaths.has(proj.root_path);
@@ -517,7 +544,7 @@ function ProjectDiscoveryDialog({
                         {proj.already_tracked ? (
                           <CheckCircle2
                             className="h-4.5 w-4.5 text-[#059669]"
-                            aria-label={tx('已纳入', 'Tracked')}
+                            aria-label={tx('已添加', 'Tracked')}
                           />
                         ) : (
                           <input
@@ -542,7 +569,7 @@ function ProjectDiscoveryDialog({
                             ))}
                           {proj.already_tracked ? (
                             <span className="rounded-full border border-[#6EE7B7] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-semibold text-[#047857]">
-                              {tx('已纳入', 'Tracked')}
+                              {tx('已添加', 'Tracked')}
                             </span>
                           ) : null}
                           {proj.exists_on_disk ? (
@@ -624,7 +651,7 @@ function ProjectDiscoveryDialog({
         </div>
 
         {/* Footer action bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[#E6EDF7] bg-white px-5 py-3.5">
+        <div className="wf-dialog__footer flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2">
             <Button
               variant="subtle"

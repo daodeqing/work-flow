@@ -981,9 +981,10 @@ async function runDesktopCtrlK(browser, hubUrl, report) {
     }
 
     await captureOption.click();
-    await page.waitForTimeout(150);
+    await page.waitForTimeout(200);
 
     const captureInput =
+      (await firstVisible(page.locator("[data-testid='quick-idea-content']"))) ||
       (await firstVisible(palette.locator("input[data-testid*='idea' i], [data-testid='quick-capture-input']"))) ||
       (await firstVisible(page.locator("[data-testid='quick-capture-input']"))) ||
       (await firstVisible(
@@ -992,8 +993,9 @@ async function runDesktopCtrlK(browser, hubUrl, report) {
         ),
       ));
 
-    // Queued #8: quick-capture-submit MUST be disabled when input is empty or whitespace-only
+    // Queued #8: quick-capture-submit / quick-idea-submit MUST be disabled when input is empty or whitespace-only
     const submitBtnGuard =
+      (await firstVisible(page.locator("[data-testid='quick-idea-submit']"))) ||
       (await firstVisible(palette.locator("[data-testid='quick-capture-submit']"))) ||
       (await firstVisible(page.locator("[data-testid='quick-capture-submit']")));
     if (captureInput && submitBtnGuard) {
@@ -1017,6 +1019,7 @@ async function runDesktopCtrlK(browser, hubUrl, report) {
         if (captureInput) {
           await captureInput.fill(ideaTitle);
           const submitBtn =
+            (await firstVisible(page.locator("[data-testid='quick-idea-submit']"))) ||
             (await firstVisible(
               palette.locator(
                 "button[type='submit'], [data-testid*='submit' i], button:has-text('Save'), button:has-text('Create'), button:has-text('保存'), button:has-text('提交')",

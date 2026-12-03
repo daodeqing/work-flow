@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, GitPullRequest, Tag } from 'lucide-react';
+import { Check, ChevronDown, GitBranch, GitPullRequest, Play, Tag } from '../assets/work-flow-action-icons';
+import { toast } from 'sonner';
+import { hubApi, invokeNativeTauri, isNativeTauriRuntime } from '../api/client';
 import { useI18n } from '../i18n';
 import type { ProjectDto, ProjectProgressSummaryDto, ProjectStatus } from '../types/api';
-import { filterPrimaryProjectSources } from '../utils/projects';
+import { resolveProjectClientBadges } from '../utils/projects';
 import {
   achievementKindMeta,
   formatAchievementRefBadge,
@@ -15,6 +17,7 @@ import {
   StalledBadge,
   StatusAnimatedIcon,
 } from './StatusBadge';
+import { Button } from './ui/Button';
 import { OlaSpotlightSurface } from './ui/OlaSpotlight';
 
 const STATUS_SPOT_RGB: Record<ProjectStatus, string> = {
@@ -66,8 +69,70 @@ export function ProjectShowcaseCard({
   const { tx, statusLabel, clientLabel } = useI18n();
   const [bursting, setBursting] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const statusTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const buildFallbackHandoffText = () => {
+    const ls = project.latest_session;
+    const parts = [
+      `# ${project.name} (${project.slug})`,
+      project.local_path ? `目录: ${project.local_path}` : '',
+      ls?.git_branch || progress?.git.branch
+        ? `分支: ${ls?.git_branch || progress?.git.branch}`
+        : '',
+      ls ? `最近会话: ${clientLabel(ls.client)} (${ls.external_session_id})` : '',
+      ls?.cd_resume_command ? `恢复命令: ${ls.cd_resume_command}` : '',
+      project.next_action ? `下一步: ${project.next_action}` : '',
+      project.latest_handoff_summary
+        ? `上次停在:\n${project.latest_handoff_summary}`
+        : '',
+    ].filter(Boolean);
+    return parts.join('\n');
+  };
+
+  const handleContinueDev = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (resuming) return;
+    setResuming(true);
+    try {
+      const ls = project.latest_session;
+      if (isNativeTauriRuntime() && ls?.can_direct_resume) {
+        try {
+          await invokeNativeTauri('advisor_launch_session_resume', {
+            client: ls.client,
+            sessionId: ls.external_session_id,
+            workspacePath: project.local_path ?? null,
+          });
+          toast.success(tx(`已拉起 ${clientLabel(ls.client)} 会话继续开发`, `Resumed ${clientLabel(ls.client)} session`));
+          return;
+        } catch (err) {
+          const fallback = ls.cd_resume_command || ls.resume_command || buildFallbackHandoffText();
+          await navigator.clipboard?.writeText(fallback).catch(() => {});
+          toast.warning(
+            err instanceof Error
+              ? tx(`直接恢复失败，已复制恢复命令/交接：${err.message}`, `Launch failed; copied command: ${err.message}`)
+              : tx('直接恢复失败，已复制恢复命令', 'Launch failed; copied resume command'),
+          );
+          return;
+        }
+      }
+      const capsule = await hubApi.getProjectCapsule(project.id).catch(() => null);
+      const body = [
+        ls?.cd_resume_command ? `# 终端恢复命令\n${ls.cd_resume_command}` : '',
+        capsule?.capsule_text || buildFallbackHandoffText(),
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      await navigator.clipboard.writeText(body);
+      toast.success(tx('已复制交接摘要与目录信息，可粘贴到新客户端继续', 'Copied handoff summary'));
+    } catch {
+      toast.error(tx('复制交接失败', 'Failed to copy handoff'));
+    } finally {
+      setResuming(false);
+    }
+  };
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -82,10 +147,7 @@ export function ProjectShowcaseCard({
 
   const theme = PROJECT_STATUS_THEMES[project.status] ?? PROJECT_STATUS_THEMES.incubating;
 
-  const sources = filterPrimaryProjectSources(
-    project.client_sources,
-    project.latest_client_source,
-  );
+  const sources = resolveProjectClientBadges(project);
 
   const handleSelectStatus = async (next: ProjectStatus) => {
     setMenuOpen(false);
@@ -153,11 +215,19 @@ export function ProjectShowcaseCard({
               size="sm"
             />
             <div className="min-w-0 flex-1">
-              <h3
-                title={project.local_path ? `${project.name} (${project.local_path})` : project.name}
-                className="text-[14.5px] font-semibold tracking-[-0.01em] text-[#0F172A] truncate leading-snug"
-              >
-                {project.name}
+              <h3 className="text-[14.5px] font-semibold tracking-[-0.01em] text-[#0F172A] leading-snug">
+                <button
+                  type="button"
+                  title={project.local_path ? `${project.name} (${project.local_path})` : project.name}
+                  aria-pressed={batchMode ? batchChecked : undefined}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    handleCardClick();
+                  }}
+                  className="block max-w-full cursor-pointer truncate rounded text-left hover:text-[#214ca9]"
+                >
+                  {project.name}
+                </button>
               </h3>
               {subtitleHint && (
                 <div
@@ -174,41 +244,53 @@ export function ProjectShowcaseCard({
             ref={menuRef}
             className="relative shrink-0"
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && menuOpen) {
+                e.stopPropagation();
+                setMenuOpen(false);
+                statusTriggerRef.current?.focus();
+              }
+            }}
           >
-            <button
-              type="button"
-              disabled={switching}
-              aria-haspopup="menu"
+            <Button
+              ref={statusTriggerRef}
+              size="xs"
+              aria-busy={switching || undefined}
+              aria-disabled={switching || undefined}
               aria-expanded={menuOpen}
               title={tx('切换状态', 'Switch status')}
-              onClick={() => setMenuOpen((v) => !v)}
+              onClick={() => {
+                if (!switching) setMenuOpen((v) => !v);
+              }}
               data-status={project.status}
-              className={`tactile-press inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-semibold leading-tight whitespace-nowrap ${theme.badgeCls}`}
+              variant="subtle"
+              className={`rounded-full ${theme.badgeCls}`}
             >
               <StatusAnimatedIcon status={project.status} size="xs" />
               <span>{statusLabel(project.status)}</span>
               <ChevronDown className="h-3 w-3 opacity-75" />
-            </button>
+            </Button>
 
             {menuOpen && (
               <div
-                role="menu"
+                role="group"
+                aria-label={tx('项目状态', 'Project status')}
                 className="panel-enter absolute right-0 top-full z-40 mt-1.5 w-34 rounded-xl border border-[#CBD5E1] bg-white p-1 shadow-[0_14px_34px_-8px_rgb(15_23_42/0.2)]"
               >
                 {ALL_STATUSES.map((st) => {
                   const stTheme = PROJECT_STATUS_THEMES[st];
                   const active = st === project.status;
                   return (
-                    <button
+                    <Button
                       key={st}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => void handleSelectStatus(st)}
-                      className={`tactile-press w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] font-semibold ${
-                        active
-                          ? 'bg-[#EFF6FF] text-[#1D4ED8]'
-                          : 'text-[#334155] hover:bg-[#F1F4F9]'
-                      }`}
+                      variant="ghost"
+                      size="xs"
+                      aria-pressed={active}
+                      onClick={() => {
+                        statusTriggerRef.current?.focus();
+                        void handleSelectStatus(st);
+                      }}
+                      className="w-full justify-start text-left"
                     >
                       <span
                         className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-white"
@@ -217,7 +299,7 @@ export function ProjectShowcaseCard({
                         <StatusAnimatedIcon status={st} size="xs" />
                       </span>
                       <span className="truncate">{statusLabel(st)}</span>
-                    </button>
+                    </Button>
                   );
                 })}
               </div>
@@ -228,15 +310,19 @@ export function ProjectShowcaseCard({
         {/* Row 2: Clean Dot-Based Client Indicators + optional Stalled pulse */}
         <div className="flex items-center justify-between gap-2 min-h-[20px]">
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-            {sources.slice(0, 3).map((src) => {
-              const cTheme = CLIENT_BRAND_THEMES[src] ?? CLIENT_BRAND_THEMES.manual;
+            {sources.slice(0, 3).map((item) => {
+              const cTheme =
+                CLIENT_BRAND_THEMES[item.source as keyof typeof CLIENT_BRAND_THEMES] ??
+                CLIENT_BRAND_THEMES.manual;
+              const display = clientLabel(item.source, item.label);
               return (
                 <span
-                  key={src}
-                  className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#334155] leading-none whitespace-nowrap"
+                  key={`${item.source}-${item.label ?? ''}`}
+                  title={display}
+                  className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#334155] leading-none whitespace-nowrap max-w-[120px]"
                 >
                   <span className={`h-2 w-2 rounded-full shrink-0 ${cTheme.dotCls}`} />
-                  <span>{clientLabel(src)}</span>
+                  <span className="truncate">{display}</span>
                 </span>
               );
             })}
@@ -321,6 +407,10 @@ export function ProjectShowcaseCard({
                   )}
                   {progress.ci_conclusion && (
                     <span
+                      title={tx(
+                        `自动构建与测试状态：${progress.ci_conclusion === 'success' ? '通过' : progress.ci_conclusion === 'failure' ? '失败' : progress.ci_conclusion}`,
+                        `Automated build & test (CI): ${progress.ci_conclusion}`,
+                      )}
                       className={`inline-flex items-center gap-1 font-semibold ${
                         progress.ci_conclusion === 'success'
                           ? 'text-[#059669]'
@@ -330,7 +420,7 @@ export function ProjectShowcaseCard({
                       }`}
                     >
                       <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                      <span>CI</span>
+                      <span>{tx('构建', 'CI')}</span>
                     </span>
                   )}
                 </div>
@@ -360,7 +450,7 @@ export function ProjectShowcaseCard({
           )}
 
         {/* Row 3: Borderless 7-Day Chat Line Chart separated cleanly by hairline */}
-        <div className="mt-auto border-t border-[#EEF2F7] pt-3">
+        <div className="mt-auto border-t border-[#EEF2F7] pt-3 space-y-2.5">
           <ProjectChatLineChart
             values={project.recent_activity_7d ?? []}
             dates={project.recent_activity_dates_7d}
@@ -368,6 +458,55 @@ export function ProjectShowcaseCard({
             size="compact"
             label={`${project.name} ${tx('近7天聊天次数', '7d chat count')}`}
           />
+
+          {(project.latest_session || project.next_action || project.latest_handoff_summary) && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-[#E6ECF5] bg-[#FAFBFD] px-2.5 py-1.5 text-[11px]">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                {project.latest_session && (
+                  <div className="flex items-center gap-1.5 min-w-0 font-medium text-[#334155]">
+                    <span className="shrink-0 font-semibold text-[#1D4ED8]">
+                      {clientLabel(project.latest_session.client)}
+                    </span>
+                    {project.latest_session.git_branch && (
+                      <span className="inline-flex items-center gap-0.5 font-mono text-[#526074] truncate max-w-[110px]">
+                        <GitBranch className="h-2.5 w-2.5 shrink-0" />
+                        <span className="truncate">{project.latest_session.git_branch}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div
+                  className="truncate text-[#526074]"
+                  title={
+                    project.next_action ||
+                    project.latest_session?.title ||
+                    project.latest_handoff_summary ||
+                    ''
+                  }
+                >
+                  {project.next_action ||
+                    project.latest_session?.title ||
+                    project.latest_handoff_summary}
+                </div>
+              </div>
+              <Button
+                size="xs"
+                variant="subtle"
+                loading={resuming}
+                data-testid={`project-continue-${project.slug}`}
+                title={
+                  project.latest_session?.can_direct_resume
+                    ? tx('恢复原客户端会话继续开发', 'Resume last client session')
+                    : tx('复制交接摘要继续开发', 'Copy handoff summary to continue')
+                }
+                onClick={handleContinueDev}
+                leadingIcon={<Play />}
+                className="shrink-0"
+              >
+                <span>{tx('继续开发', 'Resume')}</span>
+              </Button>
+            </div>
+          )}
         </div>
       </OlaSpotlightSurface>
     </article>

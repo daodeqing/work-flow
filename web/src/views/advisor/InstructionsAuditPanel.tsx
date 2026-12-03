@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { createTwoFilesPatch } from 'diff';
 import {
   AlertTriangle,
@@ -11,30 +11,36 @@ import {
   GitCompareArrows,
   Info,
   Minus,
+  Play,
   RefreshCw,
   Server,
   ShieldAlert,
   ShieldCheck,
   XCircle,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { intelligenceApi } from '../../api/intelligence';
-import { pipelineApi } from '../../api/pipeline';
 import { ClientSourceBadge } from '../../components/StatusBadge';
-import { Button } from '../../components/ui/Button';
+import { Button, IconButton } from '../../components/ui/Button';
 import { useI18n } from '../../i18n';
 import type {
   ClientSource,
   ConfigSnapshotDiffDto,
   ConfigSnapshotDiffItemDto,
   ConfigSnapshotDto,
+  GuardrailClient,
   InstructionAuditOverviewDto,
-  PipelineGuardrailClient,
+  McpInventoryItemDto,
+  McpProbeResultDto,
   PrimaryClient,
+  ProjectDto,
+  ResolveEffectiveRulesResponse,
+  RuleResolverClient,
 } from '../../types/api';
 
 export interface InstructionsAuditPanelProps {
   audit: InstructionAuditOverviewDto | null;
   snapshots: ConfigSnapshotDto[];
+  projects?: ProjectDto[];
   loading: boolean;
   onRefresh: () => void;
   onNotice: (msg: string) => void;
@@ -186,6 +192,7 @@ function ColorizedUnifiedDiff({ patch }: { patch: string }) {
 export function InstructionsAuditPanel({
   audit,
   snapshots,
+  projects = [],
   loading,
   onRefresh,
   onNotice,
@@ -197,6 +204,88 @@ export function InstructionsAuditPanel({
   const [loadingDiffId, setLoadingDiffId] = useState<string | null>(null);
   const [changedOnly, setChangedOnly] = useState(false);
   const [showAllDrift, setShowAllDrift] = useState(false);
+
+  // Wave 1 Top #2: Effective Rules & Monorepo Subdir Preview state
+  const [ruleClient, setRuleClient] = useState<RuleResolverClient>('codex');
+  const [ruleProjectId, setRuleProjectId] = useState<string>(() => projects[0]?.id ?? '');
+  const [ruleSubPath, setRuleSubPath] = useState('');
+  const [ruleResult, setRuleResult] = useState<ResolveEffectiveRulesResponse | null>(null);
+  const [resolvingRules, setResolvingRules] = useState(false);
+  const [ruleError, setRuleError] = useState<string | null>(null);
+
+  // Wave 1 Dev #6A: Safe Read-Only MCP Inventory & Manual Probe
+  const [mcpInventory, setMcpInventory] = useState<McpInventoryItemDto[]>([]);
+  const [loadingMcpInv, setLoadingMcpInv] = useState(false);
+  const [probingServerId, setProbingServerId] = useState<string | null>(null);
+  const [probeResults, setProbeResults] = useState<Record<string, McpProbeResultDto>>({});
+  const [confirmWsProbeId, setConfirmWsProbeId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!ruleProjectId && projects.length > 0) {
+      setRuleProjectId(projects[0].id);
+    }
+  }, [projects, ruleProjectId]);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingMcpInv(true);
+    intelligenceApi
+      .listMcpInventory(ruleProjectId || null)
+      .then((res) => {
+        if (active) setMcpInventory(res.servers ?? []);
+      })
+      .catch(() => {
+        if (active) setMcpInventory([]);
+      })
+      .finally(() => {
+        if (active) setLoadingMcpInv(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ruleProjectId]);
+
+  const handleResolveRules = async (overrideSub?: string) => {
+    setResolvingRules(true);
+    setRuleError(null);
+    const subToUse = overrideSub !== undefined ? overrideSub : ruleSubPath;
+    if (overrideSub !== undefined) setRuleSubPath(overrideSub);
+    try {
+      const res = await intelligenceApi.resolveEffectiveRules({
+        client: ruleClient,
+        project_id: ruleProjectId || null,
+        sub_path: subToUse.trim() || null,
+      });
+      setRuleResult(res);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : tx('解析规则失败', 'Failed to resolve rules');
+      setRuleError(msg);
+      onNotice(msg);
+    } finally {
+      setResolvingRules(false);
+    }
+  };
+
+  const handleProbeMcp = async (srv: McpInventoryItemDto, confirmWorkspace = false) => {
+    setProbingServerId(srv.id);
+    try {
+      const res = await intelligenceApi.probeMcpServer({
+        server_id: srv.id,
+        project_id: srv.project_id ?? (ruleProjectId || null),
+        confirm_workspace_exec: confirmWorkspace,
+      });
+      if (res.requires_confirmation) {
+        setConfirmWsProbeId(srv.id);
+      } else {
+        setConfirmWsProbeId(null);
+      }
+      setProbeResults((prev) => ({ ...prev, [srv.id]: res }));
+    } catch (err) {
+      onNotice(err instanceof Error ? err.message : tx('MCP 探测失败', 'MCP probe failed'));
+    } finally {
+      setProbingServerId(null);
+    }
+  };
 
   const copyText = async (text: string, noticeMsg: string) => {
     try {
@@ -277,7 +366,7 @@ export function InstructionsAuditPanel({
       onNotice(tx('当前快照无变更可复制', 'No changed diff to copy'));
       return;
     }
-    void copyText(combined, tx('已复制全部 Unified Diff', 'Copied unified diff'));
+    void copyText(combined, tx('已复制全部规则差异对比', 'Copied unified diff'));
   };
 
   return (
@@ -296,9 +385,10 @@ export function InstructionsAuditPanel({
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <span
+              title={tx('4 个客户端规则文件的一致程度评分 (0–100 分)', 'Cross-client rule consistency score (0–100)')}
               className={`rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold tabular-nums ${scoreToneClass(overallScore)}`}
             >
-              {tx('同步分', 'Parity')} {overallScore}/100
+              {tx('多端一致分', 'Parity')} {overallScore}/100
             </span>
             <Button
               size="xs"
@@ -338,6 +428,207 @@ export function InstructionsAuditPanel({
         </div>
       </section>
 
+      {/* Wave 1 Top #2: Effective Rules & Monorepo Subdir Resolver */}
+      <section
+        data-testid="rules-resolver-panel"
+        className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
+              {tx('按客户端与子目录预览生效规则', 'Effective Rules by Client & Directory')}
+            </h3>
+            <p className="text-[11.5px] text-[#64748B]">
+              {tx(
+                '针对 Monorepo / 多语言目录查看匹配的规则、文件来源行号与重复定义；仅在实测读到注入日志时才标注已加载。',
+                'Inspect matched rules, file:line provenance, and duplicates per subdir; shows Confirmed Loaded only with rollout proof.',
+              )}
+            </p>
+          </div>
+          {ruleResult && (
+            <span
+              data-testid="rules-load-status-badge"
+              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                ruleResult.load_status === 'confirmed_loaded'
+                  ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
+                  : 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]'
+              }`}
+            >
+              {ruleResult.load_status === 'confirmed_loaded'
+                ? tx('已实测加载 (Codex Rollout)', 'Confirmed Loaded')
+                : tx('规则匹配（未实测加载）', 'Simulated Match')}
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              ['codex', 'Codex'],
+              ['claude', 'Claude Code'],
+              ['antigravity', 'Antigravity'],
+              ['cursor', 'Cursor'],
+              ['windsurf', 'Windsurf'],
+              ['cline', 'Cline'],
+              ['augment', 'Augment'],
+            ] as const
+          ).map(([cid, label]) => (
+            <Button
+              key={cid}
+              size="xs"
+              aria-pressed={ruleClient === cid}
+              onClick={() => setRuleClient(cid)}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label={tx('选择项目', 'Select project')}
+            value={ruleProjectId}
+            onChange={(e) => {
+              setRuleProjectId(e.target.value);
+              setRuleSubPath('');
+            }}
+            className="wf-input w-full sm:w-auto sm:min-w-45"
+          >
+            <option value="">{tx('仅全局规则（未选项目）', 'Global rules only')}</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+
+          <input
+            type="text"
+            aria-label={tx('子目录或文件路径', 'Subdir or file path')}
+            value={ruleSubPath}
+            onChange={(e) => setRuleSubPath(e.target.value)}
+            placeholder={tx('子目录或文件路径（如 services/go-api）', 'Subdir / file (e.g. services/go-api)')}
+            className="wf-input w-full font-mono sm:w-auto sm:min-w-52 sm:flex-1"
+          />
+
+          <Button
+            type="button"
+            data-testid="rules-resolve-btn"
+            variant="primary"
+            size="xs"
+            loading={resolvingRules}
+            onClick={() => void handleResolveRules()}
+          >
+            {tx('解析生效规则', 'Resolve Rules')}
+          </Button>
+        </div>
+
+        {ruleResult && ruleResult.detected_subdirs.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-[#64748B]">{tx('检测子目录：', 'Detected:')}</span>
+            <Button
+              variant="subtle"
+              size="xs"
+              aria-pressed={ruleResult.active_sub_path === ''}
+              onClick={() => void handleResolveRules('')}
+              className="font-mono"
+            >
+              / (root)
+            </Button>
+            {ruleResult.detected_subdirs.map((sd) => (
+              <Button
+                key={sd}
+                variant="subtle"
+                size="xs"
+                aria-pressed={ruleResult.active_sub_path === sd}
+                onClick={() => void handleResolveRules(sd)}
+                className="max-w-full whitespace-normal break-all text-left font-mono"
+              >
+                {sd}
+              </Button>
+            ))}
+          </div>
+        )}
+
+        {ruleError && (
+          <div role="alert" className="rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-3 py-2 text-[12px] text-[#BE123C]">
+            {ruleError}
+          </div>
+        )}
+
+        {ruleResult && (
+          <div className="space-y-2">
+            <div className="text-[11.5px] text-[#475569]">
+              {ruleResult.load_status_detail} · {tx(`命中 ${ruleResult.matched_count} / ${ruleResult.rules.length} 条`, `${ruleResult.matched_count}/${ruleResult.rules.length} matched`)}
+            </div>
+
+            {ruleResult.conflicts.length > 0 && (
+              <div className="space-y-1">
+                {ruleResult.conflicts.map((cf, i) => (
+                  <div
+                    key={i}
+                    className="flex items-center gap-1.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-1.5 text-[11.5px] text-[#B45309]"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{cf.message}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {ruleResult.rules.length === 0 ? (
+              <div className="rounded-lg border border-[#E2E8F0] bg-[#FAFBFD] px-3 py-2.5 text-[12px] text-[#64748B]">
+                {tx('该客户端在此目录下未发现规则文件。', 'No rule files found for this client/path.')}
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                {ruleResult.rules.map((r, idx) => (
+                  <div
+                    key={`${r.source_path}-${idx}`}
+                    className={`rounded-xl border px-3 py-2 text-[12px] space-y-1 ${
+                      r.matched
+                        ? 'border-[#CBD5E1] bg-white'
+                        : 'border-[#EEF2F7] bg-[#FAFBFD] opacity-70'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10.5px] font-semibold ${
+                            r.matched
+                              ? 'bg-[#ECFDF5] text-[#047857]'
+                              : 'bg-[#F1F5F9] text-[#64748B]'
+                          }`}
+                        >
+                          {r.matched ? tx('命中', 'Matched') : tx('跳过', 'Skipped')}
+                        </span>
+                        <span className="font-mono font-semibold text-[#0F172A]">
+                          {r.rel_path}:{r.line_start}-{r.line_end}
+                        </span>
+                        <span className="text-[11px] text-[#64748B]">{r.match_reason}</span>
+                        {r.duplicate_of && (
+                          <span className="rounded bg-[#FFFBEB] px-1.5 py-0.5 text-[10.5px] text-[#B45309]">
+                            {tx(`重复: ${r.duplicate_of}`, `Dup: ${r.duplicate_of}`)}
+                          </span>
+                        )}
+                      </div>
+                      <span className="font-mono text-[11px] text-[#64748B] tabular-nums">
+                        {formatBytes(r.byte_size)}
+                      </span>
+                    </div>
+                    {r.preview && (
+                      <div className="rounded bg-[#F8FAFC] px-2 py-1 font-mono text-[11px] text-[#334155] whitespace-pre-wrap break-words max-h-24 overflow-y-auto">
+                        {r.preview}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </section>
+
       {/* 4 Client Instruction Health Cards */}
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
         {audit.clients.map((c) => {
@@ -375,16 +666,12 @@ export function InstructionsAuditPanel({
                   {c.file_path || '—'}
                 </span>
                 {c.file_path && (
-                  <button
-                    type="button"
-                    title={tx('复制路径', 'Copy path')}
-                    onClick={() =>
-                      void copyText(c.file_path, tx('已复制文件路径', 'Copied file path'))
-                    }
-                    className="shrink-0 text-[#64748B] hover:text-[#2563EB]"
-                  >
-                    <Copy className="h-3 w-3" />
-                  </button>
+                  <IconButton
+                    size="xs"
+                    label={tx('复制路径', 'Copy path')}
+                    icon={<Copy />}
+                    onClick={() => void copyText(c.file_path, tx('已复制文件路径', 'Copied file path'))}
+                  />
                 )}
               </div>
 
@@ -405,7 +692,7 @@ export function InstructionsAuditPanel({
               {c.cap_bytes && capPct !== null && (
                 <div className="space-y-1">
                   <div className="flex justify-between text-[11px] text-[#64748B] tabular-nums">
-                    <span>Antigravity 24KB Cap</span>
+                    <span>{tx('Antigravity 规则体积上限 (24KB)', 'Antigravity 24KB Cap')}</span>
                     <span
                       className={
                         capPct >= 85
@@ -454,7 +741,7 @@ export function InstructionsAuditPanel({
           <div className="flex items-center gap-2 min-w-0">
             <GitCompareArrows className="h-4 w-4 shrink-0 text-[#2563EB]" />
             <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
-              {tx('4 端规则漂移矩阵', '4-Client Rule Drift Matrix')}
+              {tx('4 端规则一致性对比', '4-Client Rule Consistency')}
             </h3>
             <span className="rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-semibold text-[#475569] tabular-nums">
               {audit.drift_rows.length}
@@ -577,7 +864,7 @@ export function InstructionsAuditPanel({
             <div className="flex items-center gap-2">
               <Server className="h-4 w-4 text-[#0891B2]" />
               <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
-                {tx('4 端 MCP 一致性矩阵', '4-Client MCP Parity Matrix')}
+                {tx('4 端扩展工具 (MCP) 一致性对比', '4-Client MCP Consistency')}
               </h3>
             </div>
             <span className="rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-semibold text-[#475569] tabular-nums">
@@ -705,22 +992,166 @@ export function InstructionsAuditPanel({
         </section>
       </div>
 
+      {/* Wave 1 Dev #6A: Read-Only MCP Inventory & Manual Connection Probe */}
+      <section
+        data-testid="mcp-inventory-probe-panel"
+        className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Server className="h-4 w-4 text-[#059669]" />
+            <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
+              {tx('MCP 服务清单与连接探测', 'MCP Inventory & Read-Only Probe')}
+            </h3>
+            <span className="rounded-full bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-semibold text-[#475569] tabular-nums">
+              {mcpInventory.length}
+            </span>
+          </div>
+          <span className="text-[11px] text-[#64748B]">
+            {tx(
+              '仅点击后执行 initialize + tools/list 探测；绝不自动运行或调用 tools/call',
+              'Runs initialize + tools/list only when clicked; never auto-runs or calls tools',
+            )}
+          </span>
+        </div>
+
+        {loadingMcpInv ? (
+          <div className="text-[12px] text-[#64748B]">{tx('正在读取 MCP 清单…', 'Loading MCP inventory...')}</div>
+        ) : mcpInventory.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#CBD5E1] p-4 text-[12px] text-[#64748B]">
+            {tx('当前客户端及所选项目下未发现 MCP 服务配置。', 'No MCP servers configured in clients or workspace.')}
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {mcpInventory.map((srv) => {
+              const res = probeResults[srv.id];
+              const needsConfirm = confirmWsProbeId === srv.id;
+              return (
+                <div
+                  key={srv.id}
+                  className="rounded-xl border border-[#E2E8F0] bg-[#FAFBFD] p-3 space-y-2 text-[12px]"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <span className="font-mono font-semibold text-[#0F172A]">{srv.name}</span>
+                      <span className="rounded bg-[#EFF6FF] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#1D4ED8]">
+                        {srv.client}
+                      </span>
+                      <span className="rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10.5px] text-[#475569]">
+                        {srv.scope === 'workspace' ? tx('工作区', 'workspace') : tx('全局', 'global')} · {srv.transport}
+                      </span>
+                      {srv.command && (
+                        <code className="font-mono text-[10.5px] text-[#64748B] truncate max-w-[240px]">
+                          {srv.command} {srv.args.join(' ')}
+                        </code>
+                      )}
+                      {srv.url && (
+                        <code className="font-mono text-[10.5px] text-[#64748B] truncate max-w-[240px]">
+                          {srv.url}
+                        </code>
+                      )}
+                    </div>
+
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="secondary"
+                      loading={probingServerId === srv.id}
+                      leadingIcon={<Play className="h-3 w-3" />}
+                      onClick={() => void handleProbeMcp(srv, false)}
+                    >
+                      {tx('测试连接', 'Test')}
+                    </Button>
+                  </div>
+
+                  {needsConfirm && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-2.5 py-2 text-[11.5px] text-[#92400E]">
+                      <span>
+                        {tx(
+                          '工作区 .mcp.json 的 stdio 服务将启动本地命令，是否确认执行只读探测？',
+                          'Workspace .mcp.json stdio server executes a local command. Confirm read-only probe?',
+                        )}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="primary"
+                          loading={probingServerId === srv.id}
+                          onClick={() => void handleProbeMcp(srv, true)}
+                        >
+                          {tx('确认探测', 'Confirm')}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          onClick={() => setConfirmWsProbeId(null)}
+                        >
+                          {tx('取消', 'Cancel')}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {res && !res.requires_confirmation && (
+                    <div
+                      className={`rounded-lg border px-2.5 py-2 space-y-1.5 text-[11.5px] ${
+                        res.ok
+                          ? 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]'
+                          : 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-semibold">
+                        <span>
+                          {res.ok
+                            ? tx(
+                                `连接成功 · ${res.server_name || srv.name}${res.server_version ? ` v${res.server_version}` : ''} · ${res.tools.length} 个工具`,
+                                `Connected · ${res.server_name || srv.name} · ${res.tools.length} tools`,
+                              )
+                            : res.error || tx('探测失败', 'Probe failed')}
+                        </span>
+                        <span className="font-mono text-[10.5px] tabular-nums">{res.latency_ms} ms</span>
+                      </div>
+                      {res.tools.length > 0 && (
+                        <div className="flex flex-wrap gap-1">
+                          {res.tools.slice(0, 32).map((tl) => (
+                            <span
+                              key={tl.name}
+                              title={tl.description ?? tl.name}
+                              className="rounded border border-[#A7F3D0] bg-white px-1.5 py-0.5 font-mono text-[10.5px] text-[#0F172A]"
+                            >
+                              {tl.name}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
       {/* Config Snapshots & Colorized Unified Diff Viewer */}
       <section className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <FileDiff className="h-4 w-4 text-[#2563EB]" />
             <h3 className="text-[13.5px] font-semibold text-[#0F172A]">
-              {tx('只读配置快照与 Diff 对比', 'Read-Only Snapshots & Unified Diff')}
+              {tx('只读配置快照与差异对比', 'Read-Only Snapshots & Diff')}
             </h3>
           </div>
           <form onSubmit={(e) => void handleCreateSnapshot(e)} className="flex flex-wrap items-center gap-2">
             <input
               type="text"
+              aria-label={tx('快照标签', 'Snapshot label')}
               value={snapLabel}
               onChange={(e) => setSnapLabel(e.target.value)}
               placeholder={tx('快照标签…', 'Snapshot label...')}
-              className="w-40 rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1 text-[12px] focus:border-[#2563EB] focus:outline-none"
+              className="wf-input w-40 max-w-full"
             />
             <Button
               type="submit"
@@ -787,7 +1218,7 @@ export function InstructionsAuditPanel({
                   disabled={changedCount === 0}
                   onClick={handleCopyAllDiff}
                 >
-                  {tx('复制 Diff', 'Copy Diff')}
+                  {tx('复制差异', 'Copy Diff')}
                 </Button>
               </div>
             </div>
@@ -835,7 +1266,7 @@ export function InstructionsAuditPanel({
                                 )
                               }
                             >
-                              {tx('复制 Diff', 'Copy Diff')}
+                              {tx('复制差异', 'Copy Diff')}
                             </Button>
                           </>
                         ) : (
@@ -859,12 +1290,12 @@ export function InstructionsAuditPanel({
         <div className="space-y-0.5 min-w-0">
           <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#0F172A]">
             <ShieldCheck className="h-4 w-4 text-[#059669]" />
-            <span>{tx('多客户端只读流水线护栏', 'Multi-Client Pipeline Guardrails')}</span>
+            <span>{tx('通用交接与只读规则模板', 'Multi-Client Guardrail Templates')}</span>
           </div>
           <p className="text-[11.5px] text-[#64748B]">
             {tx(
-              '一键复制各客户端全局只读/交接约束规则到剪贴板，供 Antigravity、Codex、Claude 与 T3 协同生效。',
-              'Copy client-specific pipeline guardrail rules for Antigravity, Codex, Claude, and T3.',
+              '一键复制各客户端通用只读与交接约束规则到剪贴板，供 Antigravity、Codex、Claude 与 T3 使用。',
+              'Copy client-specific guardrail rules for Antigravity, Codex, Claude, and T3.',
             )}
           </p>
         </div>
@@ -878,8 +1309,8 @@ export function InstructionsAuditPanel({
               onClick={() =>
                 void (async () => {
                   try {
-                    const tpl = await pipelineApi.getGuardrailTemplate(
-                      client as PipelineGuardrailClient,
+                    const tpl = await intelligenceApi.getGuardrailTemplate(
+                      client as GuardrailClient,
                     );
                     await copyText(
                       tpl.markdown,

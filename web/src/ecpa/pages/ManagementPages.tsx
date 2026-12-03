@@ -1,7 +1,7 @@
 import { Notice } from '../components/Notice';
 import { getOAuthStatus, startOAuthLogin, openOAuthUrl, submitOAuthCallback, listOAuthBrowsers } from '../services/oauth';
 import type { OAuthBrowserOption } from '../services/oauth';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
   ChevronRight,
   Check,
@@ -10,13 +10,12 @@ import {
   Copy,
   ExternalLink,
   FileKey,
-  Info,
   LoaderCircle,
   LogIn,
   Plus,
   RefreshCw,
   UserRound,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import antigravityIcon from '../assets/icons/antigravity.svg';
 import claudeIcon from '../assets/icons/claude.svg';
 import codexIcon from '../assets/icons/codex.svg';
@@ -149,6 +148,8 @@ export function OAuthManagementPage() {
 export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provider?: string) => void } = {}) {
   const { t } = useI18n();
   const privacy = usePrivacyMask();
+  const callbackIdPrefix = useId();
+  const callbackInputs = useRef<Partial<Record<OAuthProviderId, HTMLInputElement | null>>>({});
   const [accounts, setAccounts] = useState<Map<string, OAuthAccountSummary[]> | null>(null);
   const [states, setStates] = useState<Partial<Record<OAuthProviderId, OAuthProviderState>>>(
     cachedOAuthProviderStates,
@@ -460,30 +461,27 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
 
   const submitCallback = async (provider: OAuthProviderId) => {
     const current = states[provider];
+    if (current?.callbackSubmitting) return;
     const callbackInput = (current?.callbackUrl || '').trim();
+    const showFieldError = (message: string) => {
+      updateProviderState(provider, { callbackStatus: 'error', callbackError: message });
+      callbackInputs.current[provider]?.focus();
+    };
     if (!callbackInput) {
-      showNotice(
-        provider === 'xai' ? t('oauth.pasteXaiCallback') : t('oauth.pasteCallback'),
-        'error',
-      );
+      showFieldError(t(provider === 'xai' ? 'oauth.pasteXaiCallback' : 'oauth.pasteCallback'));
       return;
     }
 
     if (provider === 'devin') {
       const error = validateDevinCallback(callbackInput, current?.state);
       if (error) {
-        showNotice(t(error === 'state_mismatch' ? 'oauth.devinStateMismatch' : 'oauth.invalidCallback'), 'error');
+        showFieldError(t(error === 'state_mismatch' ? 'oauth.devinStateMismatch' : 'oauth.invalidCallback'));
         return;
       }
     }
     const redirectUrl = resolveCallbackUrl(provider, callbackInput, current?.state);
     if (!redirectUrl) {
-      showNotice(
-        provider === 'xai'
-          ? t('oauth.invalidXaiCallback')
-          : t('oauth.invalidCallback'),
-        'error',
-      );
+      showFieldError(t(provider === 'xai' ? 'oauth.invalidXaiCallback' : 'oauth.invalidCallback'));
       return;
     }
 
@@ -498,14 +496,13 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
         callbackSubmitting: false,
         callbackStatus: 'success',
       });
-      showNotice({ key: 'oauth.callbackSubmittedNotice' }, 'success');
     } catch (error) {
       updateProviderState(provider, {
         callbackSubmitting: false,
         callbackStatus: 'error',
         callbackError: String(error),
       });
-      showNotice(String(error), 'error');
+      callbackInputs.current[provider]?.focus();
     }
   };
 
@@ -553,6 +550,8 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
         {oauthProviders.map((provider) => {
           const state = states[provider.id] ?? { status: 'idle' as const };
           const canSubmitCallback = OAUTH_CALLBACK_SUPPORTED.has(provider.id) && Boolean(state.url);
+          const callbackFeedbackId = `${callbackIdPrefix}-${provider.id}-callback-feedback`;
+          const callbackLabel = t(provider.id === 'xai' ? 'oauth.xaiCallbackPlaceholder' : 'oauth.callbackPlaceholder');
           const providerAccounts = accounts?.get(provider.id) ?? [];
           const hasAccounts = providerAccounts.length > 0;
           const loginLabel = state.polling
@@ -565,7 +564,9 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
           return (
             <section className={`panel surface-panel oauth-card${state.polling ? ' is-waiting' : ''}`} key={provider.id}>
               <div className="provider-title-row">
-                <img src={provider.icon} alt="" className={provider.id === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'} data-brand-light-badge={provider.id === 'kimi' ? 'true' : undefined} />
+                <img src={provider.icon} alt="" className={provider.id === 'devin' ? 'provider-logo devin-logo' : 'provider-logo'}
+                  data-brand-light-badge={provider.id === 'kimi' ? 'true' : undefined}
+                  data-brand-monochrome={provider.id === 'xai' ? 'true' : undefined} />
                 <div>
                   <h2>{provider.name}</h2>
                   {accounts === null ? null : hasAccounts ? (
@@ -574,6 +575,7 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
                       className="oauth-account-count has-accounts"
                       onClick={() => onOpenAuthFiles?.(provider.id)}
                       disabled={!onOpenAuthFiles}
+                      aria-label={t('oauth.accounts.view', { provider: provider.name })}
                       title={t('oauth.accounts.view', { provider: provider.name })}
                     >
                       <UserRound size={13} aria-hidden="true" />
@@ -641,10 +643,20 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
                 ) : null}
 
                 {canSubmitCallback ? (
-                  <div className="oauth-callback-block">
+                  <form className="oauth-callback-block" onSubmit={event => {
+                    event.preventDefault();
+                    void submitCallback(provider.id);
+                  }}>
                     <div className="oauth-callback-row">
                       <input
+                        ref={element => { callbackInputs.current[provider.id] = element; }}
                         value={state.callbackUrl ?? ''}
+                        aria-label={callbackLabel}
+                        aria-invalid={state.callbackStatus === 'error' || undefined}
+                        aria-describedby={state.callbackStatus ? callbackFeedbackId : undefined}
+                        autoComplete="off"
+                        spellCheck={false}
+                        readOnly={state.callbackSubmitting}
                         onChange={(event) => {
                           const value = event.currentTarget.value;
                           updateProviderState(provider.id, {
@@ -653,14 +665,20 @@ export function OAuthLoginPage({ onOpenAuthFiles }: { onOpenAuthFiles?: (provide
                             callbackError: undefined,
                           });
                         }}
-                        placeholder={provider.id === 'xai' ? t('oauth.xaiCallbackPlaceholder') : t('oauth.callbackPlaceholder')}
+                        placeholder={callbackLabel}
                       />
-                      <button type="button" className="secondary-button" disabled={state.callbackSubmitting} onClick={() => void submitCallback(provider.id)}>
+                      <button type="submit" className="secondary-button" disabled={state.callbackSubmitting}
+                        aria-busy={state.callbackSubmitting || undefined}>
                         {state.callbackSubmitting ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : <Check size={16} aria-hidden="true" />}
                         {t('oauth.submitCallback')}
                       </button>
                     </div>
-                  </div>
+                    {state.callbackStatus ? (
+                      <Notice id={callbackFeedbackId} tone={state.callbackStatus === 'error' ? 'error' : 'success'} variant="text">
+                        {state.callbackStatus === 'error' ? privacy.text(state.callbackError ?? '') : t('oauth.callbackSubmitted')}
+                      </Notice>
+                    ) : null}
+                  </form>
                 ) : null}
               </div>
 

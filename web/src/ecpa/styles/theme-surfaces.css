@@ -18,6 +18,40 @@ option, optgroup {
   border-width: var(--border-width);
 }
 
+[data-ecpa-segments] > button:focus-visible {
+  outline: 2px solid var(--ecpa-control-focus);
+  outline-offset: -2px;
+}
+
+[data-ecpa-segments] > button[aria-checked='true'] {
+  border-color: var(--ecpa-control-selected-border);
+  background-color: var(--ecpa-control-selected);
+  color: var(--ecpa-control-focus);
+  font-weight: var(--font-weight-semibold);
+  box-shadow: none;
+}
+
+[data-ecpa-segments] > button:active:not(:disabled) {
+  background-color: var(--ecpa-control-selected-hover);
+  transform: none;
+}
+
+[data-ecpa-segments] > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+@media (forced-colors: active) {
+  [data-ecpa-segments] > button:focus-visible {
+    outline-color: Highlight;
+  }
+
+  [data-ecpa-segments] > button[aria-checked='true']:not(:focus-visible) {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+}
+
 body.table-col-resizing,
 body.table-col-resizing * {
   cursor: col-resize;

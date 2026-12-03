@@ -1,7 +1,6 @@
 import { EmptyState } from '../components/EmptyState';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { Activity, Check, ChevronRight, Circle, LoaderCircle, Play, RefreshCw, Search, Square, TriangleAlert, X } from 'lucide-react';
-import { OssScienceIcon } from '../../assets/oss-icons';
+import { Activity, Check, ChevronRight, Circle, LoaderCircle, Play, RefreshCw, Search, Square, TriangleAlert, X, FlaskConical } from '../../assets/work-flow-action-icons';
 import { LottieEmptyOrbit } from '../../components/ui/LottieMicro';
 import { EcpaLottieBeacon } from '../components/EcpaLottieBeacon';
 import { useI18n } from '../i18n';
@@ -40,8 +39,16 @@ export function CoreHealthPanel({
   const [progress, setProgress] = useState({ done: 0, total: 0 });
   const controllerRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
-  const modelIds = JSON.stringify(models.map((model) => model.name));
   const canCheck = coreReady && !modelsLoading && !modelsError && models.length > 0;
+
+  const resetChecks = useCallback(() => {
+    controllerRef.current?.abort();
+    setResults({});
+    setPending(new Set());
+    setActive(new Set());
+    setProgress({ done: 0, total: 0 });
+    setStopped(false);
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -52,13 +59,8 @@ export function CoreHealthPanel({
   }, []);
 
   useEffect(() => {
-    controllerRef.current?.abort();
-    setResults({});
-    setPending(new Set());
-    setActive(new Set());
-    setProgress({ done: 0, total: 0 });
-    setStopped(false);
-  }, [coreReady, contextKey, modelIds]);
+    resetChecks();
+  }, [coreReady, contextKey, resetChecks]);
 
   const runChecks = useCallback(async (targets: CoreHealthModel[]) => {
     if (!open || !canCheck || controllerRef.current || targets.length === 0) return;
@@ -118,7 +120,7 @@ export function CoreHealthPanel({
       <button type="button" className="icon-button quiet small-button core-health-close" onClick={close} aria-label={t('common.close')} title={t('common.close')}><X size={18} aria-hidden="true" /></button>
       <div className="core-health-heading">
         <div className="core-health-title">
-          <span className="core-health-icon"><OssScienceIcon size={19} aria-hidden="true" /></span>
+          <span className="core-health-icon"><FlaskConical size={19} aria-hidden="true" /></span>
           <div><h2 id={`${dialogId}-title`}>{t('home.health.title')}</h2><p id={`${dialogId}-description`}>{t('home.health.description')}</p></div>
         </div>
         <div className="core-health-actions">

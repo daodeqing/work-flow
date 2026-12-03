@@ -1,14 +1,13 @@
 import { Notice } from './Notice';
 import { Checkbox } from './Checkbox';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, Search, LoaderCircle, Settings2, X } from 'lucide-react';
+import { Check, Search, LoaderCircle, Settings2, X } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { managementApi } from '../services/managementApi';
 import { loadAuthFileSettings, saveAuthFileSettings, type AuthFileSettingsDraft, type BooleanOverride } from '../services/authFileSettings';
 import { normalizeAuthFileTags } from '../services/authFiles';
 import { parseCredentialTagInput } from '../services/credentialTags';
-import { modelMatchesRule, normalizeOAuthExcludedRules, oauthModelCandidates, oauthModelsFromPayload, setOAuthModelsExcluded, oauthExcludedRulesFromPayload, type OAuthModelDefinition } from '../services/oauthModels';
-import { saveOAuthProviderExclusions, syncOAuthProviderExclusionsToCredentials } from '../services/oauthModelSettings';
+import { modelMatchesRule, normalizeOAuthExcludedRules, oauthModelCandidates, oauthModelsFromPayload, setOAuthModelsExcluded, type OAuthModelDefinition } from '../services/oauthModels';
 import './AuthFileSettingsDialog.css';
 import { Dialog } from './Dialog';
 import { CredentialAdvancedFields, CredentialHeadersEditor, credentialProviderKey } from './CredentialAdvancedFields';

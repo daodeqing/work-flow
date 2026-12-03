@@ -11,7 +11,7 @@
   background-size: 14px;
   color: var(--color-text-primary);
   cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition: border-color var(--motion-fast) ease, background-color var(--motion-fast) ease;
 }
 
 :where(select.select-control:not([multiple]):not([size])) {
@@ -32,10 +32,15 @@
 }
 
 .select-control:not([multiple]):not([size]):focus {
-  border-color: var(--color-accent);
-  outline: 2px solid var(--ui-focus-ring);
+  border-color: var(--ecpa-control-focus);
+  outline: 2px solid var(--ecpa-control-focus);
   outline-offset: 1px;
   box-shadow: none;
+}
+
+.select-control:not([multiple]):not([size])[aria-invalid='true'] {
+  border-color: var(--color-danger-text);
+  outline-color: var(--color-danger-text);
 }
 
 .select-control:not([multiple]):not([size]):disabled {
@@ -70,8 +75,9 @@
 }
 
 .usage-records-page .usage-filter-item:focus-within {
-  border-color: var(--color-accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--color-accent) 14%, transparent);
+  border-color: var(--ecpa-control-focus);
+  outline: 2px solid var(--ecpa-control-focus);
+  outline-offset: 1px;
 }
 
 .usage-records-page .usage-filter-item select.select-control:focus {

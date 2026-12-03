@@ -134,7 +134,7 @@ export function SectionNetwork({
           fieldId="gptImage2BaseModel"
           label={t('config_management.visual.sections.network.gpt_image_2_base_model')}
           description={t('config_management.visual.sections.network.gpt_image_2_base_model_hint')}
-          placeholder="gpt-5.4-mini"
+          placeholder="gpt-..."
           value={values.gptImage2BaseModel}
           onChange={(gptImage2BaseModel) => onChange({ gptImage2BaseModel })}
           disabled={disabled}

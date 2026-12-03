@@ -206,6 +206,7 @@ export async function checkIconTextOverlap(page, scopeSelector = "body") {
           if (width > 1 && height > 1) {
             textRects.push({
               text: node.nodeValue.trim().slice(0, 32),
+              container: parentEl,
               left,
               right,
               top,
@@ -223,6 +224,7 @@ export async function checkIconTextOverlap(page, scopeSelector = "body") {
         const ir = icon.getBoundingClientRect();
         if (ir.width <= 0 || ir.height <= 0) continue;
         for (const tr of textRects) {
+          if (icon.contains(tr.container)) continue;
           const ox = Math.min(ir.right, tr.right) - Math.max(ir.left, tr.left);
           const oy = Math.min(ir.bottom, tr.bottom) - Math.max(ir.top, tr.top);
           if (ox > 2.5 && oy > 2.5) {

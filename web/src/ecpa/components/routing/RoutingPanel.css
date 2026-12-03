@@ -106,6 +106,9 @@
 .routing-window-metrics dt,
 .routing-context-label,
 .routing-text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   font-size: 11.5px;
   color: var(--text-secondary);
 }
@@ -143,15 +146,19 @@
 }
 
 .routing-text-button {
-  padding: 4px 2px;
-  border: 0;
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
   background: transparent;
   box-shadow: none;
+  font-weight: 600;
   cursor: pointer;
 }
 
 .routing-text-button:hover {
-  color: var(--text-primary);
+  color: var(--ecpa-control-focus, var(--text-primary));
+  background: color-mix(in srgb, var(--ecpa-control-accent, var(--primary-color)) 9%, var(--bg-card));
 }
 
 .routing-map-frame {
@@ -330,8 +337,8 @@
 }
 
 .routing-node.node-focused {
-  --route-color: var(--primary-color);
-  border-color: color-mix(in srgb, var(--primary-color) 44%, var(--color-border-subtle));
+  --route-color: var(--ecpa-control-accent, var(--primary-color));
+  border-color: color-mix(in srgb, var(--route-color) 55%, var(--color-border-subtle));
 }
 
 .routing-node.node-flowing {
@@ -377,7 +384,7 @@
 }
 
 .routing-node-focus:disabled {
-  cursor: default;
+  cursor: not-allowed;
   opacity: 1;
 }
 
@@ -393,13 +400,25 @@
 .routing-node-focus:focus-visible,
 .routing-group-toggle:focus-visible,
 .routing-text-button:focus-visible {
-  outline: 2px solid var(--primary-color);
-  outline-offset: 2px;
+  outline: 2px solid var(--ecpa-control-focus, var(--primary-color));
+  outline-offset: -2px;
 }
 
 .routing-group-toggle:hover,
 .routing-node-focus:not(:disabled):hover {
-  background: color-mix(in srgb, var(--primary-color) 7%, transparent);
+  background: color-mix(in srgb, var(--ecpa-control-accent, var(--primary-color)) 8%, var(--bg-card));
+}
+
+.routing-node-focus[aria-pressed="true"],
+.routing-group-toggle[aria-expanded="true"] {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--ecpa-control-accent, var(--primary-color)) 13%, var(--bg-card));
+}
+
+.routing-node-focus:active:not(:disabled),
+.routing-group-toggle:active,
+.routing-text-button:active {
+  background: color-mix(in srgb, var(--ecpa-control-accent, var(--primary-color)) 18%, var(--bg-card));
 }
 
 .routing-agent-toggle > svg:last-child,
@@ -424,6 +443,23 @@
 
 [data-theme="dark"] .routing-node-mark[data-monochrome] img {
   filter: invert(1);
+}
+
+.routing-node-main {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  padding: 6px 9px;
+}
+
+.routing-node-main > .routing-node-focus {
+  padding: 1px 0;
+  border-radius: var(--radius-sm);
+}
+
+.routing-row-text-indented {
+  padding-left: 30px;
 }
 
 .routing-row-text {

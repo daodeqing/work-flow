@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Archive,
+  ArchiveRestore,
   ArrowUpRight,
-  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCopy,
+  Copy,
   FolderKanban,
   Lightbulb,
   Plus,
@@ -10,15 +14,16 @@ import {
   Sparkles,
   Tag,
   Trash2,
-} from 'lucide-react';
-import { motion } from 'motion/react';
+  X,
+} from '../assets/work-flow-action-icons';
 import { toast } from 'sonner';
 import { hubApi } from '../api/client';
 import { ProjectPortrait } from '../components/ProjectPortrait';
 import { IdeaStatusBadge } from '../components/StatusBadge';
-import { Button, MorphButton } from '../components/ui/Button';
-import { useSlidingPill } from '../components/ui/SlidingPill';
-import { SPRING_PILL_TRANSITION, useCardStagger } from '../components/ui/motion';
+import { Button, IconButton, MorphButton } from '../components/ui/Button';
+import { EmptyState } from '../components/ui/EmptyState';
+import { FormField } from '../components/ui/FormField';
+import { useCardStagger } from '../components/ui/motion';
 import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import type { IdeaDto, IdeaStatus, ProjectDto } from '../types/api';
@@ -47,7 +52,7 @@ export function IdeasView({
   onOpenProject,
   onNotice,
 }: IdeasViewProps) {
-  const { tx, lang, ideaStatusLabel } = useI18n();
+  const { tx, ideaStatusLabel } = useI18n();
   const [content, setContent] = useState('');
   const [selectedProjectId, setSelectedProjectId] = useState('');
   const [addStatus, setAddStatus] = useState<'idle' | 'loading' | 'success'>('idle');
@@ -63,12 +68,14 @@ export function IdeasView({
   const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
   const [tagsDraft, setTagsDraft] = useState('');
   const [savingTags, setSavingTags] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   const captureInputRef = useRef<HTMLTextAreaElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
   const incNameInputRef = useRef<HTMLInputElement>(null);
-  const { triggerError, clearError, fieldClass } = useFieldShake<'content' | 'incName'>();
-  const filterNavRef = useRef<HTMLDivElement>(null);
-  const filterPill = useSlidingPill(filterNavRef, `${statusFilter}-${lang}`);
+  const tagsInputRef = useRef<HTMLInputElement>(null);
+  const tagsTriggerIdRef = useRef<string | null>(null);
+  const { triggerError, clearError, fieldClass, errorMessage } = useFieldShake<'content' | 'incName'>();
   const listRef = useRef<HTMLDivElement>(null);
   useCardStagger(listRef, '.idea-card', `${statusFilter}-${projectFilter}`);
 
@@ -94,6 +101,19 @@ export function IdeasView({
     return () => window.clearTimeout(t);
   }, [addStatus]);
 
+  useEffect(() => {
+    if (editingTagsId) {
+      tagsInputRef.current?.focus();
+    } else if (tagsTriggerIdRef.current) {
+      document.getElementById(tagsTriggerIdRef.current)?.focus();
+      tagsTriggerIdRef.current = null;
+    }
+  }, [editingTagsId]);
+
+  useEffect(() => {
+    if (incubatingId) incNameInputRef.current?.focus();
+  }, [incubatingId]);
+
   const projectById = useMemo(() => {
     const map = new Map<string, ProjectDto>();
     for (const p of projects) {
@@ -116,6 +136,50 @@ export function IdeasView({
     return { generalCount, byProject };
   }, [ideas]);
 
+  const toggleExpanded = (ideaId: string) => {
+    setExpandedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(ideaId)) next.delete(ideaId);
+      else next.add(ideaId);
+      return next;
+    });
+  };
+
+  const rawIdeaCopyText = (idea: IdeaDto): string => {
+    const title = idea.title.trim();
+    const body = idea.body.trim();
+    if (!body || body === title) return title || body;
+    if (title && body.startsWith(title)) return body;
+    return title ? `${title}\n\n${body}` : body;
+  };
+
+  const contextIdeaCopyText = (idea: IdeaDto, linkedProject: ProjectDto | null): string => {
+    const raw = rawIdeaCopyText(idea);
+    const lines: string[] = [];
+    const projName = linkedProject?.name || idea.project_name;
+    if (projName) lines.push(`${tx('项目', 'Project')}: ${projName}`);
+    if (linkedProject?.local_path) lines.push(`${tx('目录', 'Dir')}: ${linkedProject.local_path}`);
+    if (linkedProject?.next_action) {
+      lines.push(`${tx('验收 / 下一步', 'Next / Criteria')}: ${linkedProject.next_action}`);
+    }
+    if (idea.tags.length > 0) {
+      lines.push(`${tx('标签', 'Tags')}: ${idea.tags.map((t) => `#${t}`).join(' ')}`);
+    }
+    return lines.length > 0 ? `${lines.join('\n')}\n---\n${raw}` : raw;
+  };
+
+  const handleCopyIdea = async (text: string, notice: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(text);
+      onNotice(notice);
+    } catch {
+      toast.error(tx('复制失败，请检查剪贴板权限', 'Clipboard copy failed'));
+    }
+  };
+
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (addStatus === 'loading') return;
@@ -123,7 +187,6 @@ export function IdeasView({
     if (!trimmed) {
       const msg = tx('请先写下你的灵感内容', 'Please enter your idea');
       triggerError('content', msg);
-      toast.error(msg);
       captureInputRef.current?.focus();
       return;
     }
@@ -196,7 +259,6 @@ export function IdeasView({
     if (!trimmedName) {
       const msg = tx('请输入孵化项目名称', 'Project name is required');
       triggerError('incName', msg);
-      toast.error(msg);
       incNameInputRef.current?.focus();
       return false;
     }
@@ -220,7 +282,7 @@ export function IdeasView({
     } catch (err) {
       const msg = err instanceof Error ? err.message : tx('孵化失败', 'Incubation failed');
       triggerError('incName', msg);
-      toast.error(msg);
+      incNameInputRef.current?.focus();
       return false;
     } finally {
       setIncubateBusyId(null);
@@ -298,46 +360,47 @@ export function IdeasView({
         </div>
       </div>
 
-      {/* Two-Step Quick Capture */}
       <form
         noValidate
         data-testid="ideas-quick-capture"
         onSubmit={handleCreate}
-        className="surface-card relative overflow-hidden rounded-2xl p-5 space-y-3 transition-[border-color,box-shadow] duration-150 focus-within:border-[#93C5FD] focus-within:ring-2 focus-within:ring-[#2563EB]/10"
+        className="surface-card space-y-3 rounded-2xl p-4 sm:p-5"
       >
-        <textarea
-          ref={captureInputRef}
-          data-testid="idea-content-input"
-          rows={2}
-          value={content}
-          onChange={(e) => {
-            setContent(e.target.value);
-            clearError('content');
-          }}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && addStatus !== 'loading') {
-              e.preventDefault();
-              e.currentTarget.form?.requestSubmit();
-            }
-          }}
-          placeholder={tx('写下你的灵感…', 'Write your idea...')}
-          className={fieldClass(
-            'content',
-            'w-full resize-y rounded-xl border border-transparent bg-transparent px-2 py-1 text-[15px] leading-relaxed text-[#0F172A] placeholder:text-[#526074] focus:outline-none',
+        <FormField label={tx('灵感内容', 'Idea')} error={errorMessage('content')}>
+          {(attrs) => (
+            <textarea
+              {...attrs}
+              ref={captureInputRef}
+              data-testid="idea-content-input"
+              rows={2}
+              value={content}
+              onChange={(e) => {
+                setContent(e.target.value);
+                clearError('content');
+              }}
+              onKeyDown={(e) => {
+                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && addStatus !== 'loading') {
+                  e.preventDefault();
+                  e.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder={tx('写下你的灵感…', 'Write your idea...')}
+              className={fieldClass('content', 'wf-input')}
+            />
           )}
-        />
+        </FormField>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#EEF2F7] pt-3">
-          <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-[#E3E8F0] bg-[#F8FAFC] px-3 py-1.5 sm:max-w-xs">
-            <FolderKanban className="h-4 w-4 shrink-0 text-[#4F46E5]" />
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="wf-field-icon w-full sm:max-w-xs">
+            <FolderKanban />
             <select
               data-testid="idea-project-select"
               aria-label={tx('关联项目', 'Project')}
               value={selectedProjectId}
               onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="min-w-0 flex-1 bg-transparent py-0.5 text-[13.5px] font-semibold text-[#0F172A] focus:outline-none"
+              className="wf-input"
             >
-              <option value="">{tx('通用', 'General')}</option>
+              <option value="">{tx('通用（不绑定具体项目）', 'General (Unlinked)')}</option>
               {projects.map((p) => (
                 <option key={p.id} value={p.id}>
                   {p.name}
@@ -348,7 +411,7 @@ export function IdeasView({
           <MorphButton
             type="submit"
             data-testid="idea-submit-btn"
-            variant="accent"
+            variant="primary"
             size="md"
             status={addStatus}
             disabled={addStatus === 'loading'}
@@ -360,143 +423,112 @@ export function IdeasView({
         </div>
       </form>
 
-      {/* Project Filter Pill Bar */}
       <div
         data-testid="idea-project-filter"
+        role="group"
+        aria-label={tx('按项目筛选', 'Filter by project')}
         className="flex flex-wrap items-center gap-2"
       >
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="xs"
+          leadingIcon={<Sparkles />}
+          aria-pressed={projectFilter === 'all'}
           onClick={() => setProjectFilter('all')}
-          className={`tactile-press relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-semibold ${
-            projectFilter === 'all'
-              ? 'border-[#1E293B] bg-[#0F172A] text-white'
-              : 'border-[#E3E8F0] bg-white text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]'
-          }`}
         >
-          {projectFilter === 'all' && (
-            <motion.span
-              layoutId="ideas-project-pill"
-              aria-hidden="true"
-              transition={SPRING_PILL_TRANSITION}
-              className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-[#0F172A]/25"
-            />
-          )}
-          <Sparkles className="h-3 w-3" />
           <span>{tx('全部', 'All')}</span>
-          <span className="tabular-nums opacity-90">{ideas.length}</span>
-        </button>
+          <span className="tabular-nums">{ideas.length}</span>
+        </Button>
 
-        <button
-          type="button"
+        <Button
+          variant="secondary"
+          size="xs"
+          leadingIcon={<Lightbulb />}
+          aria-pressed={projectFilter === 'general'}
+          title={tx('暂未关联具体项目的通用灵感', 'Ideas not yet linked to a specific project')}
           onClick={() => setProjectFilter('general')}
-          className={`tactile-press relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-semibold ${
-            projectFilter === 'general'
-              ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-              : 'border-[#E3E8F0] bg-white text-[#475569] hover:border-[#CBD5E1] hover:text-[#0F172A]'
-          }`}
         >
-          {projectFilter === 'general' && (
-            <motion.span
-              layoutId="ideas-project-pill"
-              aria-hidden="true"
-              transition={SPRING_PILL_TRANSITION}
-              className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-[#2563EB]/25"
-            />
-          )}
-          <Lightbulb className="h-3 w-3 text-[#6D28D9]" />
           <span>{tx('通用', 'General')}</span>
-          <span className="tabular-nums text-[#526074]">{projectPillCounts.generalCount}</span>
-        </button>
+          <span className="tabular-nums">{projectPillCounts.generalCount}</span>
+        </Button>
 
         {pillProjects.slice(0, 8).map((p) => {
           const count = projectPillCounts.byProject.get(p.id) ?? 0;
           const active = projectFilter === p.id;
           return (
-            <button
+            <Button
               key={p.id}
-              type="button"
+              variant="secondary"
+              size="xs"
+              title={p.name}
+              aria-pressed={active}
               onClick={() => setProjectFilter(active ? 'all' : p.id)}
-              className={`tactile-press relative inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[12.5px] font-medium ${
-                active
-                  ? 'border-[#2563EB] bg-[#EFF6FF] text-[#1D4ED8]'
-                  : 'border-[#E3E8F0] bg-white text-[#334155] hover:border-[#CBD5E1]'
-              }`}
             >
-              {active && (
-                <motion.span
-                  layoutId="ideas-project-pill"
-                  aria-hidden="true"
-                  transition={SPRING_PILL_TRANSITION}
-                  className="pointer-events-none absolute inset-0 rounded-full ring-1 ring-[#2563EB]/25"
-                />
-              )}
-              <span title={p.name} className="max-w-[130px] truncate">
-                {p.name.length > 24 ? `${p.name.slice(0, 23)}…` : p.name}
-              </span>
-              <span className="text-[11.5px] font-semibold text-[#526074] tabular-nums">
-                {count}
-              </span>
-            </button>
+              <span className="max-w-[130px] truncate">{p.name}</span>
+              <span className="tabular-nums">{count}</span>
+            </Button>
           );
         })}
       </div>
 
-      {/* Search & Status Filter */}
       <div className="flex flex-wrap items-center gap-3">
-        <div className="rubber-search-wrap min-w-0 flex-1 sm:max-w-xs">
-          <Search className="rubber-search-icon pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#526074]" />
-          <input
-            type="text"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder={tx('搜索灵感…', 'Search ideas...')}
-            className="rubber-input w-full rounded-xl border border-[#D6DCE6] bg-white pl-9 pr-3 py-1.5 text-[13.5px] text-[#0F172A] focus:outline-none"
-          />
+        <div className="flex min-w-0 w-full items-center gap-1.5 sm:max-w-xs">
+          <div className="wf-field-icon min-w-0 flex-1">
+            <Search />
+            <input
+              ref={searchInputRef}
+              type="text"
+              role="searchbox"
+              aria-label={tx('搜索灵感', 'Search ideas')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder={tx('搜索灵感…', 'Search ideas...')}
+              className="wf-input"
+            />
+          </div>
+          {search && (
+            <IconButton
+              label={tx('清除搜索', 'Clear search')}
+              icon={<X />}
+              size="md"
+              variant="secondary"
+              onClick={() => {
+                setSearch('');
+                searchInputRef.current?.focus();
+              }}
+            />
+          )}
         </div>
         <div
-          ref={filterNavRef}
           role="group"
           aria-label={tx('状态筛选', 'Status filter')}
-          className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+          className="flex flex-wrap items-center gap-1 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
         >
-          <span
-            aria-hidden="true"
-            className="pointer-events-none absolute left-0 top-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)] transition-[transform,width,height,opacity] duration-200 ease-[var(--ease-out)]"
-            style={{
-              opacity: filterPill.ready ? 1 : 0,
-              width: filterPill.width,
-              height: filterPill.height,
-              transform: `translate3d(${filterPill.left}px, ${filterPill.top}px, 0)`,
-            }}
-          />
-          {IDEA_FILTER_KEYS.map((key) => {
-            const active = statusFilter === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                data-pill-key={`${key}-${lang}`}
-                aria-pressed={active}
-                onClick={() => setStatusFilter(key)}
-                className={`tactile-press relative z-10 rounded-lg px-2.5 py-1 text-[12.5px] font-semibold ${
-                  active
-                    ? `${filterPill.ready ? 'bg-transparent' : 'bg-white'} text-[#0F172A]`
-                    : 'text-[#475569] hover:text-[#0F172A]'
-                }`}
-              >
-                {key === 'all' ? tx('全部', 'All') : ideaStatusLabel(key)}
-              </button>
-            );
-          })}
+          {IDEA_FILTER_KEYS.map((key) => (
+            <Button
+              key={key}
+              size="xs"
+              variant="ghost"
+              aria-pressed={statusFilter === key}
+              onClick={() => setStatusFilter(key)}
+            >
+              {key === 'all' ? tx('全部', 'All') : ideaStatusLabel(key)}
+            </Button>
+          ))}
         </div>
       </div>
 
       {/* Idea List */}
       <div ref={listRef} className="grid grid-cols-1 gap-3 2xl:grid-cols-2 items-start">
         {filtered.length === 0 ? (
-          <div className="surface-card col-span-full rounded-2xl p-10 text-center text-[14px] text-[#526074]">
-            {tx('暂无灵感', 'No ideas')}
+          <div className="surface-card col-span-full rounded-2xl">
+            <EmptyState
+              icon={<Lightbulb size={18} />}
+              title={ideas.length ? tx('暂无匹配的灵感', 'No matching ideas') : tx('还没有灵感', 'No ideas yet')}
+              description={ideas.length
+                ? tx('试试其他关键词或筛选条件。', 'Try another search or filter.')
+                : tx('在上方写下第一条灵感。', 'Write your first idea above.')}
+            />
           </div>
         ) : (
           filtered.map((idea) => {
@@ -507,6 +539,11 @@ export function IdeasView({
             const linkedName = linkedProject?.name ?? idea.project_name ?? null;
             const trimmedBody = idea.body.trim();
             const showBody = trimmedBody.length > 0 && trimmedBody !== idea.title.trim();
+            const isExpandable =
+              showBody && (trimmedBody.length > 240 || trimmedBody.split('\n').length > 3);
+            const isExpanded = expandedIds.has(idea.id);
+            const isArchived = idea.status === 'archived';
+            const ArchiveIcon = isArchived ? ArchiveRestore : Archive;
             const previewBody = showBody
               ? trimmedBody.length > 240
                 ? `${trimmedBody.slice(0, 240)}...`
@@ -519,138 +556,170 @@ export function IdeasView({
                 className="idea-card surface-card card-interactive relative overflow-hidden rounded-2xl px-5 py-4 space-y-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    {/* Quick done / archive toggle */}
-                    <button
-                      type="button"
-                      onClick={() => void handleArchive(idea)}
-                      title={
-                        idea.status === 'archived'
-                          ? tx('恢复待处理', 'Restore')
-                          : tx('归档', 'Archive')
-                      }
-                      className="tactile-press mt-0.5 shrink-0 rounded-full p-0.5 text-[#CBD5E1] hover:text-[#059669]"
-                    >
-                      <CheckCircle2
-                        className={`h-4.5 w-4.5 ${
-                          isResolved ? 'text-[#059669] morph-check-pop' : ''
-                        }`}
-                      />
-                    </button>
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[15px] font-semibold leading-snug text-[#0F172A] break-words">
+                        <span
+                          className={`strike-label ${
+                            isResolved ? 'strike-label--done' : ''
+                          }`}
+                        >
+                          {idea.title}
+                        </span>
+                      </h2>
 
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h2 className="text-[15px] font-semibold leading-snug text-[#0F172A] break-words">
-                          <span
-                            className={`strike-label ${
-                              isResolved ? 'strike-label--done' : ''
-                            }`}
-                          >
-                            {idea.title}
+                      {linkedProject ? (
+                        <Button
+                          size="xs"
+                          variant="subtle"
+                          title={linkedProject.name}
+                          onClick={() => onOpenProject(linkedProject)}
+                        >
+                          <ProjectPortrait
+                            name={linkedProject.name}
+                            slug={linkedProject.slug}
+                            status={linkedProject.status}
+                            size="xs"
+                            className="!h-4 !w-4 !rounded-full"
+                          />
+                          <span className="max-w-[140px] truncate">
+                            {linkedProject.name}
                           </span>
-                        </h2>
-
-                        {linkedProject ? (
-                          <button
-                            type="button"
-                            onClick={() => onOpenProject(linkedProject)}
-                            className="tactile-press inline-flex items-center gap-1.5 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] pl-1 pr-2.5 py-0.5 text-[12px] font-semibold text-[#1D4ED8] hover:border-[#3B82F6]"
-                          >
-                            <ProjectPortrait
-                              name={linkedProject.name}
-                              slug={linkedProject.slug}
-                              status={linkedProject.status}
-                              size="xs"
-                              className="!h-4 !w-4 !rounded-full"
-                            />
-                            <span title={linkedProject.name} className="max-w-[140px] truncate">
-                              {linkedProject.name.length > 24 ? `${linkedProject.name.slice(0, 23)}…` : linkedProject.name}
-                            </span>
-                          </button>
-                        ) : linkedName ? (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[12px] font-semibold text-[#1D4ED8]">
-                            {linkedName}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] font-medium text-[#475569]">
-                            {tx('通用', 'General')}
-                          </span>
-                        )}
-
-                        <IdeaStatusBadge status={idea.status} />
-                      </div>
-
-                      {previewBody && (
-                        <p className="text-[13.5px] leading-[1.6] text-[#475569] break-words">
-                          {previewBody}
-                        </p>
+                        </Button>
+                      ) : linkedName ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[12px] font-semibold text-[#1D4ED8]">
+                          {linkedName}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] font-medium text-[#475569]">
+                          {tx('通用', 'General')}
+                        </span>
                       )}
 
-                      <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[12px] font-medium text-[#6D28D9]">
-                        {idea.tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className="rounded-md bg-[#F5F3FF] px-2 py-0.5 border border-[#DDD6FE]"
+                      <IdeaStatusBadge status={idea.status} />
+                    </div>
+
+                    {showBody && (
+                      isExpanded ? (
+                        <div id={`idea-body-${idea.id}`} className="rounded-xl border border-[#E2E8F0] bg-[#FAFBFD] px-3 py-2 text-[13.5px] leading-[1.6] text-[#334155] whitespace-pre-wrap break-words">
+                          {trimmedBody}
+                        </div>
+                      ) : (
+                        <p id={`idea-body-${idea.id}`} className="text-[13.5px] leading-[1.6] text-[#475569] break-words">
+                          {previewBody}
+                        </p>
+                      )
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[12px] font-medium text-[#6D28D9]">
+                      <Button
+                        size="xs"
+                        variant="subtle"
+                        leadingIcon={<Copy />}
+                        data-testid={`idea-copy-raw-${idea.id}`}
+                        onClick={() =>
+                          void handleCopyIdea(
+                            rawIdeaCopyText(idea),
+                            tx('已复制灵感原文', 'Copied raw idea'),
+                          )
+                        }
+                      >
+                        {tx('复制原文', 'Copy Raw')}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="subtle"
+                        leadingIcon={<ClipboardCopy />}
+                        data-testid={`idea-copy-context-${idea.id}`}
+                        onClick={() =>
+                          void handleCopyIdea(
+                            contextIdeaCopyText(idea, linkedProject),
+                            tx('已连同项目背景复制', 'Copied with context'),
+                          )
+                        }
+                      >
+                        {tx('带背景复制', 'Copy + Context')}
+                      </Button>
+                      {isExpandable && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          data-testid={`idea-expand-${idea.id}`}
+                          aria-expanded={isExpanded}
+                          aria-controls={`idea-body-${idea.id}`}
+                          leadingIcon={isExpanded ? <ChevronUp /> : <ChevronDown />}
+                          onClick={() => toggleExpanded(idea.id)}
+                        >
+                          {isExpanded ? tx('收起', 'Collapse') : tx('展开', 'Expand')}
+                        </Button>
+                      )}
+                      {idea.tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="rounded-md bg-[#F5F3FF] px-2 py-0.5 border border-[#DDD6FE]"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                      {isEditingTags ? (
+                        <form
+                          noValidate
+                          onSubmit={(e) => void handleSaveTags(idea, e)}
+                          className="panel-enter inline-flex flex-wrap items-center gap-1.5"
+                        >
+                          <input
+                            ref={tagsInputRef}
+                            type="text"
+                            aria-label={tx('编辑标签', 'Edit tags')}
+                            value={tagsDraft}
+                            onChange={(e) => setTagsDraft(e.target.value)}
+                            placeholder="#perf #ui"
+                            className="wf-input w-36"
+                          />
+                          <Button
+                            type="submit"
+                            variant="primary"
+                            size="xs"
+                            loading={savingTags}
                           >
-                            #{tag}
-                          </span>
-                        ))}
-                        {isEditingTags ? (
-                          <form
-                            noValidate
-                            onSubmit={(e) => void handleSaveTags(idea, e)}
-                            className="panel-enter inline-flex flex-wrap items-center gap-1.5"
-                          >
-                            <input
-                              type="text"
-                              value={tagsDraft}
-                              onChange={(e) => setTagsDraft(e.target.value)}
-                              placeholder="#perf #ui"
-                              className="rubber-input w-36 rounded-md border border-[#C4B5FD] bg-white px-2.5 py-0.5 text-[12px] text-[#0F172A] focus:outline-none"
-                            />
-                            <Button
-                              type="submit"
-                              variant="primary"
-                              size="xs"
-                              loading={savingTags}
-                            >
-                              {tx('保存', 'Save')}
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => setEditingTagsId(null)}
-                            >
-                              {tx('取消', 'Cancel')}
-                            </Button>
-                          </form>
-                        ) : (
-                          <button
+                            {tx('保存', 'Save')}
+                          </Button>
+                          <Button
                             type="button"
-                            onClick={() => {
-                              setEditingTagsId(idea.id);
-                              setTagsDraft(idea.tags.map((t) => `#${t}`).join(' '));
-                            }}
-                            className="tactile-press inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-[#526074] hover:bg-[#F5F3FF] hover:text-[#6D28D9]"
+                            variant="ghost"
+                            size="xs"
+                            onClick={() => setEditingTagsId(null)}
                           >
-                            <Tag className="h-3 w-3" />
-                            <span>{idea.tags.length > 0 ? tx('标签', 'Tags') : tx('+ 标签', '+ Tag')}</span>
-                          </button>
-                        )}
-                      </div>
+                            {tx('取消', 'Cancel')}
+                          </Button>
+                        </form>
+                      ) : (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          leadingIcon={<Tag />}
+                          id={`idea-tags-toggle-${idea.id}`}
+                          onClick={(event) => {
+                            tagsTriggerIdRef.current = event.currentTarget.id;
+                            setEditingTagsId(idea.id);
+                            setTagsDraft(idea.tags.map((t) => `#${t}`).join(' '));
+                          }}
+                        >
+                          {idea.tags.length > 0 ? tx('标签', 'Tags') : tx('添加标签', 'Add Tag')}
+                        </Button>
+                      )}
                     </div>
                   </div>
 
                   {/* Right actions: re-bind project + incubate + archive + delete */}
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <div className="flex w-full min-w-0 flex-wrap items-center gap-2 lg:w-auto">
                     <select
                       aria-label={tx('关联项目', 'Project')}
                       value={idea.project_id ?? ''}
                       onChange={(e) => void handleRebindProject(idea, e.target.value)}
-                      className="w-48 max-w-[200px] rounded-lg border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-1 text-[12.5px] font-medium text-[#334155] focus:border-[#2563EB] focus:outline-none"
+                      className="wf-input w-full sm:w-48"
                     >
-                      <option value="">{tx('通用', 'General')}</option>
+                      <option value="">{tx('通用（不绑定具体项目）', 'General (Unlinked)')}</option>
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
@@ -662,6 +731,9 @@ export function IdeasView({
                       <Button
                         variant="primary"
                         size="xs"
+                        aria-expanded={isIncOpen}
+                        aria-controls={isIncOpen ? `idea-incubate-${idea.id}` : undefined}
+                        title={tx('将这条灵感正式转为可追踪的项目', 'Convert this idea into a tracked project')}
                         leadingIcon={<ArrowUpRight className="h-3 w-3" />}
                         onClick={() => {
                           clearError('incName');
@@ -675,14 +747,14 @@ export function IdeasView({
                           }
                         }}
                       >
-                        {tx('孵化', 'Incubate')}
+                        {tx('转为项目', 'Incubate')}
                       </Button>
                     )}
 
                     <Button
                       variant="secondary"
                       size="xs"
-                      leadingIcon={<Archive className="h-3 w-3" />}
+                      leadingIcon={<ArchiveIcon />}
                       onClick={() => void handleArchive(idea)}
                     >
                       {idea.status === 'archived'
@@ -704,49 +776,65 @@ export function IdeasView({
                 {isIncOpen && (
                   <form
                     noValidate
+                    id={`idea-incubate-${idea.id}`}
                     onSubmit={(e) => void handleIncubate(idea, e)}
-                    className="panel-enter border-t border-[#EEF2F7] pt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-12"
+                    className="panel-enter grid grid-cols-1 items-start gap-3 border-t border-[#EEF2F7] pt-3.5 lg:grid-cols-12"
                   >
-                    <input
-                      ref={incNameInputRef}
-                      type="text"
-                      data-testid={`incubate-name-input-${idea.id}`}
-                      value={incName}
-                      onChange={(e) => {
-                        setIncName(e.target.value);
-                        clearError('incName');
-                      }}
-                      placeholder={tx('项目名称', 'Project name')}
-                      className={fieldClass(
-                        'incName',
-                        'rubber-input sm:col-span-4 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] focus:outline-none',
-                      )}
-                    />
-                    <input
-                      type="text"
-                      value={incPath}
-                      onChange={(e) => setIncPath(e.target.value)}
-                      placeholder={tx('本地路径', 'Local path')}
-                      className="rubber-input sm:col-span-4 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] focus:outline-none"
-                    />
-                    <input
-                      type="text"
-                      value={incNext}
-                      onChange={(e) => setIncNext(e.target.value)}
-                      placeholder={tx('下一步', 'Next action')}
-                      className="rubber-input sm:col-span-2 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5 text-[13px] focus:outline-none"
-                    />
+                    <div className="min-w-0 lg:col-span-4">
+                      <FormField label={tx('项目名称', 'Project name')} error={errorMessage('incName')}>
+                        {(attrs) => (
+                          <input
+                            {...attrs}
+                            ref={incNameInputRef}
+                            type="text"
+                            data-testid={`incubate-name-input-${idea.id}`}
+                            value={incName}
+                            onChange={(e) => {
+                              setIncName(e.target.value);
+                              clearError('incName');
+                            }}
+                            className={fieldClass('incName', 'wf-input')}
+                          />
+                        )}
+                      </FormField>
+                    </div>
+                    <div className="min-w-0 lg:col-span-3">
+                      <FormField label={tx('本地路径', 'Local path')}>
+                        {(attrs) => (
+                          <input
+                            {...attrs}
+                            type="text"
+                            value={incPath}
+                            onChange={(e) => setIncPath(e.target.value)}
+                            className="wf-input"
+                          />
+                        )}
+                      </FormField>
+                    </div>
+                    <div className="min-w-0 lg:col-span-3">
+                      <FormField label={tx('下一步', 'Next action')}>
+                        {(attrs) => (
+                          <input
+                            {...attrs}
+                            type="text"
+                            value={incNext}
+                            onChange={(e) => setIncNext(e.target.value)}
+                            className="wf-input"
+                          />
+                        )}
+                      </FormField>
+                    </div>
                     <MorphButton
                       type="submit"
                       data-testid={`incubate-submit-btn-${idea.id}`}
                       variant="primary"
-                      size="sm"
-                      className="sm:col-span-2"
+                      size="md"
+                      className="justify-self-start lg:col-span-2 lg:mt-[25px] lg:justify-self-stretch"
                       status={incubateBusyId === idea.id ? 'loading' : 'idle'}
                       disabled={incubateBusyId === idea.id}
-                      idleLabel={tx('孵化', 'Confirm')}
-                      loadingLabel={tx('孵化中…', 'Working...')}
-                      successLabel={tx('已孵化', 'Done')}
+                      idleLabel={tx('确认转入', 'Confirm')}
+                      loadingLabel={tx('创建中…', 'Working...')}
+                      successLabel={tx('已转入', 'Done')}
                     />
                   </form>
                 )}

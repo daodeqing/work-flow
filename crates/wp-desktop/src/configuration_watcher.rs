@@ -131,10 +131,11 @@ fn handle_configuration_file_changes(
             .is_some_and(|core_path| paths_refer_to_same_file(path, core_path))
     };
 
-    if tracked_changes
+    let affects_core_config = tracked_changes
         .iter()
-        .any(|path| is_gui_path(path) || is_core_path(path))
-    {
+        .any(|path| is_gui_path(path) || is_core_path(path));
+
+    if affects_core_config {
         refresh_agents = true;
         let mut preserve_invalid_gui_file = false;
         let mut preserve_invalid_core_file = false;
@@ -226,6 +227,7 @@ fn handle_configuration_file_changes(
             ConfigFilesChangedPayload {
                 paths: payload_paths,
                 errors,
+                affects_core_config,
             },
         );
     }

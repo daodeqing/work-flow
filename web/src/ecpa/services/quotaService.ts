@@ -1,5 +1,5 @@
 import { antigravityWindow, antigravityBucketLabel, antigravityGroupLabel, antigravityDescription } from './antigravityQuotaLabels';
-import { captureQuotaCacheGeneration } from './quotaCache';
+import { captureQuotaCacheGeneration, getQuotaCacheSnapshot } from './quotaCache';
 import { readClaudeResetGrants, type AnthropicResetGrantStatus } from './claudeResetGrants';
 import { selectResetGrant } from './selectClaudeResetGrant';
 import { resetGrantOperations, RETRY_WINDOW_MS } from './claudeResetOperations';
@@ -41,6 +41,13 @@ export type QuotaRow = {
   resetAtMs?: number;
   detail?: string;
 };
+export type CodexResetCredit = {
+  id?: string;
+  expiresAt?: string;
+  expiresAtMs?: number;
+  grantedAtMs?: number;
+};
+
 export type QuotaState = {
   status: QuotaStatus;
   rows: QuotaRow[];
@@ -54,6 +61,7 @@ export type QuotaState = {
   resetCreditsError?: string;
   resetCreditsEarliestExpiry?: string;
   resetCreditExpiries?: string[];
+  resetCreditItems?: CodexResetCredit[];
   subscriptionActiveUntil?: string;
   serverTimeOffsetMs?: number;
   fetchedAt?: number;
@@ -363,13 +371,48 @@ export const codexAccountCreditsFor = (
   };
 };
 
+export const selectCodexResetCreditId = (
+  credits: readonly CodexResetCredit[] | undefined,
+  nowMs = Date.now(),
+): string | undefined => {
+  if (!credits?.length) return undefined;
+  const active = credits.filter(
+    (credit) => credit.expiresAtMs === undefined || (Number.isFinite(credit.expiresAtMs) && credit.expiresAtMs > nowMs),
+  );
+  if (!active.length) return undefined;
+  const sorted = [...active].sort((left, right) => {
+    const leftExp = left.expiresAtMs ?? Number.POSITIVE_INFINITY;
+    const rightExp = right.expiresAtMs ?? Number.POSITIVE_INFINITY;
+    if (leftExp !== rightExp) return leftExp - rightExp;
+    const leftGrant = left.grantedAtMs ?? Number.POSITIVE_INFINITY;
+    const rightGrant = right.grantedAtMs ?? Number.POSITIVE_INFINITY;
+    if (leftGrant !== rightGrant) return leftGrant - rightGrant;
+    const leftId = left.id ?? '';
+    const rightId = right.id ?? '';
+    if (leftId === rightId) return 0;
+    if (!leftId) return 1;
+    if (!rightId) return -1;
+    return leftId < rightId ? -1 : 1;
+  });
+  const earliestId = sorted[0]?.id?.trim();
+  return earliestId || undefined;
+};
+
 export const codexResetCreditDetailsFor = (
   payload: unknown,
   nowMs = Date.now(),
-): { availableCount?: number; applicableAvailableCount?: number; earliestExpiry?: string; expiries?: string[] } => {
+): {
+  availableCount?: number;
+  applicableAvailableCount?: number;
+  earliestExpiry?: string;
+  expiries?: string[];
+  credits?: CodexResetCredit[];
+  creditsObserved?: boolean;
+} => {
   const value = parseBody(payload);
   if (!isRecord(value)) return {};
-  const credits = Array.isArray(value.credits)
+  const creditsObserved = Array.isArray(value.credits);
+  const credits = creditsObserved
     ? value.credits
       .filter(isRecord)
       .filter((credit) =>
@@ -379,6 +422,17 @@ export const codexResetCreditDetailsFor = (
     : [];
   const availableCount = numberValue(value.available_count ?? value.availableCount);
   const applicableCount = numberValue(value.applicable_available_count ?? value.applicableAvailableCount);
+  const creditItems: CodexResetCredit[] = [];
+  for (const credit of credits) {
+    const expiresAt = readString(credit, 'expires_at', 'expiresAt') || undefined;
+    const expiresAtMs = quotaResetInstant(credit.expires_at ?? credit.expiresAt);
+    if (expiresAtMs !== undefined && expiresAtMs <= nowMs) continue;
+    const id = readString(credit, 'id', 'credit_id', 'creditId') || undefined;
+    const grantedAtMs = quotaResetInstant(
+      credit.granted_at ?? credit.grantedAt ?? credit.created_at ?? credit.createdAt,
+    );
+    creditItems.push({ id, expiresAt, expiresAtMs, grantedAtMs });
+  }
   const validCredits = credits.filter((credit) => {
     const expiry = quotaResetInstant(credit.expires_at ?? credit.expiresAt);
     return expiry !== undefined && expiry > nowMs;
@@ -401,6 +455,7 @@ export const codexResetCreditDetailsFor = (
     ...(applicableCount === null ? {} : { applicableAvailableCount: Math.max(0, Math.floor(applicableCount)) }),
     earliestExpiry: expiries[0],
     expiries,
+    ...(creditsObserved ? { credits: creditItems, creditsObserved: true } : {}),
   };
 };
 
@@ -1209,6 +1264,11 @@ async function loadQuotaSnapshot(file: AuthFile, locale: AppLocale = getCurrentL
         ?? resetCreditDetails?.applicableAvailableCount ?? resetCredits,
       resetCredits,
       resetCreditExpiries: resetCreditDetails?.expiries ?? usageCreditDetails.expiries,
+      resetCreditItems: resetCreditDetails?.creditsObserved
+        ? resetCreditDetails.credits
+        : usageCreditDetails.creditsObserved
+          ? usageCreditDetails.credits
+          : undefined,
       resetCreditsEarliestExpiry: resetCreditDetails?.earliestExpiry ?? claudeResetGrants?.grants.filter(grant => grant.resetsLeft > 0 && grant.endsAt).map(grant => grant.endsAt!).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
       serverTimeOffsetMs: responseClock.serverTimeOffsetMs,
       fetchedAt: Date.now(),
@@ -1243,12 +1303,20 @@ async function consumeCodexResetCreditSnapshot(file: AuthFile): Promise<QuotaSta
   };
   const accountId = await resolveCodexAccountId(file);
   if (accountId) header['Chatgpt-Account-Id'] = accountId;
+  const freshDetails = await callCodexResetCredits(file, accountId).catch(() => undefined);
+  const candidateCredits = freshDetails?.creditsObserved
+    ? freshDetails.credits
+    : getQuotaCacheSnapshot()[quotaKey(file)]?.resetCreditItems;
+  const creditId = selectCodexResetCreditId(candidateCredits);
   await requestQuotaPayload(
     authIndex,
     CODEX_RESET_CREDITS_CONSUME_URL,
     header,
     'POST',
-    JSON.stringify({ redeem_request_id: createRedeemRequestId() }),
+    JSON.stringify({
+      redeem_request_id: createRedeemRequestId(),
+      ...(creditId ? { credit_id: creditId } : {}),
+    }),
   );
   return loadQuotaSnapshot(file);
 }

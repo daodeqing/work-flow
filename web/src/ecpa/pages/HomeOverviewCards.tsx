@@ -1,7 +1,7 @@
 import { useEffect, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { animate, stagger } from 'animejs';
 import Ola from 'ola';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { requestRateColor } from '../services/authFileRequests';
 import type { HomeOverviewSnapshot } from '../services/homeOverview';

@@ -11,7 +11,7 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { getEcpaPortalContainer } from '../embedHost';
-import { Check, ChevronDown } from 'lucide-react';
+import { Check, ChevronDown } from '../../assets/work-flow-action-icons';
 import './SelectMenu.css';
 
 export type SelectMenuOption = {
@@ -87,13 +87,20 @@ export function SelectMenu({
   maxDropdownHeight?: number;
 }) {
   const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [highlighted, setHighlighted] = useState<{ selection: string; option: string } | null>(null);
   const [layout, setLayout] = useState<MenuLayout | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const themeScopeRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const previousMenuRef = useRef<HTMLDivElement | null>(null);
   const listboxId = useId();
   const selected = options.find((option) => option.value === value) ?? options[0];
+  // Live data can replace or reorder options while the user is navigating.
+  const highlightedValue = highlighted?.selection === value ? highlighted.option : value;
+  const activeOption = options.find((option) => option.value === highlightedValue && !option.disabled)
+    ?? options.find((option) => option.value === value && !option.disabled)
+    ?? options.find((option) => !option.disabled);
+  const activeIndex = activeOption ? options.indexOf(activeOption) : -1;
 
   const updateLayout = useCallback(() => {
     const root = rootRef.current;
@@ -171,16 +178,17 @@ export function SelectMenu({
   }, [open]);
 
   useEffect(() => {
-    if (!open) return;
-    const selectedIndex = options.findIndex((option) => option.value === value);
-    setActiveIndex(selectedIndex >= 0 ? selectedIndex : 0);
-  }, [open, options, value]);
-
-  useEffect(() => {
-    if (!open) return;
-    const option = menuRef.current?.querySelector<HTMLElement>(`#${listboxId}-option-${activeIndex}`);
+    if (!open) {
+      previousMenuRef.current = null;
+      return;
+    }
+    const menu = menuRef.current;
+    const justOpened = menu !== previousMenuRef.current;
+    previousMenuRef.current = menu;
+    if (!justOpened && highlighted === null) return;
+    const option = menu?.querySelector<HTMLElement>(`#${listboxId}-option-${activeIndex}`);
     option?.scrollIntoView({ block: 'nearest' });
-  }, [open, activeIndex, listboxId]);
+  }, [open, activeIndex, highlighted, listboxId]);
 
   const choose = (next: string) => {
     const target = options.find((opt) => opt.value === next);
@@ -190,13 +198,20 @@ export function SelectMenu({
     rootRef.current?.querySelector('button')?.focus();
   };
 
+  const openMenu = () => {
+    setHighlighted(null);
+    setOpen(true);
+  };
+
+  const highlight = (option: SelectMenuOption) => setHighlighted({ selection: value, option: option.value });
+
   const moveActive = (offset: number) => {
     if (!options.length) return;
     let nextIndex = activeIndex;
     for (let step = 0; step < options.length; step += 1) {
       nextIndex = (nextIndex + offset + options.length) % options.length;
       if (!options[nextIndex]?.disabled) {
-        setActiveIndex(nextIndex);
+        highlight(options[nextIndex]);
         return;
       }
     }
@@ -205,7 +220,7 @@ export function SelectMenu({
   const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (!open && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) {
       event.preventDefault();
-      setOpen(true);
+      openMenu();
       return;
     }
     if (event.key === 'ArrowDown') {
@@ -223,6 +238,9 @@ export function SelectMenu({
     }
   };
 
+  const fullLabel = selected?.label ?? '';
+  const triggerLabel = fullLabel.length > 44 ? `${fullLabel.slice(0, 41)}...` : fullLabel;
+
   return (
     <div className={`select-menu ${open ? 'open' : ''}${className ? ` ${className}` : ''}`} ref={rootRef}>
       <button
@@ -230,7 +248,7 @@ export function SelectMenu({
         type="button"
         className="select-menu-trigger"
         role="combobox"
-        aria-label={ariaLabel}
+        aria-label={ariaLabel ?? (fullLabel.length > 44 ? fullLabel : undefined)}
         aria-labelledby={ariaLabelledBy}
         aria-describedby={ariaDescribedBy}
         aria-invalid={ariaInvalid}
@@ -239,10 +257,11 @@ export function SelectMenu({
         aria-controls={listboxId}
         aria-activedescendant={open && options[activeIndex] ? `${listboxId}-option-${activeIndex}` : undefined}
         disabled={disabled}
-        onClick={() => setOpen((current) => !current)}
+        title={fullLabel || undefined}
+        onClick={() => open ? setOpen(false) : openMenu()}
         onKeyDown={handleKeyDown}
       >
-        <strong title={selected?.label}>{selected?.label ?? ''}</strong>
+        <strong title={fullLabel}>{triggerLabel}</strong>
         <ChevronDown size={16} aria-hidden />
       </button>
       {open ? createPortal(
@@ -273,7 +292,7 @@ export function SelectMenu({
                       aria-label={option.group ? `${option.group}: ${option.label}` : undefined}
                       className={`select-menu-option${isSelected ? ' selected' : ''}${index === activeIndex ? ' active' : ''}${option.disabled ? ' disabled' : ''}`}
                       key={option.value || option.label}
-                      onMouseEnter={() => !option.disabled && setActiveIndex(index)}
+                      onMouseEnter={() => !option.disabled && highlight(option)}
                       onClick={() => !option.disabled && choose(option.value)}
                     >
                       <span title={option.label}>{option.label}</span>

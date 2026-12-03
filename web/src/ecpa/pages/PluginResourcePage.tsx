@@ -14,6 +14,7 @@ import { useI18n } from '../i18n';
 import { pluginText } from '../i18n/plugins';
 import { useOverlayOpen } from '../components/useOverlayOpen';
 import type { PluginNavEntry } from '../services/pluginNavigation';
+import './PluginResourcePage.css';
 
 const message = (error: unknown) => error instanceof Error ? error.message : String(error);
 

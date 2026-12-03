@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, Globe, Lock, Plus, Send } from 'lucide-react';
+import { ArrowLeft, CircleAlert, Globe, Lock, Plus, Send } from '../assets/work-flow-action-icons';
 import { toast } from 'sonner';
 import { ApiClientError, hubApi, relayApi } from '../api/client';
 import { MobileMetricsChart } from '../components/Charts';
@@ -9,6 +9,7 @@ import {
   StalledBadge,
 } from '../components/StatusBadge';
 import { Button, MorphButton } from '../components/ui/Button';
+import { WorkFlowWordmark } from '../components/WorkFlowWordmark';
 import { ViewSkeleton } from '../components/ui/Skeleton';
 import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
@@ -21,6 +22,16 @@ import type {
 
 const IS_RELAY_TARGET =
   import.meta.env.VITE_TARGET === 'relay' || import.meta.env.MODE === 'relay';
+
+function MobileFieldError({ id, error }: { id: string; error?: string }) {
+  if (!error) return null;
+  return (
+    <p id={id} role="alert" className="wf-field__detail">
+      <CircleAlert size={14} aria-hidden="true" />
+      <span>{error}</span>
+    </p>
+  );
+}
 
 export function MobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
   if (IS_RELAY_TARGET) {
@@ -44,7 +55,7 @@ function RelayMobileView() {
   const [captureStatus, setCaptureStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [noteStatus, setNoteStatus] = useState<'idle' | 'loading' | 'success'>('idle');
 
-  const { fieldClass, triggerError, clearError, clearAll } = useFieldShake<
+  const { errors, fieldClass, triggerError, clearError, clearAll } = useFieldShake<
     'token' | 'idea' | 'note'
   >();
 
@@ -73,7 +84,6 @@ function RelayMobileView() {
     if (!candidate) {
       const msg = tx('请输入访问口令', 'Enter relay token');
       triggerError('token', msg);
-      toast.error(msg);
       return;
     }
     setUnlocking(true);
@@ -96,7 +106,6 @@ function RelayMobileView() {
             ? err.message
             : tx('解锁失败', 'Unlock failed');
       triggerError('token', msg);
-      toast.error(msg);
     } finally {
       setUnlocking(false);
     }
@@ -129,7 +138,6 @@ function RelayMobileView() {
     if (!ideaTitle.trim()) {
       const msg = tx('请输入灵感内容', 'Enter an idea first');
       triggerError('idea', msg);
-      toast.error(msg);
       return;
     }
     setCaptureStatus('loading');
@@ -161,7 +169,6 @@ function RelayMobileView() {
     if (!noteBody.trim()) {
       const msg = tx('请输入进度速记内容', 'Enter a progress note');
       triggerError('note', msg);
-      toast.error(msg);
       return;
     }
     setNoteStatus('loading');
@@ -176,7 +183,7 @@ function RelayMobileView() {
       setNoteBody('');
       clearError('note');
       setNoteStatus('success');
-      toast.success(tx('进度速记已入队同步', 'Note queued for sync'));
+      toast.success(tx('进展已记录并同步', 'Note queued for sync'));
       await refreshOverview(activeToken);
     } catch (err) {
       setNoteStatus('idle');
@@ -200,41 +207,42 @@ function RelayMobileView() {
             id="unlock-form"
             noValidate
             onSubmit={handleUnlock}
-            className="panel-enter surface-card relative overflow-hidden w-full rounded-2xl p-5 space-y-4"
+            className="panel-enter wf-mobile-lock w-full"
           >
-            <div
-              aria-hidden="true"
-              className="absolute inset-x-0 top-0 h-1.5 bg-gradient-to-r from-[#2563EB] via-[#06B6D4] to-[#7C3AED]"
-            />
+            <WorkFlowWordmark />
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Lock className="h-4 w-4 text-[#2563EB]" />
                 <h1 className="text-[16px] font-bold text-[#0F172A]">
-                  {tx('访问解锁', 'Relay Access')}
+                  {tx('安全解锁', 'Relay Access')}
                 </h1>
               </div>
-              <button
-                type="button"
+              <Button
+                variant="secondary"
+                size="sm"
                 onClick={toggleLang}
-                className="rounded-lg border border-[#D5DFEE] bg-white px-2 py-0.5 text-[11.5px] font-semibold text-[#475569]"
               >
                 {lang === 'zh' ? '中/EN' : 'EN/中'}
-              </button>
+              </Button>
             </div>
             <input
               data-testid="relay-token-input"
               type="password"
+              aria-label={tx('远程访问口令', 'Relay token')}
+              aria-invalid={Boolean(errors.token) || undefined}
+              aria-describedby={errors.token ? 'relay-token-error' : undefined}
               value={tokenInput}
               onChange={(e) => {
                 setTokenInput(e.target.value);
                 clearError('token');
               }}
-              placeholder={tx('输入访问口令', 'Enter relay token')}
+              placeholder={tx('输入远程访问口令', 'Enter relay token')}
               className={fieldClass(
                 'token',
-                'rubber-input min-h-[44px] w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-[14px] text-[#0F172A] focus:outline-none',
+                'wf-input min-h-[44px]',
               )}
             />
+            <MobileFieldError id="relay-token-error" error={errors.token} />
             <Button
               data-testid="relay-unlock-btn"
               type="submit"
@@ -264,9 +272,7 @@ function RelayMobileView() {
         }`}
       >
         <div className="max-w-lg mx-auto px-3 py-3 flex items-center justify-between gap-2">
-          <h1 className="text-[18px] font-bold text-[#0F172A]">
-            Work Flow
-          </h1>
+          <h1><WorkFlowWordmark /></h1>
           <div className="flex items-center gap-1.5">
             <Button
               variant="secondary"
@@ -294,7 +300,7 @@ function RelayMobileView() {
           className="surface-card rounded-2xl border border-[#DBEAFE] bg-[#F8FAFF] px-3.5 py-2.5 text-[12.5px]"
         >
           <summary className="flex cursor-pointer list-none items-center justify-between gap-2 font-semibold text-[#0F172A]">
-            <span>{tx('今日作战简报', 'Daily Brief')}</span>
+            <span>{tx('今日工作简报', 'Daily Brief')}</span>
             <span className="rounded-full bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-semibold text-[#1D4ED8] tabular-nums">
               {overview.workflow_brief.health_score}/100
             </span>
@@ -328,11 +334,14 @@ function RelayMobileView() {
         className="surface-card relative overflow-hidden rounded-2xl p-3.5 space-y-2.5"
       >
         <h2 className="text-[15px] font-bold text-[#0F172A]">
-          {tx('闪记灵感', 'Quick Capture')}
+          {tx('随手记灵感', 'Quick Capture')}
         </h2>
         <input
           data-testid="mobile-idea-input"
           type="text"
+          aria-label={tx('灵感标题', 'Idea title')}
+          aria-invalid={Boolean(errors.idea) || undefined}
+          aria-describedby={errors.idea ? 'relay-idea-error' : undefined}
           value={ideaTitle}
           onChange={(e) => {
             setIdeaTitle(e.target.value);
@@ -341,16 +350,18 @@ function RelayMobileView() {
           placeholder={tx('记录灵感…', 'Capture idea...')}
           className={fieldClass(
             'idea',
-            'rubber-input min-h-[44px] w-full rounded-xl border border-[#CBD5E1] bg-white px-3 py-2 text-[14px] focus:outline-none',
+            'wf-input min-h-[44px]',
           )}
         />
+        <MobileFieldError id="relay-idea-error" error={errors.idea} />
         <div className="flex items-center gap-2">
           <input
             type="text"
+            aria-label={tx('灵感标签', 'Idea tags')}
             value={ideaTags}
             onChange={(e) => setIdeaTags(e.target.value)}
             placeholder={tx('#标签', '#tags')}
-            className="rubber-input min-h-[44px] min-w-0 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2 text-[13px] focus:outline-none"
+            className="wf-input min-h-[44px] min-w-0 flex-1"
           />
           <MorphButton
             data-testid="mobile-idea-submit"
@@ -368,9 +379,8 @@ function RelayMobileView() {
       </form>
 
       <section className="surface-card relative overflow-hidden rounded-2xl p-3.5 space-y-2">
-        <div aria-hidden="true" className="absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-[#2563EB] via-[#06B6D4] to-[#059669]" />
         <div className="flex items-center justify-between text-[13px]">
-          <h2 className="text-[15px] font-bold text-[#0F172A]">{tx('进度概览', 'Metrics')}</h2>
+          <h2 className="text-[15px] font-bold text-[#0F172A]">{tx('项目进度概览', 'Metrics')}</h2>
           <span className="text-[#475569] tabular-nums">
             {tx(
               `${metrics.total_projects} 项目 / ${metrics.stalled_projects} 停滞`,
@@ -386,12 +396,12 @@ function RelayMobileView() {
         onSubmit={handleQuickNote}
         className="surface-card rounded-2xl p-3.5 space-y-2"
       >
-        <h2 className="text-[15px] font-bold text-[#0F172A]">{tx('进度速记', 'Quick Note')}</h2>
+        <h2 className="text-[15px] font-bold text-[#0F172A]">{tx('记录进展', 'Quick Note')}</h2>
         <select
           aria-label={tx('选择项目', 'Project for quick note')}
           value={noteProject}
           onChange={(e) => setNoteProject(e.target.value)}
-          className="min-h-[44px] w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2 text-[13px]"
+          className="wf-input min-h-[44px]"
         >
           <option value="general">{tx('通用', 'General')}</option>
           {overview.projects.map((p) => (
@@ -403,6 +413,9 @@ function RelayMobileView() {
         <div className="flex items-center gap-2">
           <input
             type="text"
+            aria-label={tx('进展内容', 'Progress note')}
+            aria-invalid={Boolean(errors.note) || undefined}
+            aria-describedby={errors.note ? 'relay-note-error' : undefined}
             value={noteBody}
             onChange={(e) => {
               setNoteBody(e.target.value);
@@ -411,7 +424,7 @@ function RelayMobileView() {
             placeholder={tx('记录进展…', 'Progress note...')}
             className={fieldClass(
               'note',
-              'rubber-input min-h-[44px] min-w-0 flex-1 rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-2 text-[13px] focus:outline-none',
+              'wf-input min-h-[44px] min-w-0 flex-1',
             )}
           />
           <MorphButton
@@ -426,6 +439,7 @@ function RelayMobileView() {
             idleIcon={<Send className="h-3.5 w-3.5" />}
           />
         </div>
+        <MobileFieldError id="relay-note-error" error={errors.note} />
       </form>
 
       <section className="space-y-2.5">
@@ -489,7 +503,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
   const [captureStatus, setCaptureStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [updateStatus, setUpdateStatus] = useState<'idle' | 'loading' | 'success'>('idle');
 
-  const { fieldClass, triggerError, clearError } = useFieldShake<'idea' | 'next'>();
+  const { errors, fieldClass, triggerError, clearError } = useFieldShake<'idea' | 'next'>();
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 8);
@@ -597,7 +611,6 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
     if (!ideaTitle.trim()) {
       const msg = tx('请输入灵感内容', 'Enter an idea first');
       triggerError('idea', msg);
-      toast.error(msg);
       return;
     }
     setCaptureStatus('loading');
@@ -626,7 +639,6 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
     if (!noteNext.trim()) {
       const msg = tx('请输入下一步行动', 'Enter next action');
       triggerError('next', msg);
-      toast.error(msg);
       return;
     }
     setUpdateStatus('loading');
@@ -653,9 +665,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
         }`}
       >
         <div className="max-w-lg mx-auto px-4 py-3 flex items-center justify-between gap-2">
-          <h1 className="text-[20px] font-semibold tracking-[-0.02em] text-[#0F172A]">
-            Work Flow
-          </h1>
+          <h1><WorkFlowWordmark /></h1>
           <div className="flex items-center gap-2">
             <Button
               variant="secondary"
@@ -696,6 +706,9 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
                 <input
                   data-testid="mobile-idea-input"
                   type="text"
+                  aria-label={tx('灵感标题', 'Idea title')}
+                  aria-invalid={Boolean(errors.idea) || undefined}
+                  aria-describedby={errors.idea ? 'hub-mobile-idea-error' : undefined}
                   value={ideaTitle}
                   onChange={(e) => {
                     setIdeaTitle(e.target.value);
@@ -704,7 +717,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
                   placeholder={tx('记录灵感…', 'Capture idea...')}
                   className={fieldClass(
                     'idea',
-                    'rubber-input min-h-[44px] min-w-0 flex-1 rounded-xl border border-[#D6DCE6] bg-white px-3.5 py-2 text-[14px] text-[#0F172A] placeholder:text-[#526074] focus:outline-none',
+                    'wf-input min-h-[44px] min-w-0 flex-1',
                   )}
                 />
                 <MorphButton
@@ -720,6 +733,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
                   idleIcon={<Plus className="h-3.5 w-3.5" />}
                 />
               </div>
+              <MobileFieldError id="hub-mobile-idea-error" error={errors.idea} />
             </form>
 
             <section className="surface-card relative overflow-hidden rounded-2xl p-4 space-y-3">
@@ -748,7 +762,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
                   aria-label={tx('目标项目', 'Target project')}
                   value={noteProjectId}
                   onChange={(e) => setNoteProjectId(e.target.value)}
-                  className="min-h-[44px] w-full rounded-xl border border-[#D6DCE6] bg-white px-3 py-2 text-[13.5px] text-[#0F172A]"
+                  className="wf-input min-h-[44px]"
                 >
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
@@ -759,6 +773,9 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
+                    aria-label={tx('下一步内容', 'Next action')}
+                    aria-invalid={Boolean(errors.next) || undefined}
+                    aria-describedby={errors.next ? 'hub-mobile-next-error' : undefined}
                     value={noteNext}
                     onChange={(e) => {
                       setNoteNext(e.target.value);
@@ -767,7 +784,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
                     placeholder={tx('下一步…', 'Next action...')}
                     className={fieldClass(
                       'next',
-                      'rubber-input min-h-[44px] min-w-0 flex-1 rounded-xl border border-[#D6DCE6] bg-white px-3 py-2 text-[13.5px] focus:outline-none',
+                      'wf-input min-h-[44px] min-w-0 flex-1',
                     )}
                   />
                   <MorphButton
@@ -781,6 +798,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
                     successLabel={tx('已更新', 'Done')}
                   />
                 </div>
+                <MobileFieldError id="hub-mobile-next-error" error={errors.next} />
               </form>
             )}
 

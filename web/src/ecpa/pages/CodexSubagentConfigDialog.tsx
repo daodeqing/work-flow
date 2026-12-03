@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CircleAlert, LoaderCircle, RotateCw } from 'lucide-react';
+import { CircleAlert, LoaderCircle, RotateCw } from '../../assets/work-flow-action-icons';
 import { EmptyState } from '../components/EmptyState';
 import { useI18n } from '../i18n';
 import { Dialog } from '../components/Dialog';

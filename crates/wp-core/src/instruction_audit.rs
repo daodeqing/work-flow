@@ -12,7 +12,8 @@ use crate::dto::common::ClientSource;
 use crate::dto::intelligence::{
     ClientInstructionHealthDto, ClientMcpParityDto, ConfigSnapshotDiffDto,
     ConfigSnapshotDiffItemDto, ConfigSnapshotDto, CreateConfigSnapshotRequest,
-    InstructionAuditOverviewDto, InstructionDriftRowDto, InstructionFindingDto,
+    GuardrailTemplateDto, InstructionAuditOverviewDto, InstructionDriftRowDto,
+    InstructionFindingDto,
 };
 use crate::dto::workbench::SkillWorkbenchListQuery;
 use crate::error::{WpError, WpResult};
@@ -20,7 +21,7 @@ use crate::instructions::get_instructions_overview;
 use crate::skill_workbench::{list_workbench_skills, PRIMARY_CLIENTS};
 use crate::workspace::{atomic_write, strip_verbatim_prefix};
 
-const ANTIGRAVITY_CAP_BYTES: usize = 24 * 1024;
+const ANTIGRAVITY_CAP_BYTES: usize = crate::sync::managed_block::ANTIGRAVITY_MAX_RULE_BYTES;
 
 fn extract_rule_bullets(content: &str) -> Vec<String> {
     content
@@ -414,5 +415,52 @@ pub fn diff_config_snapshot(
     Ok(ConfigSnapshotDiffDto {
         snapshot: snap,
         items,
+    })
+}
+
+pub fn get_guardrail_template(client: &str) -> WpResult<GuardrailTemplateDto> {
+    let clean = client.trim().to_ascii_lowercase();
+    let (file_name, heading) = match clean.as_str() {
+        "antigravity" => (
+            "GEMINI.md",
+            "Antigravity Orchestrator / Read-Only Reviewer Contract",
+        ),
+        "codex" => (
+            "AGENTS.md",
+            "Codex CLI Isolated Worktree & Ephemeral Review Contract",
+        ),
+        "claude" => (
+            "CLAUDE.md",
+            "Claude Code Worktree & Plan-Mode Read-Only Contract",
+        ),
+        "t3" => (
+            "T3_INSTRUCTIONS.md",
+            "T3 Non-MCP Web Client Self-Contained Slice Contract",
+        ),
+        other => {
+            return Err(WpError::Validation(format!(
+                "Unsupported client template '{other}'"
+            )));
+        }
+    };
+    let mcp_note = if clean == "t3" {
+        "Paste the self-contained task contract from Work Flow Workflow Studio, and return structured findings with exact file paths and line numbers."
+    } else {
+        "Use Work Flow MCP tools (`workflow_list`, `workflow_get`, `workflow_get_for_project`, `get_project_context`, `handoff_update`, `project_record_verification`) directly instead of relying on long chat memory."
+    };
+    let markdown = format!(
+        "## {heading}
+
+- **Strictly Read-Only Review/Audit**: Reviewers MUST execute in fresh read-only sessions and NEVER modify source files or run Git mutations.
+- **Controlled Git Boundary**: Only Work Flow desktop / explicit user commands perform merges, archive tags, and worktree cleanup.
+- **Real Execution Evidence Required**: Never self-certify; record exact commands, exit codes, and commit SHAs.
+- **Grounded Findings Only**: Cite exact `file_path:line_start`, severity, category, and actionable fix hint for every finding.
+- **Multi-Client Sync**: {mcp_note}
+"
+    );
+    Ok(GuardrailTemplateDto {
+        client: clean,
+        file_name: file_name.to_string(),
+        markdown,
     })
 }

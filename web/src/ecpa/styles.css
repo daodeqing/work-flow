@@ -169,6 +169,29 @@ button {
   font-weight: var(--font-weight-medium);
 }
 
+/* Element defaults sit below page-specific button classes and roles. */
+:where(button:not([class], [role], [style])) {
+  padding: 4px 9px;
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+}
+
+@media (hover: hover) {
+  :where(button:not([class], [role], [style], :disabled, [aria-disabled='true']):hover) {
+    background: var(--color-surface-hover);
+  }
+}
+
+:where(button:not([class], [role], [style], :disabled, [aria-disabled='true']):active) {
+  background: var(--color-surface-active);
+}
+
+:where(button:disabled, button[aria-disabled='true']) {
+  cursor: not-allowed;
+}
+
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -579,6 +602,10 @@ textarea:focus-visible {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   align-items: stretch;
   gap: 12px;
+}
+
+.version-card-grid:has(> :only-child) {
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .version-list-item {
@@ -1726,12 +1753,12 @@ textarea:focus-visible {
 }
 
 .switch-control input:checked + .switch-track {
-  border-color: var(--theme-control-active-background, var(--ui-accent));
-  background: var(--theme-control-active-background, var(--ui-accent));
+  border-color: var(--theme-control-active-background, var(--ecpa-control-accent));
+  background: var(--theme-control-active-background, var(--ecpa-control-accent));
 }
 
 .switch-control input:checked + .switch-track::after {
-  background: var(--theme-control-active-thumb, var(--primary-contrast));
+  background: var(--theme-control-active-thumb, var(--ecpa-control-accent-text));
   transform: translateX(20px);
 }
 
@@ -3444,6 +3471,14 @@ textarea:focus-visible {
   background: var(--color-surface-hover);
 }
 
+.oauth-callback-row input[aria-invalid='true'] {
+  border-color: var(--color-danger-text);
+}
+
+.oauth-callback-row input[aria-invalid='true']:focus-visible {
+  outline-color: var(--color-danger-text);
+}
+
 .management-dialog textarea {
   width: 100%;
   min-width: 0;
@@ -4028,6 +4063,13 @@ textarea:focus-visible {
   border-radius: var(--radius-none);
   background: transparent;
   color: inherit;
+}
+
+.auth-model-view-row[data-copied='true'] > svg { color: var(--success-badge-text); }
+
+.auth-model-view-row:focus-visible {
+  outline: 2px solid var(--ecpa-control-focus, var(--ui-focus-ring));
+  outline-offset: -2px;
 }
 
 @media (max-height: 650px) {
@@ -11273,6 +11315,17 @@ textarea:focus-visible {
   width: min(500px, 100%);
 }
 
+.custom-mirror-dialog .custom-mirror-dialog-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.custom-mirror-dialog-heading > button {
+  flex-shrink: 0;
+}
+
 .custom-mirror-dialog-description {
   margin: 0;
   color: var(--color-text-secondary);
@@ -11292,9 +11345,15 @@ textarea:focus-visible {
 }
 
 .custom-mirror-dialog-error {
+  margin: 0;
   color: var(--color-danger-text);
   font-size: var(--font-size-meta);
   line-height: var(--line-height-body);
+}
+
+.custom-mirror-dialog > input[aria-invalid='true'] {
+  border-color: var(--color-danger-text);
+  outline-color: var(--color-danger-text);
 }
 
 .custom-mirror-dialog-list {
@@ -12503,14 +12562,22 @@ textarea:focus-visible {
 .switch-control input:focus-visible + .switch-track,
 input[type='checkbox']:not([role='switch']):focus-visible,
 .codex-catalog-chips label:has(input:focus-visible) {
-  outline: 2px solid var(--primary-color);
+  outline: 2px solid var(--ecpa-control-focus);
   outline-offset: 3px;
 }
 
 .switch-control input[aria-invalid='true'] + .switch-track,
 input[type='checkbox'][aria-invalid='true']:not([role='switch']) {
-  outline: 2px solid var(--danger-color);
+  outline: 2px solid var(--color-danger-text);
   outline-offset: 3px;
+}
+
+@media (forced-colors: active) {
+  .switch-control input:focus-visible + .switch-track,
+  input[type='checkbox']:not([role='switch']):focus-visible,
+  .codex-catalog-chips label:has(input:focus-visible) {
+    outline-color: Highlight;
+  }
 }
 
 .binary-control-label {

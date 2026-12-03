@@ -1,4 +1,4 @@
-import { Flag, GitCommitHorizontal, GitPullRequest, Sparkles, Tag } from 'lucide-react';
+import { Flag, GitCommitHorizontal, GitPullRequest, Sparkles, Tag } from '../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import type { AchievementItemDto, AchievementKind } from '../types/api';
 

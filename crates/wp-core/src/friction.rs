@@ -1,24 +1,20 @@
 use std::collections::{BTreeSet, HashMap};
-use std::fs;
 use std::path::Path;
 
 use chrono::Utc;
 use rusqlite::Connection;
-use walkdir::WalkDir;
 
 use crate::config::{system_home_dir, ResolvedClientRoots};
 use crate::dto::common::ClientSource;
 use crate::dto::intelligence::{
     ErrorTriageMatchDto, ErrorTriageRequest, ErrorTriageResponseDto, FrictionPatternDto,
-    FrictionReportDto, IdeaProjectMatchDto, IdeaRadarResponseDto, SanitizeTextResponse,
-    SecretScanFindingDto, SecretScanResponseDto, SessionSnippetHitDto, SimulateSkillTriggerRequest,
+    FrictionReportDto, SanitizeTextResponse, SessionSnippetHitDto, SimulateSkillTriggerRequest,
     SnippetSearchQuery, TaskRouteRecommendationDto, TaskRouteRequest,
 };
 use crate::dto::mcp::{MemorySearchScope, SearchMemoryInput};
 use crate::dto::projects::ListProjectsQuery;
 use crate::error::{WpError, WpResult};
 use crate::habits::{compute_workflow_habits_readonly, ProjectPathMatcher};
-use crate::ideas::list_ideas;
 use crate::projects::{list_projects_raw, resolve_project};
 use crate::relay_sync::{collect_sensitive_paths, sanitize_for_relay_counted};
 use crate::search::search_memory;
@@ -146,130 +142,6 @@ pub fn distill_friction_patterns(
         generated_at: Utc::now().to_rfc3339(),
         scanned_sessions: scanned,
         patterns,
-    })
-}
-
-pub fn compute_idea_radar(conn: &Connection, stale_days: u32) -> WpResult<IdeaRadarResponseDto> {
-    let projects = list_projects_raw(conn, stale_days, ListProjectsQuery::default())?;
-    let ideas = list_ideas(
-        conn,
-        crate::dto::ideas::ListIdeasQuery {
-            status: Some(crate::dto::common::IdeaStatus::Inbox),
-            limit: Some(100),
-            ..Default::default()
-        },
-    )?;
-
-    let mut matches = Vec::with_capacity(ideas.len());
-    for idea in &ideas {
-        let text = format!(
-            "{} {} {} {}",
-            idea.title,
-            idea.body,
-            idea.tags.join(" "),
-            idea.project_hint.as_deref().unwrap_or("")
-        )
-        .to_ascii_lowercase();
-
-        let triage_kind = if text.contains("bug")
-            || text.contains("fix")
-            || text.contains("error")
-            || text.contains("报错")
-        {
-            "bug"
-        } else if text.contains("rule")
-            || text.contains("agents.md")
-            || text.contains("规范")
-            || text.contains("规则")
-        {
-            "rule_idea"
-        } else if text.contains("skill") || text.contains("技能") {
-            "skill_idea"
-        } else if text.contains("feat")
-            || text.contains("add")
-            || text.contains("支持")
-            || text.contains("新增")
-        {
-            "feature"
-        } else {
-            "general"
-        };
-
-        let mut best_proj = None;
-        let mut best_score = 0.0f64;
-        for p in &projects {
-            let mut score = 0.0f64;
-            if idea.project_id.as_deref() == Some(p.id.as_str())
-                || idea.project_hint.as_deref().is_some_and(|h| {
-                    h.eq_ignore_ascii_case(&p.slug) || h.eq_ignore_ascii_case(&p.name)
-                })
-            {
-                score += 0.9;
-            }
-            if text.contains(&p.slug.to_ascii_lowercase()) {
-                score += 0.55;
-            }
-            if p.name.len() >= 3 && text.contains(&p.name.to_ascii_lowercase()) {
-                score += 0.55;
-            }
-            if let Some(ref desc) = p.description {
-                for w in desc
-                    .to_ascii_lowercase()
-                    .split_whitespace()
-                    .filter(|w| w.len() >= 4)
-                {
-                    if text.contains(w) {
-                        score += 0.12;
-                    }
-                }
-            }
-            let capped = score.min(1.0);
-            if capped > best_score {
-                best_score = capped;
-                best_proj = Some(p);
-            }
-        }
-
-        let (action_hint, rationale) = if triage_kind == "rule_idea" {
-            (
-                "promote_to_rule",
-                "Looks like a reusable engineering rule candidate.".to_string(),
-            )
-        } else if let Some(p) = best_proj.filter(|_| best_score >= 0.35) {
-            (
-                "attach_to_project",
-                format!(
-                    "Matches project '{}' ({:.0}% match).",
-                    p.name,
-                    best_score * 100.0
-                ),
-            )
-        } else {
-            (
-                "incubate_new",
-                "No strong match with existing active projects; good candidate to incubate."
-                    .to_string(),
-            )
-        };
-
-        let matched = best_proj.filter(|_| best_score >= 0.35);
-        matches.push(IdeaProjectMatchDto {
-            idea_id: idea.id.clone(),
-            idea_title: idea.title.clone(),
-            idea_status: idea.status.as_str().to_string(),
-            triage_kind: triage_kind.to_string(),
-            recommended_project_id: matched.map(|p| p.id.clone()),
-            recommended_project_name: matched.map(|p| p.name.clone()),
-            match_score: (best_score * 100.0).round() / 100.0,
-            rationale,
-            action_hint: action_hint.to_string(),
-        });
-    }
-
-    Ok(IdeaRadarResponseDto {
-        generated_at: Utc::now().to_rfc3339(),
-        total_inbox_ideas: ideas.len(),
-        matches,
     })
 }
 
@@ -556,121 +428,6 @@ pub fn triage_error(
         local_matches,
         sanitized_error_text: sanitized,
         suggested_ai_prompt,
-    })
-}
-
-pub fn scan_project_secrets(
-    conn: &Connection,
-    stale_days: u32,
-    project_id_or_slug: &str,
-) -> WpResult<SecretScanResponseDto> {
-    let project = resolve_project(conn, stale_days, project_id_or_slug)?;
-    let Some(ref raw_path) = project.local_path else {
-        return Ok(SecretScanResponseDto {
-            project_id: project.id,
-            scanned_files: 0,
-            passed: true,
-            findings: Vec::new(),
-        });
-    };
-    let root = Path::new(raw_path);
-    if !root.is_dir() {
-        return Ok(SecretScanResponseDto {
-            project_id: project.id,
-            scanned_files: 0,
-            passed: true,
-            findings: Vec::new(),
-        });
-    }
-
-    let pem_marker = ["-----BEGIN ", "RSA PRIVATE KEY-----"].concat();
-    let openssh_marker = ["-----BEGIN ", "OPENSSH PRIVATE KEY-----"].concat();
-    let pat_prefixes = ["ghp_", "gho_", "sk-"];
-
-    let mut scanned_files = 0usize;
-    let mut findings = Vec::new();
-
-    for entry in WalkDir::new(root)
-        .max_depth(6)
-        .into_iter()
-        .filter_entry(|e| {
-            let name = e.file_name().to_string_lossy();
-            !matches!(
-                name.as_ref(),
-                ".git" | "target" | "node_modules" | "dist" | "dist-relay" | ".venv"
-            )
-        })
-        .flatten()
-    {
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        if scanned_files >= 500 {
-            break;
-        }
-        let Ok(meta) = entry.metadata() else { continue };
-        if meta.len() > 256 * 1024 {
-            continue;
-        }
-        let Ok(raw) = fs::read(entry.path()) else {
-            continue;
-        };
-        if raw.iter().take(1024).any(|&b| b == 0) {
-            continue;
-        }
-        scanned_files += 1;
-        let text = String::from_utf8_lossy(&raw);
-        let rel = entry
-            .path()
-            .strip_prefix(root)
-            .unwrap_or_else(|_| entry.path())
-            .to_string_lossy()
-            .replace('\\', "/");
-
-        for (idx, line) in text.lines().enumerate() {
-            if line.contains("SYNTHETIC_FIXTURE_ONLY") {
-                continue;
-            }
-            let rule = if line.contains(&pem_marker) || line.contains(&openssh_marker) {
-                Some("PRIVATE_KEY_BLOCK")
-            } else if pat_prefixes.iter().any(|p| {
-                line.match_indices(p).any(|(pos, _)| {
-                    let prev_ok = line[..pos]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
-                    prev_ok
-                        && line[pos + p.len()..]
-                            .chars()
-                            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                            .count()
-                            >= 20
-                })
-            }) {
-                Some("API_TOKEN_PREFIX")
-            } else {
-                None
-            };
-
-            if let Some(r_name) = rule {
-                findings.push(SecretScanFindingDto {
-                    file: rel.clone(),
-                    line: idx + 1,
-                    rule: r_name.to_string(),
-                    excerpt: "<redacted match>".to_string(),
-                });
-                if findings.len() >= 30 {
-                    break;
-                }
-            }
-        }
-    }
-
-    Ok(SecretScanResponseDto {
-        project_id: project.id,
-        scanned_files,
-        passed: findings.is_empty(),
-        findings,
     })
 }
 

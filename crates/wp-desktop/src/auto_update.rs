@@ -176,26 +176,28 @@ impl AutoUpdateState {
 
 #[tauri::command]
 pub(crate) fn get_auto_update_status(app: tauri::AppHandle) -> Result<Status, String> {
-    let settings = app.state::<GuiConfigState>().snapshot()?.auto_update;
-    let mut status = app.state::<AutoUpdateState>().control()?.status.clone();
-    if !settings.enabled {
-        status = Status {
-            phase: "disabled",
-            ..Status::default()
-        };
-    } else if status.phase.is_empty() {
-        status.phase = "waiting-update";
-    }
-    status.settings = settings;
-    Ok(status)
+    let mut settings = app.state::<GuiConfigState>().snapshot()?.auto_update;
+    // Background ECPA app auto-update polling is disabled in embedded Work Flow.
+    settings.enabled = false;
+    settings.update_app = false;
+    Ok(Status {
+        settings,
+        phase: "disabled",
+        ..Status::default()
+    })
 }
 
 #[tauri::command]
 pub(crate) fn set_auto_update_settings(
     app: tauri::AppHandle,
-    settings: AutoUpdateSettings,
+    mut settings: AutoUpdateSettings,
 ) -> Result<Status, String> {
-    settings.validate()?;
+    if settings.update_app {
+        return Err("Standalone EasyCLIProxyAPI app auto-update is disabled in Work Flow".into());
+    }
+    // Embedded Work Flow disables background auto-update polling; persist sanitized settings cleanly.
+    settings.enabled = false;
+    settings.update_app = false;
     let state = app.state::<AutoUpdateState>();
     let mut control = state.control()?;
     if control.status.phase == "installing" {
@@ -513,102 +515,13 @@ async fn download_target(
         }
         result?;
     } else {
-        let (info, pending) = metadata(token, app_update::resolve_app_update(config)).await?;
-        *version = info.latest_version;
-        let Some(pending) = pending.filter(|_| info.update_available) else {
-            return Ok(cached_version);
-        };
-        if !should_download(version)? {
-            return Ok(cached_version);
-        }
-        matching_download(app, config, token, target)?;
-        state.report("downloading", target, version, None);
-        let updates = app.state::<AppUpdateState>();
-        let preserve_core = cfg!(any(windows, target_os = "macos"));
-        updates.start(token.clone())?;
-        updates.update_task(|task| {
-            task.automatic = true;
-            task.preserve_core = preserve_core;
-        });
-        let result = async {
-            updates.start_download(&pending)?;
-            app_update::download_and_stage_portable_app_update(
-                app,
-                &pending,
-                token,
-                &config.proxy_url,
-                source,
-                preserve_core,
-                Some(config),
-            )
-            .await
-        }
-        .await;
-        updates.finish(
-            if result.is_ok() {
-                "downloaded"
-            } else {
-                "failed"
-            },
-            result.as_ref().err().cloned(),
-        );
-        result?;
+        return Err("Standalone EasyCLIProxyAPI app auto-update is disabled in Work Flow".into());
     }
     Ok(Some(version.clone()))
 }
 
-pub(crate) async fn run(app: tauri::AppHandle) {
-    let state = app.state::<AutoUpdateState>();
-    loop {
-        if app.state::<CoreProcessState>().is_shutting_down() {
-            return;
-        }
-        let delay = if let Ok(_operation) = state.try_operation() {
-            if let Ok(config) = app.state::<GuiConfigState>().snapshot() {
-                let token = CancellationToken::new();
-                {
-                    let Ok(mut control) = state.control() else {
-                        return;
-                    };
-                    control.download = Some(token.clone());
-                }
-                for target in TARGETS {
-                    if token.is_cancelled() {
-                        break;
-                    }
-                    let mut version = String::new();
-                    let result = download_target(&app, &config, &token, target, &mut version).await;
-                    if token.is_cancelled() {
-                        break;
-                    }
-                    match result {
-                        Ok(Some(version)) => {
-                            state.report("waiting-startup", target, &version, None)
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            if let Ok(control) = state.control() {
-                                if control.status.phase == "failed"
-                                    && control.status.target == Some(target)
-                                    && control.status.version.as_deref() == Some(&version)
-                                {
-                                    continue;
-                                }
-                            }
-                            state.report("failed", target, &version, Some(error));
-                        }
-                    }
-                }
-                if let Ok(mut control) = state.control() {
-                    control.download = None;
-                }
-            }
-            CHECK_INTERVAL
-        } else {
-            Duration::from_secs(15)
-        };
-        tokio::select! { _ = state.wake.notified() => {}, _ = tokio::time::sleep(delay) => {} }
-    }
+pub(crate) async fn run(_app: tauri::AppHandle) {
+    // Background ECPA auto-update polling is disabled in embedded Work Flow.
 }
 
 #[cfg(test)]

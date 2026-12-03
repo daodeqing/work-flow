@@ -7,7 +7,11 @@
 .routing-actions { margin-left: auto; flex-wrap: wrap; }
 .routing-action-hint { flex-basis: 100%; margin: 6px 0 0; text-align: right; font-size: 12px; line-height: 1.4; color: var(--danger-color, #d83636); }
 .routing-actions > button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
-.routing-actions .secondary-button.active { border-color: var(--primary-color); color: var(--primary-color); background: var(--color-accent-soft); }
+.routing-actions .secondary-button[aria-pressed="true"] {
+  border-color: var(--ecpa-control-selected-border);
+  color: var(--ecpa-control-focus);
+  background: var(--ecpa-control-selected);
+}
 .routing-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(300px, 340px); gap: 18px; align-items: start; }
 .routing-board, .routing-tier-body { min-width: 0; }
 .routing-aside { position: sticky; top: 16px; min-width: 0; }
@@ -15,7 +19,42 @@
 .routing-status:empty { display: none; }
 .routing-error { color: var(--error-color); background: var(--bg-error-light); border-radius: var(--radius-md); padding: 12px 16px; margin: 0; }
 .routing-page input:not([type="checkbox"]) { color: var(--text-primary); background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); min-height: 30px; padding: 4px 8px; max-width: 100%; }
-.routing-page input:focus-visible, .routing-page button:focus-visible, .routing-page summary:focus-visible, .routing-card:focus-visible { outline: 2px solid var(--primary-color); outline-offset: 3px; }
+.routing-page :is(input, button, select, summary, .routing-card):focus-visible { outline: 2px solid var(--ecpa-control-focus); outline-offset: 2px; }
+.routing-probe { display: grid; gap: 12px; padding: 14px 16px; min-width: 0; }
+.routing-probe h2 { margin: 0; font-size: 14px; font-weight: 650; }
+.routing-probe-form { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; }
+.routing-probe-form label {
+  display: grid;
+  flex: 0 1 210px;
+  min-width: min(160px, 100%);
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.routing-probe-form label.routing-probe-model { flex: 1 1 180px; }
+.routing-probe-form :is(label input, label select) { width: 100%; min-width: 0; min-height: 34px; }
+.routing-probe-form .secondary-button { min-height: 34px; }
+.routing-probe-result, .routing-probe-facts { display: flex; align-items: center; gap: 8px 14px; flex-wrap: wrap; }
+.routing-probe-result {
+  justify-content: space-between;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-subtle);
+  font-size: 12px;
+}
+.routing-probe-facts { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.routing-probe-facts [data-outcome="success"] { color: var(--color-success-text); }
+.routing-probe-facts [data-outcome="error"] { color: var(--color-danger-text); }
+.routing-probe-error {
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  background: var(--color-danger-subtle);
+  color: var(--color-danger-text);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 .routing-policy { padding: 20px; display: flex; flex-direction: column; gap: 20px; }
 .routing-policy h2 { margin: 0 0 6px; font-size: 15px; }
 .routing-policy p { margin: 0; color: var(--text-tertiary); font-size: 12px; line-height: 1.6; }
@@ -69,7 +108,19 @@
 .routing-card { position: relative; min-width: 0; flex: 1 1 280px; max-width: 380px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card); transition: border-color .15s, box-shadow .15s; }
 .routing-card:hover { border-color: var(--border-hover); box-shadow: 0 2px 8px var(--color-accent-shadow); }
 .routing-card-dragging { opacity: .85; z-index: 20; pointer-events: none; }
-.routing-grip { touch-action: none; cursor: grab; }
+.routing-grip {
+  display: inline-grid;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  touch-action: none;
+  cursor: grab;
+}
+.routing-grip:hover { background: var(--ecpa-control-selected); color: var(--ecpa-control-focus); }
+.routing-card-dragging .routing-grip { cursor: grabbing; }
 .routing-card-face { display: flex; align-items: center; gap: 8px; padding: 8px; min-height: 48px; flex-wrap: wrap; }
 .routing-brand { object-fit: contain; flex-shrink: 0; }
 .routing-card-text { flex: 1; min-width: 60px; }
@@ -82,6 +133,7 @@
 .routing-card-steps { display: flex; gap: 2px; }
 .routing-weight-editor { position: relative; font-size: 11px; }
 .routing-weight-fields { position: absolute; z-index: 5; right: 0; top: calc(100% + 6px); width: 175px; max-height: 220px; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card); box-shadow: 0 4px 12px var(--color-accent-shadow); }
+.routing-weight-fields[hidden] { display: none; }
 .routing-weight-fields label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .routing-weight-fields input { width: 68px; }
 .routing-empty { padding: 24px; color: var(--text-tertiary); text-align: center; }

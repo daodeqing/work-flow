@@ -14,21 +14,7 @@ use crate::error::{WpError, WpResult};
 use crate::handoffs::sanitize_single_line;
 use crate::projects::resolve_project;
 use crate::sync::managed_block::validate_no_managed_markers;
-use crate::workspace::{atomic_write, slugify, validate_slug};
-
-fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
+use crate::workspace::{atomic_write, is_reparse_or_symlink, slugify, validate_slug};
 
 pub fn promote_knowledge(
     conn: &Connection,

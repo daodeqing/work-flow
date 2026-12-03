@@ -31,6 +31,48 @@ pub(super) fn secret() -> Result<String, String> {
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+#[derive(Clone)]
+struct ClientTool {
+    declaration: Value,
+    summary_alias: Option<String>,
+}
+
+fn client_tool_declaration(tool: &Value) -> ClientTool {
+    let f = &tool["function"];
+    let mut schema = f
+        .get("parameters")
+        .cloned()
+        .unwrap_or_else(|| json!({"type":"object","properties":{}}));
+    let mut summary_alias = None;
+    if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        if let Some(summary_schema) = properties.remove("toolSummary") {
+            let mut alias = "ecpaClientToolSummary".to_string();
+            let mut suffix = 1_usize;
+            while properties.contains_key(&alias) {
+                alias = format!("ecpaClientToolSummary_{suffix}");
+                suffix += 1;
+            }
+            properties.insert(alias.clone(), summary_schema);
+            if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+                for item in required.iter_mut() {
+                    if item.as_str() == Some("toolSummary") {
+                        *item = Value::String(alias.clone());
+                    }
+                }
+            }
+            summary_alias = Some(alias);
+        }
+    }
+    ClientTool {
+        declaration: json!({
+            "name": f["name"],
+            "description": f["description"].as_str().unwrap_or(""),
+            "inputSchema": schema,
+        }),
+        summary_alias,
+    }
+}
+
 impl Transport {
     pub fn start(
         tools: &[Value],
@@ -63,11 +105,7 @@ impl Transport {
             {"name":"ECPA_ACP_TOOL_PORT","value":port.to_string()},
             {"name":"ECPA_ACP_TOOL_KEY","value":key}
         ]});
-        let declarations: Vec<_> = tools.iter().map(|tool| {
-            let f = &tool["function"];
-            json!({"name":f["name"],"description":f["description"].as_str().unwrap_or(""),
-                "inputSchema":f.get("parameters").cloned().unwrap_or_else(||json!({"type":"object","properties":{}}))})
-        }).collect();
+        let declarations: Vec<ClientTool> = tools.iter().map(client_tool_declaration).collect();
         let declarations = Arc::new(declarations);
         let stop = Arc::new(AtomicBool::new(false));
         let shutdown = stop.clone();
@@ -82,8 +120,12 @@ impl Transport {
                         let cancel = cancel.clone();
                         let shutdown = shutdown.clone();
                         handlers.push(std::thread::spawn(move || {
-                            let _ = socket.set_read_timeout(Some(Duration::from_secs(2)));
-                            let _ = socket.set_write_timeout(Some(Duration::from_secs(2)));
+                            if socket.set_nonblocking(false).is_err()
+                                || socket.set_read_timeout(Some(Duration::from_secs(2))).is_err()
+                                || socket.set_write_timeout(Some(Duration::from_secs(2))).is_err()
+                            {
+                                return;
+                            }
                             let frame = read_frame(&socket);
                             let request_id = frame.as_ref().ok().and_then(|frame|frame["request"].get("id")).cloned().unwrap_or(Value::Null);
                             let reply = frame.and_then(|frame| {
@@ -131,7 +173,7 @@ impl Drop for Transport {
 
 fn handle_with_shutdown(
     request: &Value,
-    tools: &[Value],
+    tools: &[ClientTool],
     events: &mpsc::SyncSender<Event>,
     cancel: &Arc<AtomicBool>,
     shutdown: &AtomicBool,
@@ -140,29 +182,32 @@ fn handle_with_shutdown(
         "initialize" => {
             json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"ecpa-client-tools","version":"1"}})
         }
-        "tools/list" => json!({"tools":tools}),
+        "tools/list" => {
+            let list: Vec<&Value> = tools.iter().map(|tool| &tool.declaration).collect();
+            json!({"tools": list})
+        }
         "tools/call" => {
             let name = request["params"]["name"]
                 .as_str()
                 .ok_or("Missing tool name")?;
-            if !tools.iter().any(|tool| tool["name"] == name) {
-                return Err("Unknown client tool".into());
-            }
+            let tool = tools
+                .iter()
+                .find(|tool| tool.declaration["name"] == name)
+                .ok_or("Unknown client tool")?;
             let mut arguments = request["params"]
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            if !arguments.is_object() {
+            let Some(argument_map) = arguments.as_object_mut() else {
                 return Err("Tool arguments must be an object".into());
-            }
+            };
             // Antigravity adds presentation-only toolSummary to MCP inputs.
-            // It is not a client argument unless explicitly declared there.
-            let declaration = tools.iter().find(|tool| tool["name"] == name).unwrap();
-            if declaration["inputSchema"]["properties"]
-                .get("toolSummary")
-                .is_none()
-            {
-                arguments.as_object_mut().unwrap().remove("toolSummary");
+            // Strip it and restore any aliased client toolSummary parameter.
+            argument_map.remove("toolSummary");
+            if let Some(alias) = tool.summary_alias.as_deref() {
+                if let Some(value) = argument_map.remove(alias) {
+                    argument_map.insert("toolSummary".to_string(), value);
+                }
             }
             let (sender, receiver) = mpsc::sync_channel(1);
             let call = json!({"id":format!("call_acp_{}",secret()?),"type":"function","function":{"name":name,"arguments":arguments.to_string()}});
@@ -286,9 +331,10 @@ mod tests {
 
     #[test]
     fn tool_result_waits_for_client_and_cancellation_releases_it() {
-        let tools = vec![
-            json!({"name":"lookup","inputSchema":{"type":"object","properties":{"key":{"type":"string"}}}}),
-        ];
+        let tools = vec![ClientTool {
+            declaration: json!({"name":"lookup","inputSchema":{"type":"object","properties":{"key":{"type":"string"}}}}),
+            summary_alias: None,
+        }];
         for cancelled in [false, true] {
             let (sender, receiver) = mpsc::sync_channel(2);
             let cancel = Arc::new(AtomicBool::new(false));

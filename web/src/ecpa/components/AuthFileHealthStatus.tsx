@@ -1,6 +1,6 @@
 import { pollWhileActive } from '../services/windowActivity';
 import { useMemo, useSyncExternalStore } from 'react';
-import { ChevronDown, CircleHelp, Clock3, ExternalLink, Info, LoaderCircle, PauseCircle, RotateCcw, ShieldAlert } from 'lucide-react';
+import { ChevronDown, CircleHelp, Clock3, ExternalLink, Info, LoaderCircle, PauseCircle, RotateCcw, ShieldAlert } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
 import { openExternalUrl } from '../services/appSettings';

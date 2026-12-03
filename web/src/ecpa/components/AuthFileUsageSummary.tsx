@@ -1,4 +1,4 @@
-import { Check, Percent, Send, X } from 'lucide-react';
+import { Check, Percent, Send, X } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { authFileRequestStats } from '../services/authFileRequests';
 import { formatUsageNumber } from '../services/usageNumber';

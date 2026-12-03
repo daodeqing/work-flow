@@ -6,7 +6,7 @@ import type { UsageEventPage, UsageRecord, UsageEventQuery } from '../services/u
 import { usagePreferences } from '../services/usagePreferences';
 import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { save } from '../services/platform';
-import { ArrowDown, ArrowUp, Brain, ChevronLeft, ChevronRight, Columns3, Copy, Database, DatabaseZap, Download, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, Brain, ChevronLeft, ChevronRight, Columns3, Copy, Database, DatabaseZap, Download, RotateCcw, TriangleAlert, X } from '../../assets/work-flow-action-icons';
 import { FloatingNotice, useAppNotice } from '../appNotice';
 import { getCurrentLocale, useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
@@ -268,17 +268,41 @@ function CopyErrorButton({ detail, onCopy }: { detail: string; onCopy: (detail: 
     onClick={() => onCopy(detail)}><Copy size={13} aria-hidden="true" /></button>;
 }
 
-function UsageResultCell({ record, onCopyError }: { record: UsageRecord; onCopyError: (detail: string) => void }) {
-  const { t } = useI18n();
+function UsageResultCell({
+  record,
+  onCopyError,
+  onTraceRequest,
+}: {
+  record: UsageRecord;
+  onCopyError: (detail: string) => void;
+  onTraceRequest?: (requestId: string) => void;
+}) {
+  const { t, locale } = useI18n();
   const privacy = usePrivacyMask();
   const state = record.canceled ? 'canceled' : record.failed ? 'failed' : 'success';
   const detail = usageResultDetail(record);
   const shownDetail = privacy.text(detail);
+  const reqId = record.request_id?.trim() ?? '';
+  const shownId = privacy.enabled && reqId ? privacy.identifier(reqId) : reqId;
   return (
     <td className="usage-result-cell align-left" title={shownDetail || t(`usage.result.${state}`)}>
-      <span className={`usage-result ${state}`}>
-        <span className="usage-result-dot" />
-        {t(`usage.result.${state}`)}
+      <span className="usage-result-tools">
+        <span className={`usage-result ${state}`}>
+          <span className="usage-result-dot" />
+          {t(`usage.result.${state}`)}
+        </span>
+        {reqId && onTraceRequest ? (
+          <button
+            type="button"
+            className="icon-button quiet ghost tiny-button usage-trace-link"
+            aria-haspopup="dialog"
+            aria-label={`${locale.startsWith('zh') ? '追踪请求' : 'Trace request'} ${shownId}`}
+            title={locale.startsWith('zh') ? '追踪请求' : 'Trace request'}
+            onClick={() => onTraceRequest(reqId)}
+          >
+            <Activity size={14} aria-hidden="true" />
+          </button>
+        ) : null}
       </span>
       {detail ? (
         <div className={`usage-result-detail-line${state === 'success' ? '' : ' usage-result-detail'}`}>
@@ -298,6 +322,7 @@ function UsageEventCell({
   compact,
   speedMode = "total",
   onCopyError,
+  onTraceRequest,
 }: {
   record: UsageRecord;
   columnKey: EventColumnKey;
@@ -306,8 +331,9 @@ function UsageEventCell({
   compact?: boolean;
   speedMode?: GenerationSpeedMode;
   onCopyError: (detail: string) => void;
+  onTraceRequest?: (requestId: string) => void;
 }) {
-  const { t, formatDate } = useI18n();
+  const { t, formatDate, locale } = useI18n();
   const privacy = usePrivacyMask();
 
   switch (columnKey) {
@@ -360,7 +386,25 @@ function UsageEventCell({
     }
     case 'request': {
       const path = record.endpoint.trim().replace(/^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)\s+/i, '');
-      return <td className="usage-stacked-cell usage-td-request align-left" title={path || undefined}><strong>{path || '—'}</strong></td>;
+      const reqId = record.request_id?.trim() ?? '';
+      const shownId = privacy.enabled && reqId ? privacy.identifier(reqId) : reqId;
+      const shownPath = privacy.text(path);
+      return (
+        <td className="usage-stacked-cell usage-td-request align-left" title={shownId ? `${shownPath || '—'}\nrequest_id: ${shownId}` : (shownPath || undefined)}>
+          <strong>{shownPath || '—'}</strong>
+          {reqId && onTraceRequest ? (
+            <button
+              type="button"
+              className="link-button usage-trace-request-link"
+              aria-haspopup="dialog"
+              aria-label={`${locale.startsWith('zh') ? '追踪请求' : 'Trace request'} ${shownId}`}
+              onClick={() => onTraceRequest(reqId)}
+            >
+              <Activity size={13} aria-hidden="true" /><span>{shownId}</span>
+            </button>
+          ) : null}
+        </td>
+      );
     }
     case 'provider': {
       const provider = usageProviderDetails(record.provider, record.auth_type);
@@ -421,7 +465,7 @@ function UsageEventCell({
         </td>
       );
     case 'result':
-      return <UsageResultCell record={record} onCopyError={onCopyError} />;
+      return <UsageResultCell record={record} onCopyError={onCopyError} onTraceRequest={onTraceRequest} />;
     case 'latency': {
       const latencyTone = durationTone(record.latency_ms);
       const ttftTone = durationTone(record.ttft_ms);
@@ -466,6 +510,7 @@ export function EventsView({
   onPage,
   onPageSizeChange,
   loading = false,
+  onTraceRequest,
 }: {
   events: UsageEventPage;
   pageSize: number;
@@ -473,6 +518,7 @@ export function EventsView({
   onPage: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
   loading?: boolean;
+  onTraceRequest?: (requestId: string) => void;
 }) {
   const { t } = useI18n();
   const privacy = usePrivacyMask();
@@ -766,8 +812,9 @@ export function EventsView({
                           noRemarkLabel={noRemarkLabel}
                           showDate={showDate}
                           compact={isCompactDefault}
-                            speedMode={speedMode}
+                          speedMode={speedMode}
                           onCopyError={(detail) => void copyError(detail)}
+                          onTraceRequest={column.key === (visibleColumnKeys.includes('request') ? 'request' : 'result') ? onTraceRequest : undefined}
                         />
                       ))}
                     </tr>
@@ -818,7 +865,7 @@ export function EventsView({
               <span>{t('usage.events.resetColumns')}</span>
             </button>
           ) : null}
-          <button type="button" className="secondary-button small-button" disabled={loading || exporting || events.total === 0} onClick={() => void exportFilteredEvents()} title={t('usage.events.exportDescription')}>
+          <button type="button" className="secondary-button small-button" disabled={loading || exporting || events.total === 0} aria-busy={exporting || undefined} onClick={() => void exportFilteredEvents()} title={t('usage.events.exportDescription')}>
             <Download size={14} aria-hidden="true" /><span>{exporting ? t('usage.events.exporting') : t('usage.events.exportPage')}</span>
           </button>
           </div>

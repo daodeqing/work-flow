@@ -3,8 +3,11 @@ import { createRoot } from 'react-dom/client';
 import { Toaster } from 'sonner';
 import 'sonner/dist/styles.css';
 import App from './App';
+import { AlertTriangle, RefreshCw, Trash2 } from './assets/work-flow-action-icons';
+import { Button } from './components/ui/Button';
 import { I18nProvider } from './i18n';
 import './index.css';
+import './styles/work-flow-shell.css';
 
 const IS_TAURI_DESKTOP =
   typeof window !== 'undefined' &&
@@ -80,27 +83,27 @@ class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundary
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#F7F8FA] p-6 text-[#0F172A]">
         <div className="w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-sm">
-          <h1 className="text-lg font-semibold text-[#0F172A]">
+          <h1 className="flex items-center gap-2 text-lg font-semibold text-[#0F172A]">
+            <AlertTriangle className="size-5 text-[#b91d47]" aria-hidden="true" />
             界面渲染异常 / UI Render Error
           </h1>
           <p className="mt-2 break-words rounded-lg bg-[#F8FAFC] p-3 font-mono text-xs text-[#DC2626]">
             {message}
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-2.5">
-            <button
-              type="button"
+            <Button
+              variant="primary"
+              leadingIcon={<RefreshCw />}
               onClick={this.handleReload}
-              className="rounded-lg bg-[#2563EB] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8]"
             >
               重新加载 / Reload
-            </button>
-            <button
-              type="button"
+            </Button>
+            <Button
+              leadingIcon={<Trash2 />}
               onClick={this.handleClearCacheAndReload}
-              className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
             >
               清理缓存并重载 / Clear Cache & Reload
-            </button>
+            </Button>
           </div>
         </div>
       </div>

@@ -830,7 +830,14 @@ export interface AppendAdvisorMessageRequest {
 
 export interface AdvisorBackendDto {
   id: string;
-  sourceKind: 'ecpa_kernel' | 'ecpa_oauth' | 'acp_account' | 'local_file' | string;
+  sourceKind:
+    | 'agent_cli'
+    | 'custom_client'
+    | 'ecpa_kernel'
+    | 'ecpa_oauth'
+    | 'acp_account'
+    | 'local_file'
+    | string;
   label: string;
   detail: string;
   protocol: string;
@@ -883,4 +890,105 @@ export interface AdvisorMessageMetadata {
   reasoningEffort?: string;
   elapsedSec?: number;
   isLocal?: boolean;
+}
+
+export type GuardrailClient = 'antigravity' | 'codex' | 'claude' | 't3';
+
+export interface GuardrailTemplateDto {
+  client: string;
+  file_name: string;
+  markdown: string;
+}
+
+export type RuleResolverClient =
+  | 'codex'
+  | 'claude'
+  | 'antigravity'
+  | 'cursor'
+  | 'windsurf'
+  | 'cline'
+  | 'augment';
+
+export interface ResolveEffectiveRulesRequest {
+  client: RuleResolverClient | string;
+  project_id?: string | null;
+  workspace_path?: string | null;
+  sub_path?: string | null;
+}
+
+export interface EffectiveRuleSourceDto {
+  source_path: string;
+  rel_path: string;
+  scope: string;
+  line_start: number;
+  line_end: number;
+  byte_size: number;
+  matched: boolean;
+  match_reason: string;
+  always_apply?: boolean | null;
+  globs: string[];
+  trigger?: string | null;
+  duplicate_of?: string | null;
+  legacy: boolean;
+  preview: string;
+}
+
+export interface EffectiveRuleConflictDto {
+  kind: string;
+  message: string;
+  paths: string[];
+}
+
+export interface ResolveEffectiveRulesResponse {
+  client: string;
+  workspace_path: string | null;
+  active_sub_path: string;
+  detected_subdirs: string[];
+  load_status: 'confirmed_loaded' | 'simulated_match' | string;
+  load_status_detail: string;
+  verified_session_id?: string | null;
+  matched_count: number;
+  rules: EffectiveRuleSourceDto[];
+  conflicts: EffectiveRuleConflictDto[];
+}
+
+export interface McpInventoryItemDto {
+  id: string;
+  name: string;
+  client: string;
+  scope: 'global' | 'workspace' | string;
+  transport: 'stdio' | 'http' | 'sse' | string;
+  command?: string | null;
+  args: string[];
+  url?: string | null;
+  env_keys: string[];
+  config_path: string;
+  project_id?: string | null;
+}
+
+export interface McpInventoryResponse {
+  project_id: string | null;
+  servers: McpInventoryItemDto[];
+}
+
+export interface McpProbeRequest {
+  server_id: string;
+  project_id?: string | null;
+  confirm_workspace_exec?: boolean;
+}
+
+export interface McpToolInfoDto {
+  name: string;
+  description?: string | null;
+}
+
+export interface McpProbeResultDto {
+  ok: boolean;
+  latency_ms: number;
+  server_name: string | null;
+  server_version: string | null;
+  protocol_version: string | null;
+  tools: McpToolInfoDto[];
+  error?: string | null;
+  requires_confirmation: boolean;
 }

@@ -1,6 +1,6 @@
-import { Fragment, useState, type ReactNode } from 'react';
+import { Fragment, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { DndContext, PointerSensor, pointerWithin, useDraggable, useDroppable, useSensor, useSensors } from '@dnd-kit/core';
-import { ArrowDown, ArrowUp, GripVertical, Plus } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Plus } from '../../../assets/work-flow-action-icons';
 import { useI18n } from '../../i18n';
 import type { RoutingBoard, RoutingMember, RoutingSettings } from '../../services/routing';
 import { moveMember, splitMember, stepMember, type RouteMember, type RoutePreview, type RouteStep, type RoutingDraft, type RoutingDropTarget, type RoutingTier } from './routingPlan';
@@ -12,25 +12,34 @@ function brandAsset(member: RoutingMember) {
   return resolveBrandAsset(identity) ?? { src: openai, monochrome: true };
 }
 
-function MemberCard({ member, draft, routeMember, disabled, isAlone, onChange }: {
-  member: RoutingMember; draft: RoutingDraft; routeMember?: RouteMember; disabled: boolean; isAlone: boolean; onChange: (draft: RoutingDraft) => void;
+function MemberCard({ member, draft, routeMember, disabled, isAlone, tierIndex, onChange, onMove }: {
+  member: RoutingMember; draft: RoutingDraft; routeMember?: RouteMember; disabled: boolean; isAlone: boolean; tierIndex: number;
+  onChange: (draft: RoutingDraft) => void; onMove: (key: string, tiers: RoutingTier[]) => void;
 }) {
   const { t, formatNumber } = useI18n();
+  const weightFieldsId = useId();
   const [weightOpen, setWeightOpen] = useState(false);
   const locked = disabled || member.runtimeOnly;
-  const { attributes, listeners, setNodeRef, isDragging, transform } = useDraggable({ id: member.key, disabled: locked });
+  const { listeners, setNodeRef, isDragging, transform } = useDraggable({ id: member.key, disabled: locked });
   const state = routeMember?.state;
   const weights = draft.weights[member.key] ?? member.weights;
-  const step = (direction: 'up' | 'down') => onChange({ ...draft, tiers: stepMember(draft.tiers, member.key, direction) });
+  const canStepUp = !locked && (tierIndex > 0 || !isAlone);
+  const canStepDown = !locked && (tierIndex < draft.tiers.length - 1 || !isAlone);
+  const step = (direction: 'up' | 'down') => {
+    if (direction === 'up' ? canStepUp : canStepDown) {
+      onMove(member.key, stepMember(draft.tiers, member.key, direction));
+    }
+  };
   const displayName = member.remark || member.name;
   const hasDistinctRemark = Boolean(member.remark && member.remark !== member.name);
-  return <article ref={setNodeRef} className={`routing-card${isDragging ? ' routing-card-dragging' : ''}`} tabIndex={locked ? undefined : 0}
+  return <article ref={setNodeRef} className={`routing-card${isDragging ? ' routing-card-dragging' : ''}`} tabIndex={canStepUp || canStepDown ? 0 : -1}
+    data-routing-member={member.key}
     style={transform ? { transform: `translate3d(${transform.x}px, ${transform.y}px, 0)` } : undefined}
-    aria-label={t('routing.drag', { name: displayName })} onKeyDown={event => {
+    aria-label={displayName} aria-keyshortcuts={[canStepUp && 'Alt+ArrowUp', canStepDown && 'Alt+ArrowDown'].filter(Boolean).join(' ') || undefined} onKeyDown={event => {
       if (!locked && event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) { event.preventDefault(); step(event.key === 'ArrowUp' ? 'up' : 'down'); }
     }}>
     <div className="routing-card-face">
-      <button type="button" className="icon-button quiet tiny-button routing-grip" {...attributes} {...listeners} disabled={locked} aria-label={t('routing.drag', { name: displayName })}><GripVertical size={15} /></button>
+      {!locked && <span className="routing-grip" {...listeners} aria-hidden="true" title={t('routing.drag', { name: displayName })}><GripVertical size={15} /></span>}
       {(() => {
         const asset = brandAsset(member);
         return (
@@ -57,11 +66,32 @@ function MemberCard({ member, draft, routeMember, disabled, isAlone, onChange }:
         {member.runtimeOnly && <span className="routing-status-pill">{t('routing.fixed')}</span>}
         {state === 'excluded' && <span className="routing-status-pill">{t('routing.excluded')}</span>}
         {(state === 'serving' || state === 'standby') && <span className={`routing-card-share${state === 'serving' ? ' routing-share-primary' : ''}`}>{routeMember?.share == null ? t('routing.sequential') : formatNumber(routeMember.share, { style: 'percent', maximumFractionDigits: 1 })}</span>}
-        {draft.settings.strategy === 'weighted-round-robin' && <div className="routing-weight-editor"><button type="button" className="secondary-button tiny-button" disabled={locked} aria-label={t('routing.weight')} aria-expanded={weightOpen} onClick={() => setWeightOpen(value => !value)}>{t('routing.weightTotal', { count: weights.reduce<number>((sum, value) => sum + (value ?? 1), 0) })}</button>{weightOpen && <div className="routing-weight-fields">{weights.map((weight, index) => <label key={index}>{t('routing.weightIndex', { index: index + 1 })}<input type="number" step={1} min={0} max={1000000} placeholder={t('routing.weightPlaceholder')} disabled={locked} value={weight ?? ''} onChange={event => onChange({ ...draft, weights: { ...draft.weights, [member.key]: weights.map((value, position) => position === index ? event.target.value === '' ? null : event.target.valueAsNumber : value) } })} /></label>)}</div>}</div>}
-        {!member.runtimeOnly && <div className="routing-card-steps">
-          <button type="button" className="icon-button quiet tiny-button" disabled={locked} title={t('routing.stepUp')} aria-label={t('routing.stepUp')} onClick={() => step('up')}><ArrowUp size={13} /></button>
-          <button type="button" className="icon-button quiet tiny-button" disabled={locked} title={t('routing.stepDown')} aria-label={t('routing.stepDown')} onClick={() => step('down')}><ArrowDown size={13} /></button>
-          {!isAlone && <button type="button" className="icon-button quiet tiny-button" disabled={locked} title={t('routing.split')} aria-label={t('routing.split')} onClick={() => onChange({ ...draft, tiers: splitMember(draft.tiers, member.key, 'below') })}><Plus size={13} /></button>}
+        {draft.settings.strategy === 'weighted-round-robin' && (
+          <div className="routing-weight-editor">
+            <button type="button" className="secondary-button tiny-button" disabled={locked} aria-expanded={weightOpen}
+              aria-controls={weightFieldsId} onClick={() => setWeightOpen(value => !value)}>
+              {t('routing.weightTotal', { count: weights.reduce<number>((sum, value) => sum + (value ?? 1), 0) })}
+            </button>
+            <div id={weightFieldsId} className="routing-weight-fields" hidden={!weightOpen}>
+              {weightOpen && weights.map((weight, index) => (
+                <label key={index}>
+                  {t('routing.weightIndex', { index: index + 1 })}
+                  <input type="number" step={1} min={0} max={1000000} placeholder={t('routing.weightPlaceholder')}
+                    disabled={locked} value={weight ?? ''} onChange={event => {
+                      const { value, valueAsNumber } = event.currentTarget;
+                      const nextWeights = [...weights];
+                      nextWeights[index] = value === '' ? null : valueAsNumber;
+                      onChange({ ...draft, weights: { ...draft.weights, [member.key]: nextWeights } });
+                    }} />
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+        {!member.runtimeOnly && <div className="routing-card-steps" role="group" aria-label={displayName}>
+          <button type="button" className="icon-button quiet tiny-button" disabled={!canStepUp} title={t('routing.stepUp')} aria-label={t('routing.stepUp')} onClick={() => step('up')}><ArrowUp size={13} /></button>
+          <button type="button" className="icon-button quiet tiny-button" disabled={!canStepDown} title={t('routing.stepDown')} aria-label={t('routing.stepDown')} onClick={() => step('down')}><ArrowDown size={13} /></button>
+          {!isAlone && <button type="button" className="icon-button quiet tiny-button" disabled={locked} title={t('routing.split')} aria-label={t('routing.split')} onClick={() => onMove(member.key, splitMember(draft.tiers, member.key, 'below'))}><Plus size={13} /></button>}
         </div>}
       </div>
     </div>
@@ -92,6 +122,17 @@ export function TierLadder({ board, draft, tierPriorities, preview, disabled, hi
 }) {
   const { t } = useI18n();
   const [dragging, setDragging] = useState(false);
+  const [moveFocus, setMoveFocus] = useState<{ key: string } | null>(null);
+  const flowRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!moveFocus) return;
+    const selector = `[data-routing-member="${CSS.escape(moveFocus.key)}"]`;
+    flowRef.current?.querySelector<HTMLElement>(selector)?.focus();
+  }, [moveFocus]);
+  const moveWithFocus = (key: string, tiers: RoutingTier[]) => {
+    onChange({ ...draft, tiers });
+    setMoveFocus({ key });
+  };
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
   const members = new Map(board.members.map(member => [member.key, member]));
   const steps = new Map(preview.steps.map(step => [step.tierId, step]));
@@ -104,7 +145,7 @@ export function TierLadder({ board, draft, tierPriorities, preview, disabled, hi
     if (disabled || !member || member.runtimeOnly || !over) return;
     const target = over.data.current as RoutingDropTarget | undefined;
     if (target) onChange({ ...draft, tiers: moveMember(draft.tiers, member.key, target) });
-  }}><div className="routing-flow">
+  }}><div ref={flowRef} className="routing-flow">
     <div className="routing-flow-entry"><span className="routing-flow-node" /><strong>{t('routing.entry')}</strong><span>{t('routing.entrySummary', { count: activeCount, tiers: preview.steps.length })}</span></div>
     <TierLink index={0} dragging={dragging} first />
     {!hasVisibleTiers && <p className="routing-empty">{t('routing.empty')}</p>}
@@ -115,7 +156,7 @@ export function TierLadder({ board, draft, tierPriorities, preview, disabled, hi
         if (hideDisabled && visibleKeys.length === 0) return null;
         const currentVisibleIndex = visibleIndex++;
         return <Fragment key={tier.id}><TierBand tier={tier} index={currentVisibleIndex} priority={tierPriorities[index]} step={steps.get(tier.id)} strategy={draft.settings.strategy} disabled={disabled}>
-          {visibleKeys.map(key => { const member = members.get(key); return member ? <MemberCard key={key} member={member} draft={draft} routeMember={steps.get(tier.id)?.members.find(item => item.key === key) ?? { key, state: preview.states.get(key) ?? 'ineligible', share: null }} disabled={disabled} isAlone={tier.memberKeys.length === 1} onChange={onChange} /> : null; })}
+          {visibleKeys.map(key => { const member = members.get(key); return member ? <MemberCard key={key} member={member} draft={draft} routeMember={steps.get(tier.id)?.members.find(item => item.key === key) ?? { key, state: preview.states.get(key) ?? 'ineligible', share: null }} disabled={disabled} isAlone={tier.memberKeys.length === 1} tierIndex={index} onChange={onChange} onMove={moveWithFocus} /> : null; })}
         </TierBand><TierLink index={index + 1} dragging={dragging} first={false} /></Fragment>;
       });
     })()}

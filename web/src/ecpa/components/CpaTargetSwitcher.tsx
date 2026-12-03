@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { Check, ChevronDown, Link2, Monitor, Server, Undo2 } from 'lucide-react';
+import { Check, ChevronDown, Link2, Monitor, Server, Undo2 } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import './CpaTargetSwitcher.css';
 

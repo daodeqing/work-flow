@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw } from '../../../assets/work-flow-action-icons';
 import { diffLines } from 'diff';
 import { isMap, parseDocument } from 'yaml';
 import { useConfirmation } from '../../components/ConfirmationDialog';

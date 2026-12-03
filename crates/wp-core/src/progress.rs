@@ -1778,6 +1778,7 @@ mod tests {
                     status: "completed".to_string(),
                     conclusion: Some("success".to_string()),
                     head_branch: Some("main".to_string()),
+                    head_sha: Some("deadbeef1234".to_string()),
                     html_url: "https://github.com/alice/cloud-repo/actions/runs/100".to_string(),
                     created_at: Utc::now().to_rfc3339(),
                 }],

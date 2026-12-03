@@ -1426,7 +1426,7 @@ fn append_bounded_body(dst: &mut String, text: &str) {
     dst.push_str(slice);
 }
 
-fn extract_rollout_content_parts(content: &Value) -> Vec<String> {
+pub(crate) fn extract_rollout_content_parts(content: &Value) -> Vec<String> {
     match content {
         Value::String(s) => {
             let trimmed = s.trim();

@@ -44,16 +44,16 @@ const STATUS_LABELS: Record<Lang, Record<ProjectStatus, string>> = {
 const CLIENT_LABELS: Record<Lang, Record<ClientSource, string>> = {
   zh: {
     antigravity: 'Antigravity',
-    codex: 'ChatGPT',
-    cindy: 'Cindy',
+    codex: 'Codex',
+    cindy: '内部工具',
     claude: 'Claude',
     t3: 'T3',
     manual: '手动',
   },
   en: {
     antigravity: 'Antigravity',
-    codex: 'ChatGPT',
-    cindy: 'Cindy',
+    codex: 'Codex',
+    cindy: 'External',
     claude: 'Claude',
     t3: 'T3',
     manual: 'Manual',
@@ -63,29 +63,29 @@ const CLIENT_LABELS: Record<Lang, Record<ClientSource, string>> = {
 const DRIFT_LABELS: Record<Lang, Record<DriftStatus, string>> = {
   zh: {
     in_sync: '已同步',
-    drifted: '已偏移',
+    drifted: '文件已变动',
     missing_target: '目标缺失',
-    corrupted_marker: '标记损坏',
+    corrupted_marker: '同步标记异常',
     size_exceeded: '超出上限',
   },
   en: {
     in_sync: 'In Sync',
-    drifted: 'Drifted',
+    drifted: 'Out of Sync',
     missing_target: 'Missing Target',
-    corrupted_marker: 'Corrupted Marker',
-    size_exceeded: 'Size Exceeded',
+    corrupted_marker: 'Marker Broken',
+    size_exceeded: 'Over Limit',
   },
 };
 
 const IDEA_STATUS_LABELS: Record<Lang, Record<IdeaStatus, string>> = {
   zh: {
     inbox: '待处理',
-    incubated: '已孵化',
+    incubated: '已转入项目',
     archived: '已归档',
   },
   en: {
     inbox: 'Inbox',
-    incubated: 'Incubated',
+    incubated: 'Converted',
     archived: 'Archived',
   },
 };
@@ -96,7 +96,7 @@ export interface I18nContextValue {
   toggleLang: () => void;
   tx: (zh: string, en: string) => string;
   statusLabel: (status: ProjectStatus) => string;
-  clientLabel: (client: ClientSource) => string;
+  clientLabel: (client: ClientSource | string, customLabel?: string | null) => string;
   driftLabel: (status: DriftStatus) => string;
   ideaStatusLabel: (status: IdeaStatus) => string;
 }
@@ -132,8 +132,11 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       tx: (zh: string, en: string) => (lang === 'zh' ? zh : en),
       statusLabel: (status: ProjectStatus) =>
         STATUS_LABELS[lang][status] ?? STATUS_LABELS[lang].incubating,
-      clientLabel: (client: ClientSource) =>
-        CLIENT_LABELS[lang][client] ?? client,
+      clientLabel: (client: ClientSource | string, customLabel?: string | null) => {
+        const custom = customLabel?.trim();
+        if (custom) return custom;
+        return CLIENT_LABELS[lang][client as ClientSource] ?? client;
+      },
       driftLabel: (status: DriftStatus) =>
         DRIFT_LABELS[lang][status] ?? DRIFT_LABELS[lang].drifted,
       ideaStatusLabel: (status: IdeaStatus) =>
@@ -155,7 +158,11 @@ export function useI18n(): I18nContextValue {
       tx: (zh: string) => zh,
       statusLabel: (status: ProjectStatus) =>
         STATUS_LABELS.zh[status] ?? STATUS_LABELS.zh.incubating,
-      clientLabel: (client: ClientSource) => CLIENT_LABELS.zh[client] ?? client,
+      clientLabel: (client: ClientSource | string, customLabel?: string | null) => {
+        const custom = customLabel?.trim();
+        if (custom) return custom;
+        return CLIENT_LABELS.zh[client as ClientSource] ?? client;
+      },
       driftLabel: (status: DriftStatus) =>
         DRIFT_LABELS.zh[status] ?? DRIFT_LABELS.zh.drifted,
       ideaStatusLabel: (status: IdeaStatus) =>

@@ -1,4 +1,4 @@
-import { Boxes } from 'lucide-react';
+import { Boxes } from '../../assets/work-flow-action-icons';
 import './BrandIcon.css';
 import openai from '../assets/icons/openai-light.svg';
 import codex from '../assets/icons/codex.svg';

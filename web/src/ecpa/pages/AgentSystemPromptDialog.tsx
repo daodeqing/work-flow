@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { LoaderCircle, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { LoaderCircle, RefreshCw, RotateCcw, X } from '../../assets/work-flow-action-icons';
 import { Dialog } from '../components/Dialog';
 import { SystemPromptField } from './SystemPromptField';
 import { Checkbox } from '../components/Checkbox';

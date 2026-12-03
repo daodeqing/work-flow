@@ -94,8 +94,8 @@
         "discoveryHint": "需要支援多播的實體網卡及非回環監聽位址。Docker 通常需使用 host 網路；不保證服務可連線。"
       },
       "additions": {
-        "oauthTitle": "OAuth 供應商行為",
-        "oauthHint": "本組供應商設定僅適用於 OAuth/驗證檔案憑證，不影響 API Key 憑證。",
+        "oauthTitle": "帳號授權供應商行為",
+        "oauthHint": "本組設定僅適用於帳號授權登入/本機憑證檔案，不影響 API Key 憑證。",
         "claudeTitle": "Claude",
         "codexTitle": "Codex",
         "antigravityTitle": "Antigravity",
@@ -108,16 +108,16 @@
         "iceCredential": "TURN 密碼",
         "iceServer": "ICE 伺服器 {{index}}",
         "routingSessionAffinitySubagents": {
-          "label": "子代理工作階段親和性",
-          "hint": "預設開啟，僅在啟用工作階段親和性時生效。子代理繼承父工作階段的憑證以重用快取；關閉後透過憑證池分散子代理請求，提高並行能力。"
+          "label": "子代理沿用父工作階段帳號",
+          "hint": "預設開啟，僅在啟用「同工作階段固定同一帳號」時生效。子代理繼承父工作階段的帳號以重用快取；關閉後透過帳號池分散子代理請求，提高並行能力。"
         },
         "saveCooldownStatus": {
-          "label": "持久保存冷卻狀態",
-          "hint": "將各憑證的冷卻狀態儲存至驗證檔案旁的 .cds 檔案。預設關閉，關閉時僅在記憶體中保存狀態。"
+          "label": "保存限流冷卻狀態",
+          "hint": "將各憑證的限流冷卻狀態儲存至登入憑證旁的 .cds 檔案。預設關閉，關閉時僅在記憶體中保存狀態。"
         },
         "transientErrorCooldownSeconds": {
           "label": "暫時性錯誤冷卻時間（秒）",
-          "hint": "適用於上游 408/500/502/503/504/520–526 錯誤。0 使用預設的 60 秒冷卻時間，負數停用此類冷卻。"
+          "hint": "適用於上游 408/500/502/503/504/520–526 錯誤。0 使用預設的 60 秒冷卻時間，負數關閉此類冷卻。"
         },
         "videoResultAuthCacheTTL": {
           "label": "影片結果憑證快取有效期",
@@ -125,26 +125,26 @@
         },
         "claudeHeaderTimezone": {
           "label": "備援時區",
-          "hint": "用於偽裝請求中 currentDate 的 IANA 時區，例如 Asia/Singapore；Local 表示後端主機時區。憑證 JSON 中的 timezone 優先。"
+          "hint": "用於相容請求中 currentDate 的 IANA 時區，例如 Asia/Singapore；Local 表示後端主機時區。憑證 JSON 中的 timezone 優先。"
         },
         "claudeModelLevelCooling": {
-          "label": "依模型冷卻",
+          "label": "依模型單獨限流冷卻",
           "hint": "僅對請求的模型套用 Claude 配額冷卻，而非冷卻該憑證下的所有模型。預設關閉。"
         },
         "claudeDisableCloakMode": {
-          "label": "停用請求偽裝",
-          "hint": "停用 Claude Code CLI 身分偽裝與系統提示詞替換，原樣傳遞系統提示詞。憑證檔案可透過 cloak_mode 覆寫。預設 false，即僅對非 Claude Code 用戶端自動偽裝。"
+          "label": "關閉用戶端相容偽裝",
+          "hint": "停用 Claude Code CLI 身分相容偽裝與系統提示詞替換，原樣傳遞系統提示詞。憑證檔案可透過 cloak_mode 覆寫。預設 false，即僅對非 Claude Code 用戶端自動相容。"
         },
         "claudeCodeDisableCloakingModelList": {
-          "label": "停用模型 ID 偽裝",
-          "hint": "在 Anthropic 模型清單回應中傳回原始模型 ID，而非偽裝後的 ID。預設關閉。"
+          "label": "關閉模型 ID 相容對映",
+          "hint": "在 Anthropic 模型清單回應中傳回原始模型 ID，而非相容後的 ID。預設關閉。"
         },
         "codexDisableCloaking": {
-          "label": "停用請求偽裝",
+          "label": "關閉用戶端相容偽裝",
           "hint": "不再為 HTTP/SSE 與 WebSocket 請求強制設定官方 Codex User-Agent 與 Originator 標頭。預設關閉。"
         },
         "codexModelLevelCooling": {
-          "label": "依模型冷卻",
+          "label": "依模型單獨限流冷卻",
           "hint": "僅對請求的模型套用 usage_limit_reached 配額冷卻，而非冷卻該憑證下的所有模型。預設關閉。"
         },
         "codexStreamBootstrapBuffering": {
@@ -346,17 +346,17 @@
           "disable_image_generation_passthrough": "passthrough（保留客戶端工具清單）",
           "gpt_image_2_base_model": "GPT Image 2 基礎模型",
           "gpt_image_2_base_model_hint": "代理 gpt-image-2 圖片請求時使用的主線模型；留空或非法時後端使用預設值",
-          "routing_strategy": "路由策略",
-          "strategy_round_robin": "輪詢（Round Robin）",
-          "strategy_weighted_round_robin": "加權輪詢（Weighted Round Robin）",
-          "strategy_fill_first": "填充優先（Fill First）",
-          "session_affinity_ttl": "工作階段親和性 TTL",
+          "routing_strategy": "請求分發策略",
+          "strategy_round_robin": "均衡輪詢（Round Robin）",
+          "strategy_weighted_round_robin": "按權重輪詢（Weighted Round Robin）",
+          "strategy_fill_first": "優先用完當前帳號（Fill First）",
+          "session_affinity_ttl": "同工作階段固定帳號時長",
           "force_model_prefix": "強制模型前綴",
           "force_model_prefix_desc": "未帶前綴的模型請求只使用無前綴憑證",
           "passthrough_headers": "透傳上游回應 Header",
-          "disable_cooling": "停用冷卻調度",
-          "disable_cooling_desc": "全域停用驗證/模型失敗後的冷卻視窗",
-          "session_affinity": "工作階段親和性路由",
+          "disable_cooling": "關閉限流冷卻",
+          "disable_cooling_desc": "全域關閉帳號或模型失敗後的冷卻視窗",
+          "session_affinity": "同工作階段固定同一帳號",
           "ws_auth": "WebSocket 驗證",
           "ws_auth_desc": "啟用 AI Studio WebSocket 連線驗證（oauth.providers.aistudio.ws-auth）"
         },

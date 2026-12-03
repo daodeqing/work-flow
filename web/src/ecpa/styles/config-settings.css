@@ -9,7 +9,7 @@
 .config-settings-search button { flex: none; }
 .config-settings-search > kbd { flex: none; padding: 1px 5px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-secondary); color: var(--text-tertiary); font-size: 11px; line-height: 1.4; }
 .config-page > .config-settings-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; min-width: 0; }
-.config-page > .config-settings-layout > .config-settings-topnav { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; flex-wrap: wrap; background: var(--bg-primary); }
+.config-page > .config-settings-layout > .config-settings-topnav { position: sticky; top: 0; z-index: 3; display: flex; align-items: center; justify-content: space-between; gap: 10px; min-width: 0; flex-wrap: wrap; background: var(--theme-sticky-background, var(--bg-primary)); }
 .config-page .tabs-control.config-subpage-tabs { gap: 2px; }
 .config-page .tabs-control.config-subpage-tabs > button { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 5px; height: 34px; min-height: 34px; min-width: 0; padding-inline: 9px; font-size: 13px; }
 .config-nav-dirty { flex: none; width: 8px; height: 8px; border-radius: var(--radius-full); background: var(--primary-color); }
@@ -83,7 +83,7 @@
 .config-search-result-list > button { display: flex; align-items: center; justify-content: space-between; gap: 16px; min-width: 0; padding: 16px 18px; border: 0; background: transparent; color: var(--text-secondary); text-align: left; cursor: pointer; transition: background-color 150ms ease; }
 .config-search-result-list > button + button { border-top: 1px solid var(--border-color); }
 .config-search-result-list > button:hover { background: var(--bg-hover); }
-.config-search-result-list > button:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -3px; }
+.config-search-result-list > button:focus-visible { outline: 2px solid var(--ecpa-control-focus); outline-offset: -3px; }
 .config-search-result-copy { display: grid; min-width: 0; gap: 6px; overflow-wrap: anywhere; }
 .config-search-result-copy strong { font-size: 13px; font-weight: 600; color: var(--text-primary); }
 .config-search-result-copy small { font-size: 11px; color: var(--text-tertiary); }
@@ -604,9 +604,21 @@ input::-ms-clear {
 }
 
 .config-page :is(.config-network-input, .config-secret-input input, .config-dialog-text-input):focus {
-  border-color: var(--primary-color);
-  box-shadow: 0 0 0 3px var(--ui-focus-ring);
-  outline: none;
+  border-color: var(--ecpa-control-focus);
+  box-shadow: none;
+  outline: 2px solid var(--ecpa-control-focus);
+  outline-offset: 1px;
+}
+
+.config-page :is(.config-network-input, .config-secret-input input, .config-dialog-text-input)[aria-invalid='true']:focus {
+  border-color: var(--color-danger-text);
+  outline-color: var(--color-danger-text);
+}
+
+@media (forced-colors: active) {
+  .config-page :is(.config-network-input, .config-secret-input input, .config-dialog-text-input):focus {
+    outline-color: Highlight;
+  }
 }
 
 .config-page .config-inline-dirty-actions {

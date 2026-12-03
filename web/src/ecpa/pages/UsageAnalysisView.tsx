@@ -5,7 +5,7 @@ import type { UsageAnalysis, UsageCategory } from '../services/usage';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { animate, stagger } from 'animejs';
 import { tween, type Tweenable } from 'shifty';
-import { BarChart3, CheckCircle2, ChevronDown, ChevronUp } from 'lucide-react';
+import { BarChart3, CheckCircle2, ChevronDown, ChevronUp } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import { usePrivacyMask } from '../privacy';
 import { formatUsageNumber } from '../services/usageNumber';

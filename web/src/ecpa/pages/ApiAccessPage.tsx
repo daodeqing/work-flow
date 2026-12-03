@@ -1,5 +1,4 @@
 import { EmptyState } from '../components/EmptyState';
-import { OssScienceIcon } from '../../assets/oss-icons';
 import { Switch } from '../components/Switch';
 import { resolveApiAccessRemarks, saveApiAccessRemark } from '../services/apiAccessRemarks';
 import type { ProviderSection, ApiAccessRemarkLocator } from '../services/apiAccessRemarks';
@@ -14,6 +13,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -36,6 +36,8 @@ import {
 import { CSS as DndCss } from '@dnd-kit/utilities';
 import {
   Edit3,
+  Eye,
+  EyeOff,
   Filter,
   GripVertical,
   LoaderCircle,
@@ -44,7 +46,8 @@ import {
   Search,
   Trash2,
   X,
-} from 'lucide-react';
+  FlaskConical,
+} from '../../assets/work-flow-action-icons';
 import claudeIcon from '../assets/icons/claude.svg';
 import codexIcon from '../assets/icons/codex.svg';
 import deepseekIcon from '../assets/icons/deepseek.svg';
@@ -57,7 +60,6 @@ import zaiIcon from '../assets/icons/zai.svg';
 import { isZaiCodingPlanRecord, ZAI_CODING_PLAN_BASE_URL } from '../services/zaiQuota';
 import {
   isRecord,
-  managementApi,
   maskSecret,
   readBoolean,
   readNumber,
@@ -1664,7 +1666,7 @@ export function ApiAccessPage() {
       {confirmationDialog}
       {error ? <MessageNotice message={error} onDismiss={() => setError('')} /> : null}
       <div className="provider-workbench real-provider-workbench">
-        <aside className="panel provider-category-panel">
+        <aside className="panel provider-category-panel" aria-label={t('apiAccess.title')}>
           {providerDefinitions.map((definition) => {
             const count = countForDefinition(definition);
             return (
@@ -1681,7 +1683,8 @@ export function ApiAccessPage() {
                 }}
                 disabled={busy}
               >
-                <img src={definition.icon} alt="" className="provider-logo" />
+                <img src={definition.icon} alt="" className="provider-logo"
+                  data-brand-monochrome={definition.icon === openaiIcon || definition.icon === grokIcon ? 'true' : undefined} />
                 <span title={providerLabel(definition)}>{providerLabel(definition)}</span>
                 <strong>{count}</strong>
               </button>
@@ -1697,7 +1700,7 @@ export function ApiAccessPage() {
             </div>
             <div className="management-toolbar compact-toolbar api-access-search search-control" data-size="default">
               <Search size={16} aria-hidden="true" />
-              <input value={filter} onChange={(event) => setFilter(event.currentTarget.value)} placeholder={t('apiAccess.search')} aria-label={t('apiAccess.search')} />
+              <input type="search" value={filter} onChange={(event) => setFilter(event.currentTarget.value)} placeholder={t('apiAccess.search')} aria-label={t('apiAccess.search')} />
             </div>
             <div className="api-access-heading-tools">
               <button type="button" className="secondary-button compact-button" onClick={() => void loadProviders()} disabled={loading || busy}>
@@ -1850,6 +1853,7 @@ function ProviderHealthDialog({ row, onClose, onModelToggle, keySelector }: Prov
   const [modelLoading, setModelLoading] = useState(true);
   const [modelError, setModelError] = useState('');
   const [search, setSearch] = useState('');
+  const searchInput = useRef<HTMLInputElement>(null);
   const [results, setResults] = useState<Record<string, ProviderModelHealthState>>({});
   const [checkingAll, setCheckingAll] = useState(false);
   const [modelEnabled, setModelEnabled] = useState<Record<string, boolean>>(() => Object.fromEntries(
@@ -1951,11 +1955,11 @@ function ProviderHealthDialog({ row, onClose, onModelToggle, keySelector }: Prov
   };
 
   return (
-    <Dialog className="model-discovery-dialog provider-health-dialog" backdropClassName="model-discovery-backdrop" labelledBy="provider-health-title" onClose={onClose} dismissOnBackdrop>
+    <Dialog className="model-discovery-dialog provider-health-dialog" backdropClassName="model-discovery-backdrop" labelledBy="provider-health-title" initialFocusRef={searchInput} onClose={onClose} dismissOnBackdrop>
       <div className="model-discovery-header">
         <div>
           <h2 id="provider-health-title" className="inline-flex items-center gap-2">
-            <OssScienceIcon size={18} />
+            <FlaskConical size={18} />
             {t('apiAccess.health.title')}
           </h2>
           <span>{t('apiAccess.health.description', { provider: row.remark || row.name })}</span>
@@ -1968,12 +1972,13 @@ function ProviderHealthDialog({ row, onClose, onModelToggle, keySelector }: Prov
       {keySelector}
       <div className="model-discovery-search search-control" data-size="default">
         <Search size={16} aria-hidden="true" />
-        <input value={search} onChange={(event) => setSearch(event.currentTarget.value)} placeholder={t('apiAccess.health.search')} />
+        <input ref={searchInput} type="search" value={search} onChange={(event) => setSearch(event.currentTarget.value)}
+          aria-label={t('apiAccess.health.search')} placeholder={t('apiAccess.health.search')} />
       </div>
 
       <div className="provider-health-overview">
         <p>{t('apiAccess.health.warning')}</p>
-        <span>{t('apiAccess.health.summary', {
+        <span aria-live="polite">{t('apiAccess.health.summary', {
           checked: checkedCount,
           total: models.length,
           healthy: healthyCount,
@@ -1986,11 +1991,11 @@ function ProviderHealthDialog({ row, onClose, onModelToggle, keySelector }: Prov
         ) : null}
       </div>
 
-      <div className="model-discovery-list provider-health-model-list">
+      <div className="model-discovery-list provider-health-model-list" aria-busy={modelLoading}>
         {modelLoading && models.length === 0 ? (
           <div className="model-discovery-message"><LoaderCircle size={20} className="spin" /><strong>{t('apiAccess.health.loadingModels')}</strong></div>
         ) : visibleModels.length === 0 ? (
-          <div className="model-discovery-message"><strong>{models.length ? t('apiAccess.health.noMatch') : t('apiAccess.health.noModel')}</strong></div>
+          <div className="model-discovery-message" role="status"><strong>{models.length ? t('apiAccess.health.noMatch') : t('apiAccess.health.noModel')}</strong></div>
         ) : visibleModels.map((model) => {
           const state = results[model.name.toLowerCase()];
           const checked = state && state.status !== 'checking' ? state : null;
@@ -2051,6 +2056,7 @@ function ProviderHealthDialog({ row, onClose, onModelToggle, keySelector }: Prov
                 className="secondary-button compact-button provider-health-single-button"
                 onClick={() => void checkOneModel(model)}
                 disabled={modelLoading || checkingAll || state?.status === 'checking'}
+                aria-busy={state?.status === 'checking' || undefined}
               >
                 {checked ? t('apiAccess.health.retryOne') : t('apiAccess.health.checkOne')}
               </button>
@@ -2066,6 +2072,7 @@ function ProviderHealthDialog({ row, onClose, onModelToggle, keySelector }: Prov
           className="primary-button compact-button"
           onClick={() => void checkAllModels()}
           disabled={modelLoading || models.length === 0 || hasCheckingModel}
+          aria-busy={checkingAll || undefined}
         >
           {checkingAll
             ? t('apiAccess.health.checkingProgress', { checked: checkedCount, total: models.length })
@@ -2094,6 +2101,7 @@ export function ApiProviderDialog({
   onSave,
 }: ApiProviderDialogProps) {
   const { t } = useI18n();
+  const keyFieldId = useId();
   const definition = definitionFor(activeCategory);
   const activeSection = definition.section;
   const [draft, setDraft] = useState<ProviderDraft>(initialDraft);
@@ -2380,9 +2388,11 @@ export function ApiProviderDialog({
         <label><span>{t('apiAccess.field.baseUrl')}</span><input value={draft.baseUrl} onChange={(event) => updateTextField('baseUrl', event.currentTarget.value)} placeholder={activeCategory === 'zai' ? t('apiAccess.zai.basePlaceholder') : activeSection === 'codex-api-key' || activeSection === 'openai-compatibility' ? t('apiAccess.baseRequiredPlaceholder') : t('apiAccess.baseOptionalPlaceholder')} /></label>
         </div>
         {!definition.openAi ? <div className="provider-dialog-secret">
-          <label><span>{t('apiAccess.field.key')}</span><input autoFocus type={keyVisible ? 'text' : 'password'} autoComplete="off" spellCheck={false}
+          <label><span>{t('apiAccess.field.key')}</span><input id={keyFieldId} autoFocus type={keyVisible ? 'text' : 'password'} autoComplete="off" spellCheck={false}
             value={draft.apiKey} onChange={(event) => updateTextField('apiKey', event.currentTarget.value)} placeholder="sk-..." /></label>
-          <button type="button" className="secondary-button compact-button" aria-pressed={keyVisible} onClick={() => setKeyVisible((value) => !value)}>
+          <button type="button" className="secondary-button compact-button provider-key-visibility" aria-controls={keyFieldId}
+            aria-pressed={keyVisible} disabled={busy} onClick={() => setKeyVisible((value) => !value)}>
+            {keyVisible ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
             {t(keyVisible ? 'apiAccess.entries.hideKey' : 'apiAccess.entries.showKey')}
           </button>
         </div> : null}

@@ -49,7 +49,7 @@ import {
   Wrench,
   X,
   Plus,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import { getCurrentLocale, useI18n } from '../i18n';
 import type { MessageKey } from '../i18n/resources';
 import { usePrivacyMask } from '../privacy';
@@ -74,6 +74,7 @@ import {
 import { createRefreshScheduler } from '../services/refreshScheduler';
 import { usageViewScopeKey } from '../services/usageViewScope';
 import { EventsView, type UsageEventPage } from './UsageEventsView';
+import { UsageRequestTraceDrawer } from '../components/UsageRequestTraceDrawer';
 import { SelectMenu } from '../components/SelectMenu';
 import { Dialog } from '../components/Dialog';
 import { UsageAnalysisView, type UsageAnalysis, type UsageCategory } from './UsageAnalysisView';
@@ -242,7 +243,8 @@ export function UsageRecordsPage({
   subTabRequestKey?: number;
   onConsumeSubTab?: (requestKey: number) => void;
 } = {}) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const requestIdLabel = locale.startsWith('zh') ? '请求 ID' : 'Request ID';
   const privacy = usePrivacyMask();
   const [activeTab, setActiveTab] = useState<UsageTab>(() => subTab ?? loadTab());
 
@@ -259,6 +261,8 @@ export function UsageRecordsPage({
 
   const [source, setSource] = useState('');
   const [apiKeyHash, setApiKeyHash] = useState('');
+  const [requestId, setRequestId] = useState('');
+  const [traceRequestId, setTraceRequestId] = useState<string | null>(null);
   const [result, setResult] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(loadPageSize);
@@ -309,11 +313,12 @@ export function UsageRecordsPage({
         model: model || undefined,
         upstream: source || undefined,
         api_key_hash: apiKeyHash || undefined,
+        request_id: requestId.trim() || undefined,
         failed: result === 'failed' ? true : result === 'success' ? false : undefined,
         canceled: result === 'canceled' ? true : result === 'failed' ? false : undefined,
       } satisfies UsageQuery,
     };
-  }, [apiKeyHash, customEnd, customStart, model, range, result, source]);
+  }, [apiKeyHash, customEnd, customStart, model, range, requestId, result, source]);
 
   const filterScopeKey = useMemo(() => usageViewScopeKey({
     tab: 'overview',
@@ -538,6 +543,34 @@ export function UsageRecordsPage({
               ]}
             />
           </div>
+          <form className="usage-filter-item usage-request-filter" onSubmit={event => {
+            event.preventDefault();
+            if (requestId.trim()) setTraceRequestId(requestId.trim());
+          }}>
+            <label className="usage-filter-label" htmlFor="usage-request-id">{requestIdLabel}</label>
+            <div className="usage-request-filter-controls">
+              <input
+                type="text"
+                id="usage-request-id"
+                data-testid="usage-request-id-filter"
+                value={requestId}
+                onChange={(event) => {
+                  setRequestId(event.currentTarget.value);
+                  setPage(1);
+                }}
+              />
+              <button
+                type="submit"
+                data-testid="usage-request-trace-btn"
+                className="secondary-button small-button"
+                disabled={!requestId.trim()}
+                aria-haspopup="dialog"
+              >
+                <Activity size={14} aria-hidden="true" />
+                {locale.startsWith('zh') ? '追踪' : 'Trace'}
+              </button>
+            </div>
+          </form>
         </div>
       </div>
 
@@ -626,6 +659,7 @@ export function UsageRecordsPage({
             setPageSize(size);
             setPage(1);
           }}
+          onTraceRequest={(id) => setTraceRequestId(id)}
         />
       ) : null}
       {activeTab === 'pricing' && pricing ? (
@@ -634,6 +668,7 @@ export function UsageRecordsPage({
       {activeTab === 'agent-usage' ? <AgentUsageView refreshKey={agentUsageRefreshKey} onLoadingChange={setAgentUsageLoading} /> : null}
       {activeTab === 'data-management' ? <UsageDataManagementView /> : null}
       </div>
+      <UsageRequestTraceDrawer requestId={traceRequestId} onClose={() => setTraceRequestId(null)} />
     </section>
   );
 }

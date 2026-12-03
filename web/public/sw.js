@@ -1,5 +1,5 @@
-const CACHE_NAME = 'work-platform-shell-v2';
-const SHELL_ASSETS = ['/manifest.webmanifest', '/icon.svg'];
+const CACHE_NAME = 'work-platform-shell-v3';
+const SHELL_ASSETS = ['/manifest.webmanifest', '/icon.svg', '/icon-maskable.svg', '/apple-touch-icon.png'];
 
 function isTauriOrigin(loc) {
   return Boolean(loc && (loc.hostname === 'tauri.localhost' || loc.protocol === 'tauri:'));

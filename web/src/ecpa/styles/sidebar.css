@@ -6,7 +6,8 @@
  *   icons and the language icon all start on it.
  * - One selection language: a raised surface using the selected theme's colours.
  *   The active nav row and the theme trigger share its fill.
- * - Rows have no borders. Hierarchy comes from weight, tone and spacing.
+ * - Selected rows share the Work Flow accent while the surrounding palette
+ *   follows the sidebar theme.
  * - Navigation is used dozens of times a day, so nothing moves: only colour
  *   and background change, and press feedback is instant.
  *
@@ -28,6 +29,7 @@
   flex-direction: column;
   padding: 16px 12px 12px;
   border-right: 1px solid var(--sidebar-edge);
+  --sidebar-control-selected: color-mix(in srgb, var(--ecpa-control-focus) 10%, var(--sidebar-selected-bg));
   background: var(--sidebar-bg);
   color: var(--sidebar-text);
   -webkit-user-select: none;
@@ -39,7 +41,7 @@
 }
 
 .sidebar button:focus-visible {
-  outline: 2px solid var(--sidebar-focus);
+  outline: 2px solid var(--ecpa-control-focus);
   outline-offset: -2px;
 }
 
@@ -164,14 +166,13 @@
 }
 
 .nav-section button.active {
-  background: var(--sidebar-selected-bg);
-  box-shadow: var(--sidebar-selected-shadow);
+  background: var(--sidebar-control-selected);
   color: var(--sidebar-text-strong);
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-semibold);
 }
 
 .nav-section button.active > svg:first-child {
-  color: var(--ui-accent);
+  color: var(--ecpa-control-focus);
 }
 
 .nav-section button.active::before {
@@ -182,15 +183,14 @@
   width: 3px;
   height: 16px;
   border-radius: var(--radius-full);
-  background: var(--ui-accent);
+  background: var(--ecpa-control-focus);
   transform: translateY(-50%);
   pointer-events: none;
 }
 
-.nav-section button:focus-visible,
 .sidebar-link:focus-visible {
-  outline: 2px solid var(--ui-focus-ring);
-  outline-offset: 1px;
+  outline: 2px solid var(--ecpa-control-focus);
+  outline-offset: -2px;
 }
 
 .nav-section button:disabled {
@@ -302,7 +302,7 @@
 }
 
 .sidebar-language-trigger[aria-expanded='true'] {
-  background: var(--sidebar-hover-bg);
+  background: var(--sidebar-control-selected);
   color: var(--sidebar-text-strong);
 }
 
@@ -360,13 +360,14 @@
 }
 
 .sidebar-language-list button.selected {
+  background: var(--sidebar-control-selected);
   color: var(--sidebar-text-strong);
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-semibold);
 }
 
 .sidebar-language-list button svg {
   flex: none;
-  color: var(--ui-accent);
+  color: var(--ecpa-control-focus);
 }
 
 .nav-plugin-parent {
@@ -453,7 +454,7 @@
   border-radius: var(--radius-md);
   background: transparent;
   color: var(--sidebar-icon);
-  transition: background-color 150ms ease, color 150ms ease, transform 120ms var(--sidebar-ease-out);
+  transition: background-color 150ms ease, color 150ms ease;
 }
 
 @media (hover: hover) {
@@ -463,12 +464,14 @@
   }
 }
 
-.sidebar-privacy-toggle:active {
-  transform: scale(0.92);
+.sidebar-privacy-toggle[aria-pressed='true'] {
+  background: var(--sidebar-control-selected);
+  color: var(--ecpa-control-focus);
 }
 
-.sidebar-privacy-toggle.active {
-  color: var(--ui-accent);
+.sidebar-privacy-toggle:active {
+  background: var(--sidebar-press-bg);
+  transition-duration: 0ms;
 }
 
 /* ---------- Motion & contrast preferences ---------- */
@@ -488,8 +491,8 @@
     animation-name: sidebar-fade-in;
   }
 
-  .sidebar-privacy-toggle:active {
-    transform: none;
+  .sidebar button {
+    transition: none;
   }
 }
 
@@ -499,11 +502,16 @@
   }
 
   .nav-section button.active {
-    box-shadow: inset 0 0 0 1px var(--ui-accent);
+    box-shadow: inset 0 0 0 1px var(--ecpa-control-focus);
   }
 }
 
 @media (forced-colors: active) {
+  .sidebar button:focus-visible,
+  .sidebar-link:focus-visible {
+    outline-color: Highlight;
+  }
+
   .nav-section button.active::before {
     background: Highlight;
   }
@@ -775,7 +783,7 @@
 .nav-section .nav-plugin-row .nav-plugin-entry { width: 100%; padding-right: 28px; }
 .nav-section .nav-plugin-row .nav-plugin-drag { position: absolute; top: 50%; right: 3px; transform: translateY(-50%); width: 22px; height: 26px; min-height: 0; padding: 0; display: flex; align-items: center; justify-content: center; opacity: .35; color: var(--text-tertiary); touch-action: none; cursor: grab; border: 0; background: transparent; }
 .nav-plugin-row:hover .nav-plugin-drag, .nav-plugin-row:focus-within .nav-plugin-drag { opacity: 1; }
-.nav-section .nav-plugin-row .nav-plugin-drag:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+.nav-section .nav-plugin-row .nav-plugin-drag:focus-visible { outline: 2px solid var(--ecpa-control-focus); outline-offset: -2px; }
 .nav-section .nav-plugin-row.dragging .nav-plugin-drag { cursor: grabbing; opacity: 1; }
 @media (max-width: 900px) { .nav-plugin-row { flex-shrink: 0; } }
 @media (prefers-reduced-motion: reduce) { .nav-plugin-row { transition: none; } }

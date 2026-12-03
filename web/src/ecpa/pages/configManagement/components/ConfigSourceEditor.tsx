@@ -2,7 +2,7 @@ import { useMemo, useRef, useState, type ReactNode } from 'react';
 import CodeMirror, { EditorView, Text, type ReactCodeMirrorRef } from '@uiw/react-codemirror';
 import { yaml } from '@codemirror/lang-yaml';
 import { SearchQuery } from '@codemirror/search';
-import { ChevronDown, ChevronUp, Search } from 'lucide-react';
+import { ChevronDown, ChevronUp, Search } from '../../../../assets/work-flow-action-icons';
 import { useResolvedThemeId, useThemeRegistry } from '../../../theme';
 import { useTranslation } from '../translation';
 

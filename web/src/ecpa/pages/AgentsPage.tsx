@@ -71,7 +71,7 @@ import {
   Users,
   Trash2,
   X,
-} from 'lucide-react';
+} from '../../assets/work-flow-action-icons';
 import claudeIcon from '../assets/icons/claude.svg';
 import codexIcon from '../assets/icons/codex.svg';
 import copilotIcon from '../assets/icons/copilot.svg';

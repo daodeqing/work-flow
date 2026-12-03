@@ -764,8 +764,9 @@ fn accurate_14d_session_trends_eliminate_fake_today_spikes_and_filter_cindy_by_d
             "Recorded Codex handoff for 14d rollup".to_string(),
         ],
         next_action: Some("Check overview chart".to_string()),
-        client_source: ClientSource::Codex,
+        client_source: ClientSource::Codex.as_str().to_string(),
         decision: None,
+        context: None,
     })
     .unwrap();
     let ga_after = core.global_analytics_enriched(Some(14)).unwrap();
