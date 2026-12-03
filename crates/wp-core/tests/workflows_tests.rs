@@ -956,17 +956,28 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
     let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
 
     let codex_agents = codex_home.join("AGENTS.md");
+    let variant_agents_name = if cfg!(windows) {
+        "agents.md"
+    } else {
+        "AGENTS.md"
+    };
     let initial_codex = "# User Codex\n";
     std::fs::write(&codex_agents, initial_codex).unwrap();
 
-    // Register dedicated_file custom client targeting lowercase agents.md in codex_home
+    // Register dedicated_file custom client targeting colliding agents file in codex_home
+    // (case-variant lowercase on Windows, exact path on case-sensitive Unix filesystems)
     core.create_custom_client(UpsertCustomClientRequest {
         id: Some("lower-codex-ded".to_string()),
         name: "Lower Codex Dedicated".to_string(),
         description: None,
         cli_command: None,
         launch_args_template: None,
-        rule_file_path: Some(codex_home.join("agents.md").to_string_lossy().into()),
+        rule_file_path: Some(
+            codex_home
+                .join(variant_agents_name)
+                .to_string_lossy()
+                .into(),
+        ),
         rule_format: Some("dedicated_file".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,
@@ -1053,14 +1064,19 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
         .unwrap_err();
     assert_eq!(err_self.kind(), ErrorKind::Conflict);
 
-    // 4. Benign duplicate (markdown_managed on AGENTS.md + agents.md) deduplicates to 1 write & 1 backup row
+    // 4. Benign duplicate (markdown_managed on AGENTS.md + colliding path) deduplicates to 1 write & 1 backup row
     core.create_custom_client(UpsertCustomClientRequest {
         id: Some("lower-codex-md".to_string()),
         name: "Lower Codex Managed".to_string(),
         description: None,
         cli_command: None,
         launch_args_template: None,
-        rule_file_path: Some(codex_home.join("agents.md").to_string_lossy().into()),
+        rule_file_path: Some(
+            codex_home
+                .join(variant_agents_name)
+                .to_string_lossy()
+                .into(),
+        ),
         rule_format: Some("markdown_managed".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,

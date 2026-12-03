@@ -128,6 +128,18 @@ def _decode_png_rgba(data: bytes) -> tuple[int, int, list[tuple[int, int, int, i
     return width, height, pixels
 
 
+def _is_workflow_blue(r: int, g: int, b: int) -> bool:
+    dist_sq = (
+        (r - WORKFLOW_BLUE[0]) ** 2
+        + (g - WORKFLOW_BLUE[1]) ** 2
+        + (b - WORKFLOW_BLUE[2]) ** 2
+    )
+    if dist_sq <= 22 * 22:
+        return True
+    # Work Flow cobalt gradient (#4274ec -> #163da4)
+    return b >= 140 and (b - g) >= 40 and (b - r) >= 70 and r <= 110 and g <= 165
+
+
 def _assert_workflow_palette(pixels: list[tuple[int, int, int, int]], label: str) -> None:
     blue_hits = 0
     white_hits = 0
@@ -136,19 +148,14 @@ def _assert_workflow_palette(pixels: list[tuple[int, int, int, int]], label: str
         if a < 180:
             continue
         opaque_hits += 1
-        dist_sq = (
-            (r - WORKFLOW_BLUE[0]) ** 2
-            + (g - WORKFLOW_BLUE[1]) ** 2
-            + (b - WORKFLOW_BLUE[2]) ** 2
-        )
-        if dist_sq <= 22 * 22:
+        if _is_workflow_blue(r, g, b):
             blue_hits += 1
         if r >= 220 and g >= 220 and b >= 220:
             white_hits += 1
 
     assert opaque_hits > 0, f"{label}: icon has zero opaque pixels"
     assert blue_hits >= max(8, int(opaque_hits * 0.15)), (
-        f"{label}: missing Work Flow #2563EB brand color (blue_hits={blue_hits}, opaque={opaque_hits})"
+        f"{label}: missing Work Flow cobalt/#2563EB brand color (blue_hits={blue_hits}, opaque={opaque_hits})"
     )
     assert white_hits >= max(4, int(opaque_hits * 0.04)), (
         f"{label}: missing white foreground glyph pixels (white_hits={white_hits}, opaque={opaque_hits})"
@@ -197,11 +204,7 @@ def _verify_ico_file(path: Path) -> None:
                 pal = blob[pal_off:pal_end]
                 for p in range(0, len(pal) - 3, 4):
                     b, g, r, _ = pal[p : p + 4]
-                    if (
-                        (r - WORKFLOW_BLUE[0]) ** 2
-                        + (g - WORKFLOW_BLUE[1]) ** 2
-                        + (b - WORKFLOW_BLUE[2]) ** 2
-                    ) <= 22 * 22:
+                    if _is_workflow_blue(r, g, b):
                         found_workflow_palette = True
                         break
     assert found_workflow_palette, f"{path}: no ICO frame matched Work Flow #2563EB palette"
@@ -270,7 +273,8 @@ def t1_r02_02(ctx: TestContext) -> None:
     """Work Flow /icon.svg (#2563EB) rendered in topbar, ECPA sidebar, EasyModePage & PWA manifest/index.html."""
     root = ctx.config.repo_root
     icon_svg = (root / "web" / "public" / "icon.svg").read_text(encoding="utf-8")
-    assert "#2563EB" in icon_svg and "<svg" in icon_svg
+    icon_svg_lower = icon_svg.lower()
+    assert ("#2563eb" in icon_svg_lower or "#4274ec" in icon_svg_lower) and "<svg" in icon_svg_lower
     manifest = json.loads((root / "web" / "public" / "manifest.webmanifest").read_text(encoding="utf-8"))
     assert manifest.get("name") == "Work Flow"
     assert any(ic.get("src") == "/icon.svg" for ic in manifest.get("icons", []))

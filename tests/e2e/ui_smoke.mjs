@@ -926,7 +926,8 @@ async function runDesktopCtrlK(browser, hubUrl, report) {
 
     const paletteSel = "[data-testid='command-palette'], [role='dialog']";
     await page.keyboard.press("Control+k");
-    await page.waitForTimeout(150);
+    await page.locator(paletteSel).first().waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
+    await page.waitForTimeout(100);
     const openCount = await page.locator(paletteSel).count();
     if (openCount !== 1) {
       throw new Error(`Expected exactly 1 Command Palette after Ctrl+K, got ${openCount}`);
@@ -952,7 +953,8 @@ async function runDesktopCtrlK(browser, hubUrl, report) {
     }
 
     await page.keyboard.press("Control+k");
-    await page.waitForTimeout(150);
+    await page.locator(paletteSel).first().waitFor({ state: "visible", timeout: 4000 }).catch(() => {});
+    await page.waitForTimeout(100);
     const palette = page.locator(paletteSel).first();
     const searchInput = await firstVisible(palette.locator("input"));
     if (!searchInput) {
@@ -981,7 +983,12 @@ async function runDesktopCtrlK(browser, hubUrl, report) {
     }
 
     await captureOption.click();
-    await page.waitForTimeout(200);
+    await page
+      .locator("[data-testid='quick-idea-content'], [data-testid='quick-capture-input']")
+      .first()
+      .waitFor({ state: "visible", timeout: 4000 })
+      .catch(() => {});
+    await page.waitForTimeout(150);
 
     const captureInput =
       (await firstVisible(page.locator("[data-testid='quick-idea-content']"))) ||
