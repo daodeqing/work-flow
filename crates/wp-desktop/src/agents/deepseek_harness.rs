@@ -5,10 +5,7 @@ use std::collections::BTreeMap;
 type Profile = Map<String, Value>;
 
 static HARNESS_SCHEMA: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-    serde_json::from_str(include_str!(
-        "../../../../web/src/ecpa/services/deepSeekHarnessSchema.json"
-    ))
-    .unwrap()
+    serde_json::from_str(include_str!("deepSeekHarnessSchema.json")).unwrap()
 });
 
 pub(crate) fn harness_fields(group: &str) -> impl Iterator<Item = &str> {
