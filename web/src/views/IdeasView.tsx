@@ -1,8 +1,16 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactElement,
+} from 'react';
 import {
   Archive,
   ArchiveRestore,
-  ArrowUpRight,
   ChevronDown,
   ChevronUp,
   ClipboardCopy,
@@ -18,67 +26,166 @@ import {
 } from '../assets/work-flow-action-icons';
 import { toast } from 'sonner';
 import { hubApi } from '../api/client';
-import { ProjectPortrait } from '../components/ProjectPortrait';
 import { IdeaStatusBadge } from '../components/StatusBadge';
 import { Button, IconButton, MorphButton } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
 import { FormField } from '../components/ui/FormField';
+import { ViewSkeleton } from '../components/ui/Skeleton';
 import { useCardStagger } from '../components/ui/motion';
 import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
-import type { IdeaDto, IdeaStatus, ProjectDto } from '../types/api';
+import {
+  IDEA_MAIN_DRAFT_KEY,
+  cancelPendingIdeaDelete,
+  clearIdeaDraft,
+  flushAllPendingIdeaDeletes,
+  getCachedIdeas,
+  getPendingIdeaDeleteIds,
+  loadIdeaDraft,
+  saveIdeaDraft,
+  scheduleDelayedIdeaDelete,
+  setCachedIdeas,
+  type ProjectSummary,
+} from '../lib/ideasDraft';
+import type { IdeaDto, IdeaStatus } from '../types/api';
 
-const IDEA_FILTER_KEYS: ('all' | IdeaStatus)[] = [
-  'all',
-  'inbox',
-  'incubated',
-  'archived',
-];
+export interface IdeasViewProps {
+  projects: ProjectSummary[];
+  onRefreshProjects: () => void;
+  initialProjectId?: string | null;
+  onClearInitialProject?: () => void;
+}
 
-interface IdeasViewProps {
-  ideas: IdeaDto[];
-  projects: ProjectDto[];
-  onRefresh: () => void;
-  onIncubated: (project: ProjectDto) => void;
-  onOpenProject: (project: ProjectDto) => void;
-  onNotice: (msg: string) => void;
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return target.isContentEditable;
+}
+
+function parseIdeaTitleAndBody(raw: string): { title: string; body: string } {
+  const lines = raw.split(/\r?\n/);
+  const firstLine = (lines[0] ?? '').trim();
+  const title = firstLine.length > 96 ? `${firstLine.slice(0, 96)}…` : firstLine || raw.slice(0, 96);
+  return { title, body: raw };
+}
+
+function parseTagsInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const token of raw.split(/[,\s]+/)) {
+    const cleaned = token.replace(/^#/, '').trim();
+    if (!cleaned || seen.has(cleaned.toLowerCase())) continue;
+    seen.add(cleaned.toLowerCase());
+    result.push(cleaned);
+  }
+  return result;
 }
 
 export function IdeasView({
-  ideas,
   projects,
-  onRefresh,
-  onIncubated,
-  onOpenProject,
-  onNotice,
-}: IdeasViewProps) {
+  onRefreshProjects,
+  initialProjectId,
+  onClearInitialProject,
+}: IdeasViewProps): ReactElement {
   const { tx, ideaStatusLabel } = useI18n();
-  const [content, setContent] = useState('');
-  const [selectedProjectId, setSelectedProjectId] = useState('');
+
+  const cachedOnMount = useMemo(() => getCachedIdeas(), []);
+  const draftOnMount = useMemo(() => loadIdeaDraft(IDEA_MAIN_DRAFT_KEY), []);
+
+  const [ideas, setIdeas] = useState<IdeaDto[]>(() => {
+    if (!cachedOnMount) return [];
+    const pending = getPendingIdeaDeleteIds();
+    return pending.size > 0
+      ? cachedOnMount.filter((item) => !pending.has(item.id))
+      : cachedOnMount;
+  });
+  const [initialLoading, setInitialLoading] = useState(() => cachedOnMount === null);
+
+  const [content, setContent] = useState(() => draftOnMount?.content ?? '');
+  const [selectedProjectId, setSelectedProjectId] = useState(
+    () => draftOnMount?.projectId ?? '',
+  );
+  const [draftSaved, setDraftSaved] = useState(() => Boolean(draftOnMount?.content));
   const [addStatus, setAddStatus] = useState<'idle' | 'loading' | 'success'>('idle');
 
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [statusFilter, setStatusFilter] = useState<'all' | IdeaStatus>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all'); // 'all' | 'general' | projectId
-  const [incubatingId, setIncubatingId] = useState<string | null>(null);
-  const [incubateBusyId, setIncubateBusyId] = useState<string | null>(null);
-  const [incName, setIncName] = useState('');
-  const [incPath, setIncPath] = useState('');
-  const [incNext, setIncNext] = useState('');
+
   const [editingTagsId, setEditingTagsId] = useState<string | null>(null);
   const [tagsDraft, setTagsDraft] = useState('');
-  const [savingTags, setSavingTags] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
 
   const captureInputRef = useRef<HTMLTextAreaElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const incNameInputRef = useRef<HTMLInputElement>(null);
   const tagsInputRef = useRef<HTMLInputElement>(null);
   const tagsTriggerIdRef = useRef<string | null>(null);
-  const { triggerError, clearError, fieldClass, errorMessage } = useFieldShake<'content' | 'incName'>();
   const listRef = useRef<HTMLDivElement>(null);
+  const seqRef = useRef(0);
+  const mountedRef = useRef(true);
+
+  const { triggerError, clearError, fieldClass, errorMessage } = useFieldShake<'content'>();
   useCardStagger(listRef, '.idea-card', `${statusFilter}-${projectFilter}`);
 
+  // Helper to update ideas state and SWR cache in lockstep
+  const updateIdeasState = useCallback(
+    (updater: (prev: IdeaDto[]) => IdeaDto[]) => {
+      setIdeas((prev) => {
+        const next = updater(prev);
+        setCachedIdeas(next);
+        return next;
+      });
+    },
+    [],
+  );
+
+  // Monotonic SWR fetch
+  const fetchIdeas = useCallback(async () => {
+    const reqSeq = ++seqRef.current;
+    try {
+      const remote = await hubApi.listIdeas();
+      if (!mountedRef.current || reqSeq !== seqRef.current) return;
+      const pending = getPendingIdeaDeleteIds();
+      const visible =
+        pending.size > 0 ? remote.filter((item) => !pending.has(item.id)) : remote;
+      setIdeas(visible);
+      setCachedIdeas(visible);
+    } catch (err) {
+      if (!mountedRef.current || reqSeq !== seqRef.current) return;
+      if (getCachedIdeas() === null) {
+        toast.error(
+          err instanceof Error ? err.message : tx('加载灵感失败', 'Failed to load ideas'),
+        );
+      }
+    } finally {
+      if (mountedRef.current && reqSeq === seqRef.current) {
+        setInitialLoading(false);
+      }
+    }
+  }, [tx]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void fetchIdeas();
+    return () => {
+      mountedRef.current = false;
+      flushAllPendingIdeaDeletes();
+    };
+  }, [fetchIdeas]);
+
+  // Apply deep-linked initialProjectId filter when navigated from Overview
+  useEffect(() => {
+    if (!initialProjectId) return;
+    setProjectFilter(initialProjectId);
+    if (!selectedProjectId) {
+      setSelectedProjectId(initialProjectId);
+    }
+    onClearInitialProject?.();
+  }, [initialProjectId, onClearInitialProject, selectedProjectId]);
+
+  // Keep selectedProjectId & projectFilter valid if projects list changes
   useEffect(() => {
     if (selectedProjectId && !projects.some((p) => p.id === selectedProjectId)) {
       setSelectedProjectId('');
@@ -95,9 +202,18 @@ export function IdeasView({
     }
   }, [projects, projectFilter]);
 
+  // Auto-save composer draft to localStorage
+  useEffect(() => {
+    const saved = saveIdeaDraft(IDEA_MAIN_DRAFT_KEY, {
+      content,
+      projectId: selectedProjectId,
+    });
+    setDraftSaved(saved && content.trim().length > 0);
+  }, [content, selectedProjectId]);
+
   useEffect(() => {
     if (addStatus !== 'success') return;
-    const t = window.setTimeout(() => setAddStatus('idle'), 1400);
+    const t = window.setTimeout(() => setAddStatus('idle'), 1200);
     return () => window.clearTimeout(t);
   }, [addStatus]);
 
@@ -110,17 +226,60 @@ export function IdeasView({
     }
   }, [editingTagsId]);
 
+  // Keyboard shortcuts: `/` focuses search, `Esc` closes tag editor or clears search
   useEffect(() => {
-    if (incubatingId) incNameInputRef.current?.focus();
-  }, [incubatingId]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && !isEditableElement(e.target)) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (editingTagsId) {
+          e.preventDefault();
+          setEditingTagsId(null);
+          return;
+        }
+        if (
+          search &&
+          (document.activeElement === searchInputRef.current || !isEditableElement(e.target))
+        ) {
+          e.preventDefault();
+          setSearch('');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingTagsId, search]);
 
   const projectById = useMemo(() => {
-    const map = new Map<string, ProjectDto>();
+    const map = new Map<string, ProjectSummary>();
     for (const p of projects) {
       map.set(p.id, p);
     }
     return map;
   }, [projects]);
+
+  const hasIncubated = useMemo(
+    () => ideas.some((item) => item.status === 'incubated'),
+    [ideas],
+  );
+
+  const filterKeys = useMemo<('all' | IdeaStatus)[]>(
+    () =>
+      hasIncubated
+        ? ['all', 'inbox', 'incubated', 'archived']
+        : ['all', 'inbox', 'archived'],
+    [hasIncubated],
+  );
+
+  useEffect(() => {
+    if (statusFilter === 'incubated' && !hasIncubated) {
+      setStatusFilter('all');
+    }
+  }, [hasIncubated, statusFilter]);
 
   const projectPillCounts = useMemo(() => {
     let generalCount = 0;
@@ -135,6 +294,41 @@ export function IdeasView({
     }
     return { generalCount, byProject };
   }, [ideas]);
+
+  const pillProjects = useMemo(() => {
+    const withIdeas = projects.filter((p) => (projectPillCounts.byProject.get(p.id) ?? 0) > 0);
+    const others = projects.filter((p) => (projectPillCounts.byProject.get(p.id) ?? 0) === 0);
+    const combined = [...withIdeas, ...others.slice(0, Math.max(0, 6 - withIdeas.length))];
+    return combined.sort(
+      (a, b) =>
+        (projectPillCounts.byProject.get(b.id) ?? 0) -
+        (projectPillCounts.byProject.get(a.id) ?? 0),
+    );
+  }, [projects, projectPillCounts.byProject]);
+
+  const filtered = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    return ideas.filter((idea) => {
+      if (statusFilter !== 'all' && idea.status !== statusFilter) return false;
+      if (projectFilter === 'general' && idea.project_id) return false;
+      if (
+        projectFilter !== 'all' &&
+        projectFilter !== 'general' &&
+        idea.project_id !== projectFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        idea.title.toLowerCase().includes(q) ||
+        idea.body.toLowerCase().includes(q) ||
+        (idea.project_name ?? '').toLowerCase().includes(q) ||
+        idea.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [deferredSearch, ideas, projectFilter, statusFilter]);
+
+  const hasActiveFilter = Boolean(search.trim()) || statusFilter !== 'all' || projectFilter !== 'all';
 
   const toggleExpanded = (ideaId: string) => {
     setExpandedIds((prev) => {
@@ -153,7 +347,7 @@ export function IdeasView({
     return title ? `${title}\n\n${body}` : body;
   };
 
-  const contextIdeaCopyText = (idea: IdeaDto, linkedProject: ProjectDto | null): string => {
+  const contextIdeaCopyText = (idea: IdeaDto, linkedProject: ProjectSummary | null): string => {
     const raw = rawIdeaCopyText(idea);
     const lines: string[] = [];
     const projName = linkedProject?.name || idea.project_name;
@@ -174,12 +368,22 @@ export function IdeasView({
         throw new Error('clipboard unavailable');
       }
       await navigator.clipboard.writeText(text);
-      onNotice(notice);
+      toast.success(notice);
     } catch {
       toast.error(tx('复制失败，请检查剪贴板权限', 'Clipboard copy failed'));
     }
   };
 
+  const handleClearDraft = () => {
+    setContent('');
+    setSelectedProjectId('');
+    clearIdeaDraft(IDEA_MAIN_DRAFT_KEY);
+    setDraftSaved(false);
+    clearError('content');
+    captureInputRef.current?.focus();
+  };
+
+  // Optimistic create (<16ms insert, reconcile server ID on resolve, rollback on error)
   const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
     if (addStatus === 'loading') return;
@@ -190,162 +394,267 @@ export function IdeasView({
       captureInputRef.current?.focus();
       return;
     }
-    setAddStatus('loading');
+
     clearError('content');
+    const linkedProject = selectedProjectId ? projectById.get(selectedProjectId) ?? null : null;
+    const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const nowIso = new Date().toISOString();
+    const { title, body } = parseIdeaTitleAndBody(trimmed);
+
+    const optimisticIdea: IdeaDto = {
+      id: tempId,
+      title,
+      body,
+      tags: [],
+      project_hint: linkedProject?.name ?? null,
+      project_id: selectedProjectId || null,
+      project_name: linkedProject?.name ?? null,
+      source: 'desktop',
+      source_device: null,
+      remote_seq: null,
+      status: 'inbox',
+      incubated_project_id: null,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+
+    const previousContent = content;
+    const previousProjectId = selectedProjectId;
+
+    // Instant optimistic insert
+    updateIdeasState((prev) => [optimisticIdea, ...prev]);
+    setContent('');
+    clearIdeaDraft(IDEA_MAIN_DRAFT_KEY);
+    setDraftSaved(false);
+    setAddStatus('loading');
+
     try {
-      const linkedProject = selectedProjectId ? projectById.get(selectedProjectId) : null;
-      await hubApi.createIdea({
+      const created = await hubApi.createIdea({
         content: trimmed,
-        project_id: selectedProjectId || null,
+        project_id: previousProjectId || null,
         project_hint: linkedProject?.name,
         source: 'desktop',
       });
-      setContent('');
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === tempId ? created : item)),
+      );
       setAddStatus('success');
-      onNotice(
+      toast.success(
         linkedProject
           ? tx(`已记入「${linkedProject.name}」`, `Added to "${linkedProject.name}"`)
           : tx('灵感已记录', 'Idea added'),
       );
-      onRefresh();
+      onRefreshProjects();
     } catch (err) {
+      if (!mountedRef.current) return;
+      // Rollback optimistic insert and restore user text
+      updateIdeasState((prev) => prev.filter((item) => item.id !== tempId));
+      setContent(previousContent);
+      setSelectedProjectId(previousProjectId);
       setAddStatus('idle');
-      toast.error(err instanceof Error ? err.message : tx('创建灵感失败', 'Failed to create idea'));
+      toast.error(
+        err instanceof Error ? err.message : tx('创建灵感失败', 'Failed to create idea'),
+      );
     }
   };
 
+  // Optimistic tag save with rollback on error
   const handleSaveTags = async (idea: IdeaDto, e: FormEvent) => {
     e.preventDefault();
-    if (savingTags) return;
-    setSavingTags(true);
+    if (idea.id.startsWith('temp-')) return;
+    const nextTags = parseTagsInput(tagsDraft);
+    const prevTags = idea.tags;
+
+    setEditingTagsId(null);
+    setTagsDraft('');
+    updateIdeasState((prev) =>
+      prev.map((item) => (item.id === idea.id ? { ...item, tags: nextTags } : item)),
+    );
+
     try {
-      const tags = tagsDraft
-        .split(/[,\s]+/)
-        .map((t) => t.replace(/^#/, '').trim())
-        .filter(Boolean);
-      await hubApi.updateIdea(idea.id, { tags });
-      setEditingTagsId(null);
-      setTagsDraft('');
-      onNotice(tx('标签已更新', 'Tags updated'));
-      onRefresh();
+      const updated = await hubApi.updateIdea(idea.id, { tags: nextTags });
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === idea.id ? updated : item)),
+      );
+      toast.success(tx('标签已更新', 'Tags updated'));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : tx('更新标签失败', 'Failed to update tags'));
-    } finally {
-      setSavingTags(false);
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === idea.id ? { ...item, tags: prevTags } : item)),
+      );
+      toast.error(
+        err instanceof Error ? err.message : tx('更新标签失败', 'Failed to update tags'),
+      );
     }
   };
 
-  const handleRebindProject = async (idea: IdeaDto, nextProjectId: string) => {
+  // Optimistic single-tag remove with rollback on error
+  const handleRemoveTag = async (idea: IdeaDto, tagToRemove: string) => {
+    if (idea.id.startsWith('temp-')) return;
+    const prevTags = idea.tags;
+    const nextTags = prevTags.filter((t) => t !== tagToRemove);
+
+    updateIdeasState((prev) =>
+      prev.map((item) => (item.id === idea.id ? { ...item, tags: nextTags } : item)),
+    );
+
     try {
-      await hubApi.updateIdea(idea.id, {
-        project_id: nextProjectId ? nextProjectId : null,
+      const updated = await hubApi.updateIdea(idea.id, { tags: nextTags });
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === idea.id ? updated : item)),
+      );
+    } catch (err) {
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === idea.id ? { ...item, tags: prevTags } : item)),
+      );
+      toast.error(
+        err instanceof Error ? err.message : tx('移除标签失败', 'Failed to remove tag'),
+      );
+    }
+  };
+
+  // Optimistic project rebind with rollback on error
+  const handleRebindProject = async (idea: IdeaDto, nextProjectId: string) => {
+    if (idea.id.startsWith('temp-')) return;
+    const prevProjectId = idea.project_id ?? null;
+    const prevProjectName = idea.project_name ?? null;
+    const target = nextProjectId ? projectById.get(nextProjectId) ?? null : null;
+
+    updateIdeasState((prev) =>
+      prev.map((item) =>
+        item.id === idea.id
+          ? {
+              ...item,
+              project_id: nextProjectId || null,
+              project_name: target?.name ?? null,
+            }
+          : item,
+      ),
+    );
+
+    try {
+      const updated = await hubApi.updateIdea(idea.id, {
+        project_id: nextProjectId || null,
       });
-      const target = nextProjectId ? projectById.get(nextProjectId) : null;
-      onNotice(
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === idea.id ? updated : item)),
+      );
+      toast.success(
         target
-          ? tx(`已关联到「${target.name}」`, `Linked to "${target.name}"`)
+          ? tx(`已关联「${target.name}」`, `Linked to "${target.name}"`)
           : tx('已设为通用灵感', 'Set to General'),
       );
-      onRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : tx('关联项目失败', 'Failed to link project'));
-    }
-  };
-
-  const handleIncubate = async (idea: IdeaDto, e?: FormEvent): Promise<boolean> => {
-    e?.preventDefault();
-    if (incubateBusyId === idea.id) return false;
-    const trimmedName = incName.trim();
-    if (!trimmedName) {
-      const msg = tx('请输入孵化项目名称', 'Project name is required');
-      triggerError('incName', msg);
-      incNameInputRef.current?.focus();
-      return false;
-    }
-    setIncubateBusyId(idea.id);
-    clearError('incName');
-    try {
-      const res = await hubApi.incubateIdea(idea.id, {
-        name: trimmedName,
-        local_path: incPath.trim() || undefined,
-        next_action: incNext.trim() || undefined,
-        initial_status: 'in_progress',
-      });
-      setIncubatingId(null);
-      setIncName('');
-      setIncPath('');
-      setIncNext('');
-      onNotice(tx(`已孵化项目「${res.project.name}」`, `Incubated "${res.project.name}"`));
-      onRefresh();
-      onIncubated(res.project);
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : tx('孵化失败', 'Incubation failed');
-      triggerError('incName', msg);
-      incNameInputRef.current?.focus();
-      return false;
-    } finally {
-      setIncubateBusyId(null);
-    }
-  };
-
-  const handleArchive = async (idea: IdeaDto) => {
-    try {
-      const nextStatus: IdeaStatus =
-        idea.status === 'archived' ? 'inbox' : 'archived';
-      await hubApi.updateIdea(idea.id, { status: nextStatus });
-      onNotice(
-        nextStatus === 'archived'
-          ? tx('灵感已归档', 'Idea archived')
-          : tx('已恢复到待处理', 'Restored to inbox'),
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) =>
+          item.id === idea.id
+            ? { ...item, project_id: prevProjectId, project_name: prevProjectName }
+            : item,
+        ),
       );
-      onRefresh();
+      toast.error(
+        err instanceof Error ? err.message : tx('关联项目失败', 'Failed to link project'),
+      );
+    }
+  };
+
+  // Optimistic archive / restore with rollback on error
+  const handleArchive = async (idea: IdeaDto) => {
+    if (idea.id.startsWith('temp-')) return;
+    const prevStatus = idea.status;
+    const nextStatus: IdeaStatus = prevStatus === 'archived' ? 'inbox' : 'archived';
+
+    updateIdeasState((prev) =>
+      prev.map((item) => (item.id === idea.id ? { ...item, status: nextStatus } : item)),
+    );
+
+    try {
+      const updated = await hubApi.updateIdea(idea.id, { status: nextStatus });
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === idea.id ? updated : item)),
+      );
+      toast.success(
+        nextStatus === 'archived'
+          ? tx('已归档', 'Archived')
+          : tx('已恢复', 'Restored'),
+      );
     } catch (err) {
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === idea.id ? { ...item, status: prevStatus } : item)),
+      );
       toast.error(err instanceof Error ? err.message : tx('更新失败', 'Update failed'));
     }
   };
 
-  const handleDelete = async (idea: IdeaDto) => {
-    try {
-      await hubApi.deleteIdea(idea.id);
-      onNotice(tx('灵感已删除', 'Idea deleted'));
-      onRefresh();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : tx('删除失败', 'Delete failed'));
+  // Optimistic delete with 5s Undo toast (no blocking confirm())
+  const handleDelete = (idea: IdeaDto) => {
+    if (idea.id.startsWith('temp-')) return;
+    const originalIndex = ideas.findIndex((item) => item.id === idea.id);
+    if (originalIndex === -1) return;
+
+    if (editingTagsId === idea.id) {
+      setEditingTagsId(null);
     }
+
+    updateIdeasState((prev) => prev.filter((item) => item.id !== idea.id));
+
+    scheduleDelayedIdeaDelete(
+      idea,
+      async (ideaId) => {
+        try {
+          await hubApi.deleteIdea(ideaId);
+          onRefreshProjects();
+        } catch (err) {
+          if (!mountedRef.current) return;
+          updateIdeasState((prev) => {
+            if (prev.some((i) => i.id === idea.id)) return prev;
+            const next = [...prev];
+            next.splice(Math.min(originalIndex, next.length), 0, idea);
+            return next;
+          });
+          toast.error(
+            err instanceof Error ? err.message : tx('删除失败，已恢复', 'Delete failed; restored'),
+          );
+        }
+      },
+      5000,
+    );
+
+    toast(tx('灵感已删除', 'Idea deleted'), {
+      duration: 5000,
+      action: {
+        label: tx('撤销', 'Undo'),
+        onClick: () => {
+          const restored = cancelPendingIdeaDelete(idea.id);
+          if (!restored) return;
+          updateIdeasState((prev) => {
+            if (prev.some((i) => i.id === restored.id)) return prev;
+            const next = [...prev];
+            next.splice(Math.min(originalIndex, next.length), 0, restored);
+            return next;
+          });
+          toast.success(tx('已撤销删除', 'Restored'));
+        },
+      },
+    });
   };
 
-  const filtered = ideas.filter((idea) => {
-    if (statusFilter !== 'all' && idea.status !== statusFilter) return false;
-    if (projectFilter === 'general' && idea.project_id) return false;
-    if (
-      projectFilter !== 'all' &&
-      projectFilter !== 'general' &&
-      idea.project_id !== projectFilter
-    ) {
-      return false;
-    }
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
+  if (initialLoading) {
     return (
-      idea.title.toLowerCase().includes(q) ||
-      idea.body.toLowerCase().includes(q) ||
-      (idea.project_name ?? '').toLowerCase().includes(q) ||
-      idea.tags.some((t) => t.toLowerCase().includes(q))
+      <ViewSkeleton
+        variant="ideas"
+        label={tx('正在加载灵感…', 'Loading ideas...')}
+      />
     );
-  });
-
-  // Keep project filter bar focused on projects with ideas (+ a few active projects) so it never bloats into 2+ rows of `0` pills
-  const pillProjects = useMemo(() => {
-    const withIdeas = projects.filter((p) => (projectPillCounts.byProject.get(p.id) ?? 0) > 0);
-    const others = projects.filter((p) => (projectPillCounts.byProject.get(p.id) ?? 0) === 0);
-    const combined = [...withIdeas, ...others.slice(0, Math.max(0, 6 - withIdeas.length))];
-    return combined.sort(
-      (a, b) =>
-        (projectPillCounts.byProject.get(b.id) ?? 0) -
-        (projectPillCounts.byProject.get(a.id) ?? 0),
-    );
-  }, [projects, projectPillCounts.byProject]);
+  }
 
   return (
     <div className="space-y-6">
@@ -360,6 +669,7 @@ export function IdeasView({
         </div>
       </div>
 
+      {/* Local-first quick capture composer */}
       <form
         noValidate
         data-testid="ideas-quick-capture"
@@ -379,50 +689,83 @@ export function IdeasView({
                 clearError('content');
               }}
               onKeyDown={(e) => {
-                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && addStatus !== 'loading') {
+                if (
+                  (e.ctrlKey || e.metaKey) &&
+                  e.key === 'Enter' &&
+                  addStatus !== 'loading' &&
+                  !e.nativeEvent.isComposing
+                ) {
                   e.preventDefault();
                   e.currentTarget.form?.requestSubmit();
                 }
               }}
-              placeholder={tx('写下你的灵感…', 'Write your idea...')}
+              placeholder={tx(
+                '写下你的灵感… (Ctrl+Enter 提交，按 / 快速搜索)',
+                'Write your idea... (Ctrl+Enter to add, / to search)',
+              )}
               className={fieldClass('content', 'wf-input')}
             />
           )}
         </FormField>
 
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="wf-field-icon w-full sm:max-w-xs">
-            <FolderKanban />
-            <select
-              data-testid="idea-project-select"
-              aria-label={tx('关联项目', 'Project')}
-              value={selectedProjectId}
-              onChange={(e) => setSelectedProjectId(e.target.value)}
-              className="wf-input"
-            >
-              <option value="">{tx('通用（不绑定具体项目）', 'General (Unlinked)')}</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+            <div className="wf-field-icon w-full sm:max-w-xs">
+              <FolderKanban />
+              <select
+                data-testid="idea-project-select"
+                aria-label={tx('关联项目', 'Project')}
+                value={selectedProjectId}
+                onChange={(e) => setSelectedProjectId(e.target.value)}
+                className="wf-input"
+              >
+                <option value="">{tx('通用（不绑定具体项目）', 'General (Unlinked)')}</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {draftSaved && (
+              <span
+                data-testid="idea-draft-saved-badge"
+                className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[11.5px] font-medium text-[#64748B]"
+              >
+                {tx('草稿已保存', 'Draft saved')}
+              </span>
+            )}
           </div>
-          <MorphButton
-            type="submit"
-            data-testid="idea-submit-btn"
-            variant="primary"
-            size="md"
-            status={addStatus}
-            disabled={addStatus === 'loading'}
-            idleLabel={tx('记灵感', 'Add Idea')}
-            loadingLabel={tx('保存中…', 'Saving...')}
-            successLabel={tx('已记录', 'Saved')}
-            idleIcon={<Plus className="h-3.5 w-3.5" />}
-          />
+
+          <div className="flex items-center gap-2">
+            {(content.length > 0 || selectedProjectId.length > 0) && (
+              <Button
+                type="button"
+                data-testid="idea-clear-draft-btn"
+                variant="ghost"
+                size="sm"
+                onClick={handleClearDraft}
+              >
+                {tx('清空', 'Clear')}
+              </Button>
+            )}
+            <MorphButton
+              type="submit"
+              data-testid="idea-submit-btn"
+              variant="primary"
+              size="md"
+              status={addStatus}
+              disabled={addStatus === 'loading'}
+              idleLabel={tx('记灵感', 'Add Idea')}
+              loadingLabel={tx('保存中…', 'Saving...')}
+              successLabel={tx('已记录', 'Saved')}
+              idleIcon={<Plus className="h-3.5 w-3.5" />}
+            />
+          </div>
         </div>
       </form>
 
+      {/* Project Filter Pills */}
       <div
         data-testid="idea-project-filter"
         role="group"
@@ -471,6 +814,7 @@ export function IdeasView({
         })}
       </div>
 
+      {/* Search & Status Filter */}
       <div className="flex flex-wrap items-center gap-3">
         <div className="flex min-w-0 w-full items-center gap-1.5 sm:max-w-xs">
           <div className="wf-field-icon min-w-0 flex-1">
@@ -479,10 +823,11 @@ export function IdeasView({
               ref={searchInputRef}
               type="text"
               role="searchbox"
+              data-testid="idea-search-input"
               aria-label={tx('搜索灵感', 'Search ideas')}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder={tx('搜索灵感…', 'Search ideas...')}
+              placeholder={tx('搜索灵感… (按 / 聚焦)', 'Search ideas... (press /)')}
               className="wf-input"
             />
           </div>
@@ -504,7 +849,7 @@ export function IdeasView({
           aria-label={tx('状态筛选', 'Status filter')}
           className="flex flex-wrap items-center gap-1 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
         >
-          {IDEA_FILTER_KEYS.map((key) => (
+          {filterKeys.map((key) => (
             <Button
               key={key}
               size="xs"
@@ -519,23 +864,53 @@ export function IdeasView({
       </div>
 
       {/* Idea List */}
-      <div ref={listRef} className="grid grid-cols-1 gap-3 2xl:grid-cols-2 items-start">
+      <div ref={listRef} className="grid grid-cols-1 items-start gap-3 2xl:grid-cols-2">
         {filtered.length === 0 ? (
-          <div className="surface-card col-span-full rounded-2xl">
+          <div className="surface-card col-span-full flex flex-col items-center rounded-2xl pb-5">
             <EmptyState
               icon={<Lightbulb size={18} />}
-              title={ideas.length ? tx('暂无匹配的灵感', 'No matching ideas') : tx('还没有灵感', 'No ideas yet')}
-              description={ideas.length
-                ? tx('试试其他关键词或筛选条件。', 'Try another search or filter.')
-                : tx('在上方写下第一条灵感。', 'Write your first idea above.')}
+              title={
+                ideas.length
+                  ? tx('暂无匹配的灵感', 'No matching ideas')
+                  : tx('还没有灵感', 'No ideas yet')
+              }
+              description={
+                ideas.length
+                  ? tx('试试其他关键词或重置筛选条件。', 'Try another keyword or reset filters.')
+                  : tx('在上方写下第一条灵感，支持草稿自动保存。', 'Capture your first idea above with automatic draft saving.')
+              }
             />
+            {hasActiveFilter ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSearch('');
+                  setStatusFilter('all');
+                  setProjectFilter('all');
+                }}
+              >
+                {tx('重置筛选', 'Reset Filters')}
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                leadingIcon={<Plus className="h-3.5 w-3.5" />}
+                onClick={() => captureInputRef.current?.focus()}
+              >
+                {tx('记灵感', 'Add Idea')}
+              </Button>
+            )}
           </div>
         ) : (
           filtered.map((idea) => {
-            const isIncOpen = incubatingId === idea.id;
+            const isTemp = idea.id.startsWith('temp-');
             const isEditingTags = editingTagsId === idea.id;
             const isResolved = idea.status === 'incubated' || idea.status === 'archived';
-            const linkedProject = idea.project_id ? projectById.get(idea.project_id) ?? null : null;
+            const linkedProject = idea.project_id
+              ? projectById.get(idea.project_id) ?? null
+              : null;
             const linkedName = linkedProject?.name ?? idea.project_name ?? null;
             const trimmedBody = idea.body.trim();
             const showBody = trimmedBody.length > 0 && trimmedBody !== idea.title.trim();
@@ -553,6 +928,7 @@ export function IdeasView({
             return (
               <article
                 key={idea.id}
+                data-testid={`idea-card-${idea.id}`}
                 className="idea-card surface-card card-interactive relative overflow-hidden rounded-2xl px-5 py-4 space-y-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -568,26 +944,11 @@ export function IdeasView({
                         </span>
                       </h2>
 
-                      {linkedProject ? (
-                        <Button
-                          size="xs"
-                          variant="subtle"
-                          title={linkedProject.name}
-                          onClick={() => onOpenProject(linkedProject)}
+                      {linkedName ? (
+                        <span
+                          title={linkedName}
+                          className="inline-flex max-w-[160px] items-center gap-1 truncate rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[12px] font-semibold text-[#1D4ED8]"
                         >
-                          <ProjectPortrait
-                            name={linkedProject.name}
-                            slug={linkedProject.slug}
-                            status={linkedProject.status}
-                            size="xs"
-                            className="!h-4 !w-4 !rounded-full"
-                          />
-                          <span className="max-w-[140px] truncate">
-                            {linkedProject.name}
-                          </span>
-                        </Button>
-                      ) : linkedName ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[12px] font-semibold text-[#1D4ED8]">
                           {linkedName}
                         </span>
                       ) : (
@@ -599,17 +960,22 @@ export function IdeasView({
                       <IdeaStatusBadge status={idea.status} />
                     </div>
 
-                    {showBody && (
-                      isExpanded ? (
-                        <div id={`idea-body-${idea.id}`} className="rounded-xl border border-[#E2E8F0] bg-[#FAFBFD] px-3 py-2 text-[13.5px] leading-[1.6] text-[#334155] whitespace-pre-wrap break-words">
+                    {showBody &&
+                      (isExpanded ? (
+                        <div
+                          id={`idea-body-${idea.id}`}
+                          className="rounded-xl border border-[#E2E8F0] bg-[#FAFBFD] px-3 py-2 text-[13.5px] leading-[1.6] text-[#334155] whitespace-pre-wrap break-words"
+                        >
                           {trimmedBody}
                         </div>
                       ) : (
-                        <p id={`idea-body-${idea.id}`} className="text-[13.5px] leading-[1.6] text-[#475569] break-words">
+                        <p
+                          id={`idea-body-${idea.id}`}
+                          className="text-[13.5px] leading-[1.6] text-[#475569] break-words"
+                        >
                           {previewBody}
                         </p>
-                      )
-                    )}
+                      ))}
 
                     <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[12px] font-medium text-[#6D28D9]">
                       <Button
@@ -620,11 +986,11 @@ export function IdeasView({
                         onClick={() =>
                           void handleCopyIdea(
                             rawIdeaCopyText(idea),
-                            tx('已复制灵感原文', 'Copied raw idea'),
+                            tx('已复制灵感', 'Copied idea'),
                           )
                         }
                       >
-                        {tx('复制原文', 'Copy Raw')}
+                        {tx('复制', 'Copy')}
                       </Button>
                       <Button
                         size="xs"
@@ -634,7 +1000,7 @@ export function IdeasView({
                         onClick={() =>
                           void handleCopyIdea(
                             contextIdeaCopyText(idea, linkedProject),
-                            tx('已连同项目背景复制', 'Copied with context'),
+                            tx('已带背景复制', 'Copied with context'),
                           )
                         }
                       >
@@ -656,9 +1022,19 @@ export function IdeasView({
                       {idea.tags.map((tag) => (
                         <span
                           key={tag}
-                          className="rounded-md bg-[#F5F3FF] px-2 py-0.5 border border-[#DDD6FE]"
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#DDD6FE] bg-[#F5F3FF] px-2 py-0.5 text-[12px] text-[#6D28D9]"
                         >
-                          #{tag}
+                          <span>#{tag}</span>
+                          {!isTemp && (
+                            <button
+                              type="button"
+                              aria-label={tx(`移除标签 ${tag}`, `Remove tag ${tag}`)}
+                              onClick={() => void handleRemoveTag(idea, tag)}
+                              className="rounded p-0.5 text-[#7C3AED]/70 hover:bg-[#EDE9FE] hover:text-[#5B21B6]"
+                            >
+                              <X className="h-2.5 w-2.5" />
+                            </button>
+                          )}
                         </span>
                       ))}
                       {isEditingTags ? (
@@ -676,12 +1052,7 @@ export function IdeasView({
                             placeholder="#perf #ui"
                             className="wf-input w-36"
                           />
-                          <Button
-                            type="submit"
-                            variant="primary"
-                            size="xs"
-                            loading={savingTags}
-                          >
+                          <Button type="submit" variant="primary" size="xs">
                             {tx('保存', 'Save')}
                           </Button>
                           <Button
@@ -697,6 +1068,7 @@ export function IdeasView({
                         <Button
                           size="xs"
                           variant="ghost"
+                          disabled={isTemp}
                           leadingIcon={<Tag />}
                           id={`idea-tags-toggle-${idea.id}`}
                           onClick={(event) => {
@@ -711,15 +1083,16 @@ export function IdeasView({
                     </div>
                   </div>
 
-                  {/* Right actions: re-bind project + incubate + archive + delete */}
+                  {/* Right actions: re-bind project + archive/restore + delete */}
                   <div className="flex w-full min-w-0 flex-wrap items-center gap-2 lg:w-auto">
                     <select
                       aria-label={tx('关联项目', 'Project')}
+                      disabled={isTemp}
                       value={idea.project_id ?? ''}
                       onChange={(e) => void handleRebindProject(idea, e.target.value)}
-                      className="wf-input w-full sm:w-48"
+                      className="wf-input w-full sm:w-44"
                     >
-                      <option value="">{tx('通用（不绑定具体项目）', 'General (Unlinked)')}</option>
+                      <option value="">{tx('通用（不绑定）', 'General (Unlinked)')}</option>
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
@@ -727,33 +1100,10 @@ export function IdeasView({
                       ))}
                     </select>
 
-                    {!idea.project_id && idea.status !== 'incubated' && (
-                      <Button
-                        variant="primary"
-                        size="xs"
-                        aria-expanded={isIncOpen}
-                        aria-controls={isIncOpen ? `idea-incubate-${idea.id}` : undefined}
-                        title={tx('将这条灵感正式转为可追踪的项目', 'Convert this idea into a tracked project')}
-                        leadingIcon={<ArrowUpRight className="h-3 w-3" />}
-                        onClick={() => {
-                          clearError('incName');
-                          if (isIncOpen) {
-                            setIncubatingId(null);
-                          } else {
-                            setIncubatingId(idea.id);
-                            setIncName(idea.title);
-                            setIncPath('');
-                            setIncNext('');
-                          }
-                        }}
-                      >
-                        {tx('转为项目', 'Incubate')}
-                      </Button>
-                    )}
-
                     <Button
                       variant="secondary"
                       size="xs"
+                      disabled={isTemp}
                       leadingIcon={<ArchiveIcon />}
                       onClick={() => void handleArchive(idea)}
                     >
@@ -765,79 +1115,15 @@ export function IdeasView({
                     <Button
                       variant="danger"
                       size="xs"
+                      disabled={isTemp}
+                      data-testid={`idea-delete-${idea.id}`}
                       leadingIcon={<Trash2 className="h-3 w-3" />}
-                      onClick={() => void handleDelete(idea)}
+                      onClick={() => handleDelete(idea)}
                     >
                       {tx('删除', 'Delete')}
                     </Button>
                   </div>
                 </div>
-
-                {isIncOpen && (
-                  <form
-                    noValidate
-                    id={`idea-incubate-${idea.id}`}
-                    onSubmit={(e) => void handleIncubate(idea, e)}
-                    className="panel-enter grid grid-cols-1 items-start gap-3 border-t border-[#EEF2F7] pt-3.5 lg:grid-cols-12"
-                  >
-                    <div className="min-w-0 lg:col-span-4">
-                      <FormField label={tx('项目名称', 'Project name')} error={errorMessage('incName')}>
-                        {(attrs) => (
-                          <input
-                            {...attrs}
-                            ref={incNameInputRef}
-                            type="text"
-                            data-testid={`incubate-name-input-${idea.id}`}
-                            value={incName}
-                            onChange={(e) => {
-                              setIncName(e.target.value);
-                              clearError('incName');
-                            }}
-                            className={fieldClass('incName', 'wf-input')}
-                          />
-                        )}
-                      </FormField>
-                    </div>
-                    <div className="min-w-0 lg:col-span-3">
-                      <FormField label={tx('本地路径', 'Local path')}>
-                        {(attrs) => (
-                          <input
-                            {...attrs}
-                            type="text"
-                            value={incPath}
-                            onChange={(e) => setIncPath(e.target.value)}
-                            className="wf-input"
-                          />
-                        )}
-                      </FormField>
-                    </div>
-                    <div className="min-w-0 lg:col-span-3">
-                      <FormField label={tx('下一步', 'Next action')}>
-                        {(attrs) => (
-                          <input
-                            {...attrs}
-                            type="text"
-                            value={incNext}
-                            onChange={(e) => setIncNext(e.target.value)}
-                            className="wf-input"
-                          />
-                        )}
-                      </FormField>
-                    </div>
-                    <MorphButton
-                      type="submit"
-                      data-testid={`incubate-submit-btn-${idea.id}`}
-                      variant="primary"
-                      size="md"
-                      className="justify-self-start lg:col-span-2 lg:mt-[25px] lg:justify-self-stretch"
-                      status={incubateBusyId === idea.id ? 'loading' : 'idle'}
-                      disabled={incubateBusyId === idea.id}
-                      idleLabel={tx('确认转入', 'Confirm')}
-                      loadingLabel={tx('创建中…', 'Working...')}
-                      successLabel={tx('已转入', 'Done')}
-                    />
-                  </form>
-                )}
               </article>
             );
           })
@@ -846,3 +1132,5 @@ export function IdeasView({
     </div>
   );
 }
+
+export default IdeasView;
