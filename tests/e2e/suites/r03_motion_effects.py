@@ -97,21 +97,21 @@ def t2_r03_03(ctx: TestContext) -> None:
 
 
 def t2_r03_04(ctx: TestContext) -> None:
-    """M3 packages (konva, shifty) present in package.json, pnpm-lock.yaml & vite manualChunks."""
+    """Motion/visual libraries (motion, animejs, shifty, lottie-web) present in package.json, pnpm-lock.yaml & vite manualChunks."""
     web_dir = ctx.config.repo_root / "web"
     pkg = json.loads((web_dir / "package.json").read_text(encoding="utf-8"))
     deps = pkg.get("dependencies", {})
-    for name in ("konva", "shifty"):
-        assert name in deps, f"web/package.json dependencies missing M3 library {name!r}"
+    for name in ("motion", "animejs", "shifty", "lottie-web"):
+        assert name in deps, f"web/package.json dependencies missing motion/visual library {name!r}"
 
     lock_txt = (web_dir / "pnpm-lock.yaml").read_text(encoding="utf-8")
-    for name in ("konva", "shifty"):
+    for name in ("motion", "animejs", "shifty", "lottie-web"):
         assert f"{name}:" in lock_txt or f"/{name}@" in lock_txt or f"'{name}'" in lock_txt, (
             f"web/pnpm-lock.yaml missing lock entry for {name!r} (frozen-lockfile parity)"
         )
 
     vite_txt = (web_dir / "vite.config.ts").read_text(encoding="utf-8")
-    for name in ("konva", "shifty"):
+    for name in ("motion", "animejs", "shifty", "lottie-web"):
         assert name in vite_txt, f"web/vite.config.ts manualChunks missing chunk-split for {name!r}"
 
 

@@ -327,12 +327,12 @@ def t1_r02_04(ctx: TestContext) -> None:
 
 
 def t1_r02_05(ctx: TestContext) -> None:
-    """Zero broken <img>/empty <svg>, zero icon/text overlap, and BrandIcon covers all 5 new providers."""
-    brand_tsx = (ctx.config.repo_root / "web" / "src" / "ecpa" / "components" / "BrandIcon.tsx").read_text(
+    """Zero broken <img>/empty <svg>, zero icon/text overlap, and navigation icons cover all 5 tabs."""
+    nav_tsx = (ctx.config.repo_root / "web" / "src" / "assets" / "work-flow-navigation.tsx").read_text(
         encoding="utf-8"
     )
-    for provider_asset in ("grok.svg", "openclaw.svg", "hermes.png", "workbuddy.png", "zai.svg"):
-        assert provider_asset in brand_tsx, f"BrandIcon.tsx missing provider asset import {provider_asset}"
+    for nav_key in ("overview", "ideas", "workflows", "skills", "connections"):
+        assert nav_key in nav_tsx, f"work-flow-navigation.tsx missing nav icon key {nav_key!r}"
 
     hub_url = _seed_project(ctx)
     rep = run_ui_smoke(ctx, hub_url, "icons-brand-audit", timeout_s=120.0)
@@ -350,41 +350,33 @@ def t2_r02_01(ctx: TestContext) -> None:
 
 
 def t2_r02_02(ctx: TestContext) -> None:
-    """All provider/client icons & OSS SVG icons have valid headers/shapes and zero external http(s) fetches."""
+    """All OSS SVG icons & Work Flow /icon.svg have valid headers/shapes and zero external http(s) fetches."""
     root = ctx.config.repo_root
     oss_dir = root / "web" / "src" / "assets" / "oss-icons"
     assert oss_dir.is_dir(), f"Missing OSS icons directory: {oss_dir}"
-    icon_dirs = [root / "web" / "src" / "ecpa" / "assets" / "icons", oss_dir]
 
-    total_checked = 0
+    svg_files = sorted(p for p in oss_dir.iterdir() if p.is_file() and p.suffix.lower() == ".svg")
+    brand_svg = root / "web" / "public" / "icon.svg"
+    assert brand_svg.is_file(), f"Missing brand icon: {brand_svg}"
+    svg_files.append(brand_svg)
+
     oss_svg_checked = 0
-    for idir in icon_dirs:
-        assert idir.is_dir(), f"Missing icon directory: {idir}"
-        for fpath in sorted(idir.iterdir()):
-            if not fpath.is_file():
-                continue
-            ext = fpath.suffix.lower()
-            if ext == ".svg":
-                txt = fpath.read_text(encoding="utf-8")
-                non_ns = re.sub(
-                    r'xmlns(?::\w+)?=["\']https?://www\.w3\.org/[^"\']+["\']',
-                    "",
-                    txt,
-                )
-                assert "http://" not in non_ns and "https://" not in non_ns, (
-                    f"Unexpected external URL inside SVG icon {fpath}"
-                )
-                tree = ET.fromstring(txt)
-                assert tree.tag.endswith("svg"), f"Invalid root tag in {fpath}"
-                total_checked += 1
-                if idir == oss_dir:
-                    oss_svg_checked += 1
-            elif ext == ".png":
-                w, h, _px = _decode_png_rgba(fpath.read_bytes())
-                assert w > 0 and h > 0, f"Zero-dim PNG {fpath}"
-                total_checked += 1
-    assert oss_svg_checked >= 1, f"Expected >= 1 valid .svg icon in {oss_dir}, found {oss_svg_checked}"
-    assert total_checked >= 24, f"Expected >= 24 provider/OSS icons, found {total_checked}"
+    for fpath in svg_files:
+        txt = fpath.read_text(encoding="utf-8")
+        non_ns = re.sub(
+            r'xmlns(?::\w+)?=["\']https?://www\.w3\.org/[^"\']+["\']',
+            "",
+            txt,
+        )
+        assert "http://" not in non_ns and "https://" not in non_ns, (
+            f"Unexpected external URL inside SVG icon {fpath}"
+        )
+        tree = ET.fromstring(txt)
+        assert tree.tag.endswith("svg"), f"Invalid root tag in {fpath}"
+        if fpath.parent == oss_dir:
+            oss_svg_checked += 1
+
+    assert oss_svg_checked >= 10, f"Expected >= 10 valid .svg icons in {oss_dir}, found {oss_svg_checked}"
 
 
 def t2_r02_03(ctx: TestContext) -> None:
@@ -425,14 +417,13 @@ def t2_r02_04(ctx: TestContext) -> None:
 
 
 def t2_r02_05(ctx: TestContext) -> None:
-    """Dark/light theme-switch icon visibility & BrandIcon.tsx pattern coverage boundary."""
-    brand_tsx = (ctx.config.repo_root / "web" / "src" / "ecpa" / "components" / "BrandIcon.tsx").read_text(
+    """Action/navigation icon coverage & zero external asset requests across all 5 streamlined tabs."""
+    action_tsx = (ctx.config.repo_root / "web" / "src" / "assets" / "work-flow-action-icons.tsx").read_text(
         encoding="utf-8"
     )
-    for token in ("grok", "openclaw", "hermes", "workbuddy", "zai", "Boxes"):
-        assert re.search(token, brand_tsx, re.IGNORECASE), (
-            f"BrandIcon.tsx missing pattern/fallback token {token!r}"
-        )
+    assert "export" in action_tsx and "<svg" in action_tsx.lower(), (
+        "work-flow-action-icons.tsx must export crisp inline SVG icons"
+    )
     hub_url = _seed_project(ctx)
     rep = run_ui_smoke(ctx, hub_url, "icons-brand-audit", timeout_s=120.0)
     acts = rep.get("actions", {})

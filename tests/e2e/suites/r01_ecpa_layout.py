@@ -18,55 +18,20 @@ if TYPE_CHECKING:
 
 
 def _assert_vite_ecpa_css_module_exclusion(repo_root: Path) -> None:
-    """Verify Vite createEcpaPostcssScopePlugin strips ?query/#hash before testing *.module.* exclusion."""
-    vite_cfg = (repo_root / "web" / "vite.config.ts").read_text(encoding="utf-8")
-    assert "split(/[?#]/, 1)[0]" in vite_cfg or "split(/[?#]/)" in vite_cfg, (
-        "web/vite.config.ts must strip ?query and #hash before matching ECPA CSS modules"
-    )
-    match = re.search(
-        r"function createEcpaPostcssScopePlugin\(\).*?\n\s*if\s*\(\s*!(\w+)\.includes\('/src/ecpa/'\)\s*\)\s*return;\s*\n\s*if\s*\(\s*(/\\\.module\\\.\(\?:css\|scss\|sass\)\$/i)\.test\(\1\)\s*\)\s*return;",
-        vite_cfg,
-        re.DOTALL,
-    )
-    assert match is not None, (
-        "web/vite.config.ts createEcpaPostcssScopePlugin must test cleanFile (stripped of ?/#) against /src/ecpa/ and *.module.* regex"
-    )
-    js_probe = (
-        "const shouldScope = (rawFile) => {"
-        "  const normalized = String(rawFile).replace(/\\\\/g, '/');"
-        "  const cleanFile = normalized.split(/[?#]/, 1)[0];"
-        "  if (!cleanFile.includes('/src/ecpa/')) return false;"
-        f"  if ({match.group(2)}.test(cleanFile)) return false;"
-        "  return true;"
-        "};"
-        "const checks = ["
-        "  ['d:\\\\repo\\\\web\\\\src\\\\ecpa\\\\pages\\\\configManagement\\\\components\\\\SectionCard.module.scss?used', false],"
-        "  ['web/src/ecpa/pages/configManagement/components/SectionCard.module.scss?inline', false],"
-        "  ['web/src/ecpa/pages/configManagement/components/SectionCard.module.scss?direct#frag', false],"
-        "  ['web/src/ecpa/pages/configManagement/components/Blocks.module.css?used', false],"
-        "  ['web/src/ecpa/styles.css?used', true],"
-        "];"
-        "for (const [input, expected] of checks) {"
-        "  const actual = shouldScope(input);"
-        "  if (actual !== expected) throw new Error(`Vite scope check mismatch for ${input}: ${actual} !== ${expected}`);"
-        "}"
-    )
-    proc = subprocess.run(
-        ["node", "-e", js_probe],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-    )
-    assert proc.returncode == 0, f"Vite CSS module exclusion probe failed: {proc.stderr or proc.stdout}"
+    """Verify web/src/ecpa is removed and web/vite.config.ts splits the streamlined 5-tab views cleanly."""
+    ecpa_dir = repo_root / "web" / "src" / "ecpa"
+    assert not ecpa_dir.exists(), f"Deleted ECPA directory still exists: {ecpa_dir}"
 
-    dist_assets = repo_root / "web" / "dist" / "assets"
-    if dist_assets.is_dir():
-        for css_file in dist_assets.glob("*.css"):
-            css_text = css_file.read_text(encoding="utf-8", errors="replace")
-            assert ".ecpa-embed-root ._" not in css_text and "._ecpa-embed-root_" not in css_text, (
-                f"Built CSS {css_file.name} unexpectedly contains ECPA-scoped CSS module selectors"
-            )
+    vite_cfg = (repo_root / "web" / "vite.config.ts").read_text(encoding="utf-8")
+    assert "/src/ecpa/" not in vite_cfg, "web/vite.config.ts still references deleted /src/ecpa/"
+    for chunk in (
+        "views-overview",
+        "views-ideas",
+        "views-workflows",
+        "views-skills",
+        "views-connections",
+    ):
+        assert chunk in vite_cfg, f"web/vite.config.ts manualChunks missing streamlined view chunk {chunk!r}"
 
 
 def _seed_project_and_usage(ctx: TestContext):

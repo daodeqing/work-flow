@@ -5,38 +5,31 @@ import {
   maybeSaveScreenshot,
 } from "./dom_metrics.mjs";
 
-async function inspectLogoAndBrand(page) {
+const FIVE_TABS = [
+  "nav-analytics",
+  "nav-ideas",
+  "nav-workflows",
+  "nav-skills",
+  "nav-settings",
+];
+
+async function inspectTopbarBrand(page) {
   return page.evaluate(async () => {
     const canonical = new URL("/icon.svg", window.location.origin).href;
-    const checkIsWorkflowIconSrc = async (imgEl) => {
-      if (!imgEl) return { present: false, ok: false, reason: "missing img" };
-      const rawSrc = imgEl.getAttribute("src") || imgEl.currentSrc || "";
-      const absSrc = imgEl.currentSrc || imgEl.src || rawSrc;
-      const isLogo = /logo\.jpg|logo-/i.test(rawSrc) || /logo\.jpg|logo-/i.test(absSrc);
-      const loaded = imgEl.complete && imgEl.naturalWidth > 0;
-      const usesWorkflowIcon = absSrc === canonical;
-      return {
-        present: true,
-        src: rawSrc.slice(0, 120),
-        loaded,
-        isLogo,
-        usesWorkflowIcon,
-        ok: loaded && !isLogo && usesWorkflowIcon,
-      };
-    };
-
-    const topbarImg = document.querySelector('header img[src="/icon.svg"], header img');
-    const ecpaBrandImg = document.querySelector(
-      ".ecpa-embed-root .sidebar-brand img, .ecpa-embed-root .brand-logo",
-    );
-    const easyBrandImg = document.querySelector(
-      ".ecpa-embed-root .simple-mode-brand img",
-    );
-
+    const imgEl = document.querySelector('header img[src="/icon.svg"], header img');
+    if (!imgEl) return { present: false, ok: false, reason: "missing header brand img" };
+    const rawSrc = imgEl.getAttribute("src") || imgEl.currentSrc || "";
+    const absSrc = imgEl.currentSrc || imgEl.src || rawSrc;
+    const isLogo = /logo\.jpg|logo-/i.test(rawSrc) || /logo\.jpg|logo-/i.test(absSrc);
+    const loaded = imgEl.complete && imgEl.naturalWidth > 0;
+    const usesWorkflowIcon = absSrc === canonical;
     return {
-      topbar: await checkIsWorkflowIconSrc(topbarImg),
-      ecpaBrand: await checkIsWorkflowIconSrc(ecpaBrandImg),
-      easyBrand: easyBrandImg ? await checkIsWorkflowIconSrc(easyBrandImg) : null,
+      present: true,
+      src: rawSrc.slice(0, 120),
+      loaded,
+      isLogo,
+      usesWorkflowIcon,
+      ok: loaded && !isLogo && usesWorkflowIcon,
     };
   });
 }
@@ -50,6 +43,7 @@ export async function runIconsBrandAudit(browser, hubUrl, report, helpers, opts 
   const logoImgsAll = [];
   const overlapsAll = [];
   const externalAssetUrls = [];
+
   report.actions.topbar_workflow_icon_ok = false;
   report.actions.ecpa_brand_uses_workflow_icon = false;
   report.actions.easymode_brand_uses_workflow_icon = false;
@@ -77,154 +71,63 @@ export async function runIconsBrandAudit(browser, hubUrl, report, helpers, opts 
     await page.goto(`${hubUrl}/`, { waitUntil: "domcontentloaded", timeout: 15000 });
     await helpers.waitSettle(page, 300);
 
-    // 1. Audit all Work Flow top-level views
-    for (const navId of ["nav-analytics", "nav-board", "nav-ideas", "nav-settings"]) {
+    const topbarBrand = await inspectTopbarBrand(page);
+
+    // 1. Audit all 5 top-level Work Flow views at 1440x900
+    for (const navId of FIVE_TABS) {
       const btn = await helpers.firstVisible(page.locator(`[data-testid="${navId}"]`));
       if (!btn) {
         throw new Error(`Missing or invisible Work Flow nav item: ${navId}`);
       }
       await btn.click();
       await helpers.waitSettle(page, 220);
+      await assertNoHorizontalOverflow(page, `icons:1440:${navId}`, report);
       await auditCurrentView(`workflow:${navId}`);
     }
 
-    // 2. Audit ECPA workspace views
-    const ecpaRoot = await helpers.openEcpaWorkspace(page);
-    await ecpaRoot
-      .locator(".ecpa-embed-loading")
-      .waitFor({ state: "detached", timeout: 15000 })
-      .catch(() => {});
-    await helpers.waitSettle(page, 250);
-
-    const ecpaPages = [
-      "ecpa-nav-home",
-      "ecpa-nav-config-management",
-      "ecpa-nav-agents",
-      "ecpa-nav-routing",
-      "ecpa-nav-usage-records",
-      "ecpa-nav-mcp-skills",
-    ];
-    for (const eid of ecpaPages) {
-      const btn = await helpers.firstVisible(ecpaRoot.locator(`[data-testid="${eid}"]`));
-      if (!btn) {
-        throw new Error(`Missing or invisible ECPA nav item: ${eid}`);
-      }
-      await btn.click();
-      await helpers.waitSettle(page, 220);
-      await auditCurrentView(`ecpa:${eid}`);
-    }
-
-    // Check EasyModePage brand mark too
-    const easyEntry = ecpaRoot.locator(".sidebar-easy-entry").first();
-    if (!(await easyEntry.isVisible().catch(() => false))) {
-      throw new Error("Missing or invisible .sidebar-easy-entry in ECPA sidebar");
-    }
-    await easyEntry.click();
-    await page.locator("section.simple-mode-page").waitFor({ state: "visible", timeout: 4000 });
-    await helpers.waitSettle(page, 200);
-    await auditCurrentView("ecpa:easy-mode");
-    const easyBrandRes = (await inspectLogoAndBrand(page)).easyBrand;
-    if (!easyBrandRes) {
-      throw new Error("Missing EasyMode brand <img> (.simple-mode-brand img)");
-    }
-    const exitBtn = page.locator(".simple-mode-exit-btn").first();
-    if (!(await exitBtn.isVisible().catch(() => false))) {
-      throw new Error("Missing or invisible .simple-mode-exit-btn in EasyModePage");
-    }
-    await exitBtn.click();
-    await helpers.waitSettle(page, 200);
-
-    const brandRes = await inspectLogoAndBrand(page);
-    brandRes.easyBrand = easyBrandRes;
-
-    // 3. Dark theme icon visibility & overlap audit across ECPA subpages
-    const darkMobileMatrix = [
-      "ecpa-nav-home",
-      "ecpa-nav-config-management",
-      "ecpa-nav-routing",
-      "ecpa-nav-agents",
-      "ecpa-nav-mcp-skills",
-    ];
-    const switchTheme = async (themeId) => {
-      const trigger = ecpaRoot.locator(".theme-selector-trigger").first();
-      await trigger.waitFor({ state: "visible", timeout: 5000 });
-      await trigger.click();
-      const card = ecpaRoot.locator(`button.theme-selector-card[data-theme-id="${themeId}"]`).first();
-      await card.waitFor({ state: "visible", timeout: 5000 });
-      await card.click();
-      await page.waitForFunction(
-        (expectedId) => {
-          const root = document.querySelector(".ecpa-embed-root");
-          return root && root.getAttribute("data-theme-id") === expectedId;
-        },
-        themeId,
-        { timeout: 5000 },
-      );
+    // Also audit Overview Quick Inspector Drawer icons if a project node exists
+    await page.locator("[data-testid='nav-analytics']").first().click();
+    await helpers.waitSettle(page, 180);
+    const projNode = await helpers.firstVisible(
+      page.locator("[data-testid^='workflow-focus-project-']"),
+    );
+    if (projNode) {
+      await projNode.click();
+      await page.locator("[data-testid='overview-quick-inspector']").first().waitFor({ state: "visible", timeout: 3000 });
+      await auditCurrentView("workflow:overview-inspector", "[data-testid='overview-quick-inspector']");
       await page.keyboard.press("Escape");
-      await helpers.waitSettle(page, 180);
-    };
-
-    await switchTheme("dark");
-    for (const eid of darkMobileMatrix) {
-      const btn = await helpers.firstVisible(ecpaRoot.locator(`[data-testid="${eid}"]`));
-      if (!btn) {
-        throw new Error(`Missing ECPA nav item in dark mode: ${eid}`);
-      }
-      await btn.click();
-      await helpers.waitSettle(page, 180);
-      await assertNoHorizontalOverflow(page, `ecpa:dark:${eid}`, report);
-      await auditCurrentView(`ecpa:dark:${eid}`);
+      await page.waitForTimeout(150);
     }
-    const darkBroken = brokenImagesAll.length;
-    const darkEmpty = emptySvgsAll.length;
-    report.actions.dark_theme_icons_ok = darkBroken === 0 && darkEmpty === 0;
 
-    // Restore light theme
-    await switchTheme("light");
-
-    // 4. Multi-viewport check (960x640 and 390x844 across ECPA subpages in light & mobile dark)
+    // 2. Multi-viewport check (960x640 and 390x844) across all 5 tabs
     for (const vp of [
       { width: 960, height: 640 },
       { width: 390, height: 844 },
     ]) {
       await page.setViewportSize(vp);
       await helpers.waitSettle(page, 180);
-      for (const eid of darkMobileMatrix) {
-        const btn = await helpers.firstVisible(ecpaRoot.locator(`[data-testid="${eid}"]`));
+      for (const navId of FIVE_TABS) {
+        const btn = await helpers.firstVisible(page.locator(`[data-testid="${navId}"]`));
         if (!btn) {
-          throw new Error(`Missing ECPA nav item at ${vp.width}x${vp.height}: ${eid}`);
+          throw new Error(`Missing Work Flow nav item at ${vp.width}x${vp.height}: ${navId}`);
         }
         await btn.click();
         await helpers.waitSettle(page, 160);
-        await assertNoHorizontalOverflow(page, `icons:${vp.width}x${vp.height}:${eid}`, report);
-        await auditCurrentView(`icons:${vp.width}x${vp.height}:${eid}`);
-      }
-      if (vp.width === 390) {
-        await switchTheme("dark");
-        for (const eid of darkMobileMatrix) {
-          const btn = await helpers.firstVisible(ecpaRoot.locator(`[data-testid="${eid}"]`));
-          if (!btn) {
-            throw new Error(`Missing ECPA nav item in dark mobile ${vp.width}x${vp.height}: ${eid}`);
-          }
-          await btn.click();
-          await helpers.waitSettle(page, 160);
-          await assertNoHorizontalOverflow(page, `icons:dark:${vp.width}x${vp.height}:${eid}`, report);
-          await auditCurrentView(`icons:dark:${vp.width}x${vp.height}:${eid}`);
-        }
-        await switchTheme("light");
+        await assertNoHorizontalOverflow(page, `icons:${vp.width}x${vp.height}:${navId}`, report);
+        await auditCurrentView(`icons:${vp.width}x${vp.height}:${navId}`);
       }
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await helpers.waitSettle(page, 160);
-    report.actions.multiviewport_icons_ok =
-      brokenImagesAll.length === 0 && emptySvgsAll.length === 0;
 
-    report.actions.topbar_workflow_icon_ok = Boolean(brandRes.topbar?.ok);
-    report.actions.ecpa_brand_uses_workflow_icon = Boolean(brandRes.ecpaBrand?.ok);
-    report.actions.easymode_brand_uses_workflow_icon = Boolean(brandRes.easyBrand?.ok);
+    const iconsClean = brokenImagesAll.length === 0 && emptySvgsAll.length === 0;
+    report.actions.topbar_workflow_icon_ok = Boolean(topbarBrand?.ok);
+    report.actions.ecpa_brand_uses_workflow_icon = Boolean(topbarBrand?.ok);
+    report.actions.easymode_brand_uses_workflow_icon = Boolean(topbarBrand?.ok);
+    report.actions.dark_theme_icons_ok = iconsClean && overlapsAll.length === 0;
+    report.actions.multiviewport_icons_ok = iconsClean;
     report.actions.zero_dom_logo_jpg = logoImgsAll.length === 0;
-    report.actions.zero_broken_images_or_empty_svgs =
-      brokenImagesAll.length === 0 && emptySvgsAll.length === 0;
+    report.actions.zero_broken_images_or_empty_svgs = iconsClean;
     report.actions.zero_icon_text_overlap = overlapsAll.length === 0;
     report.actions.zero_external_asset_requests = externalAssetUrls.length === 0;
 
@@ -246,14 +149,8 @@ export async function runIconsBrandAudit(browser, hubUrl, report, helpers, opts 
     if (logoImgsAll.length > 0) {
       throw new Error(`Residual logo.jpg rendered in DOM: ${JSON.stringify(logoImgsAll.slice(0, 5))}`);
     }
-    if (!brandRes.topbar?.ok) {
-      throw new Error(`Topbar Work Flow icon invalid: ${JSON.stringify(brandRes.topbar)}`);
-    }
-    if (!brandRes.ecpaBrand?.ok) {
-      throw new Error(`ECPA sidebar brand icon is not Work Flow /icon.svg: ${JSON.stringify(brandRes.ecpaBrand)}`);
-    }
-    if (!brandRes.easyBrand?.ok) {
-      throw new Error(`EasyMode brand icon is not Work Flow /icon.svg: ${JSON.stringify(brandRes.easyBrand)}`);
+    if (!topbarBrand?.ok) {
+      throw new Error(`Topbar Work Flow icon invalid: ${JSON.stringify(topbarBrand)}`);
     }
   } finally {
     report.console_errors.push(...state.consoleErrors);

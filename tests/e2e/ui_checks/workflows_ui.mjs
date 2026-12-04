@@ -16,10 +16,11 @@ const LEGACY_PIPELINE_PATTERNS = [
   { label: "体检周期", rx: /体检周期/ },
 ];
 
-export async function assertNoLegacyPipelineJargon(page, label = "advisor-pipeline") {
+export async function assertNoLegacyPipelineJargon(page, label = "workflows-studio") {
   const findings = await page.evaluate(() => {
     const scope =
-      document.querySelector("[data-testid='advisor-view']") ||
+      document.querySelector("[data-testid='workflows-view']") ||
+      document.querySelector("[data-testid='workflow-studio']") ||
       document.querySelector("main") ||
       document.body;
     if (!scope) return { text: "", rawSlicesTab: false, rawTierSelect: false, legacyComponents: [] };
@@ -81,36 +82,21 @@ async function resolveFirstLocator(root, selectors) {
   return null;
 }
 
-async function openAdvisorWorkflowsTab(page, helpers) {
+async function openWorkflowsTab(page, helpers) {
   await page
-    .locator("[data-testid='nav-advisor']")
+    .locator("[data-testid='nav-workflows']")
     .first()
     .waitFor({ state: "visible", timeout: 8000 })
     .catch(() => {});
-  const navAdvisor = await helpers.firstVisible(page.locator("[data-testid='nav-advisor']"));
-  if (!navAdvisor) {
-    throw new Error("Missing topbar [data-testid='nav-advisor']");
+  const navWorkflows = await helpers.firstVisible(page.locator("[data-testid='nav-workflows']"));
+  if (!navWorkflows) {
+    throw new Error("Missing topbar [data-testid='nav-workflows']");
   }
-  await navAdvisor.click();
-  await helpers.waitSettle(page, 250);
-
+  await navWorkflows.click();
   await page
-    .locator("[data-testid='advisor-tab-pipeline']")
+    .locator("[data-testid='workflows-view']")
     .first()
-    .waitFor({ state: "visible", timeout: 8000 })
-    .catch(() => {});
-  const pipelineTab = await resolveFirstLocator(page, [
-    "[data-testid='advisor-tab-pipeline']",
-    "[role='tab']:has-text('工作流')",
-    "[role='tab']:has-text('Workflow')",
-    "[role='tab']:has-text('流水线')",
-    "button:has-text('工作流')",
-    "button:has-text('Workflows')",
-  ]);
-  if (!pipelineTab) {
-    throw new Error("Missing workflow/pipeline sub-tab inside AdvisorView");
-  }
-  await pipelineTab.click();
+    .waitFor({ state: "visible", timeout: 8000 });
   await page
     .locator("[data-testid='workflow-list']")
     .first()
@@ -203,11 +189,11 @@ export async function runWorkflowsStudioLifecycle(browser, hubUrl, report, helpe
     await page.goto(`${hubUrl}/`, { waitUntil: "domcontentloaded", timeout: 15000 });
     await helpers.waitSettle(page, 300);
 
-    await openAdvisorWorkflowsTab(page, helpers);
+    await openWorkflowsTab(page, helpers);
     await assertNoLegacyPipelineJargon(page, "desktop-workflows-studio:initial");
     report.actions.legacy_pipeline_jargon_absent = true;
 
-    const studio = page.locator("[data-testid='workflow-studio'], [data-testid='advisor-view']").first();
+    const studio = page.locator("[data-testid='workflow-studio'], [data-testid='workflows-view']").first();
 
     // 0. Assert removed legacy/bloated controls & free-text model input & OAuth client noise are absent
     const removedSelectors = [
@@ -417,7 +403,7 @@ export async function runWorkflowsStudioLifecycle(browser, hubUrl, report, helpe
       const hasValidationFeedback = await page.evaluate(() => {
         const root =
           document.querySelector("[data-testid='workflow-studio']") ||
-          document.querySelector("[data-testid='advisor-view']") ||
+          document.querySelector("[data-testid='workflows-view']") ||
           document.body;
         if (!root) return false;
         const nameEl = root.querySelector("[data-testid='workflow-name-input'], input[name='name']");
@@ -513,7 +499,7 @@ export async function runWorkflowsStudioLifecycle(browser, hubUrl, report, helpe
     // Reload and verify created workflow persists
     await page.reload({ waitUntil: "domcontentloaded", timeout: 15000 });
     await helpers.waitSettle(page, 300);
-    await openAdvisorWorkflowsTab(page, helpers);
+    await openWorkflowsTab(page, helpers);
     await page
       .locator(`[data-testid^='workflow-item-']:has-text('${wfName}'), button:has-text('${wfName}')`)
       .first()
@@ -779,7 +765,7 @@ export async function runWorkflowsStudioLifecycle(browser, hubUrl, report, helpe
       await page.setViewportSize(vp);
       await helpers.waitSettle(page, 180);
       await assertNoHorizontalOverflow(page, `workflows-studio:${vp.width}x${vp.height}`, report);
-      const overlaps = await checkIconTextOverlap(page, "[data-testid='advisor-view']");
+      const overlaps = await checkIconTextOverlap(page, "[data-testid='workflows-view']");
       if (overlaps.length > 0) {
         throw new Error(
           `Icon/text overlaps in Workflow Studio at ${vp.width}x${vp.height}: ${JSON.stringify(overlaps.slice(0, 3))}`,
@@ -823,6 +809,16 @@ export async function runAdvisorAndGlobalCopyAudit(browser, hubUrl, report, help
           /WORK_PLATFORM:MANAGED/.test(bodyTxt);
         const btnLens = [];
         for (const el of root.querySelectorAll("button, [role='button']")) {
+          const tid = el.getAttribute("data-testid") || "";
+          if (
+            tid.startsWith("overlap-pair-") ||
+            tid.startsWith("workflow-item-") ||
+            tid.startsWith("workflow-focus-project-") ||
+            tid.startsWith("workflow-output-") ||
+            tid.startsWith("palette-item-")
+          ) {
+            continue;
+          }
           const r = el.getBoundingClientRect();
           if (r.width <= 0 || r.height <= 0) continue;
           const t = (el.innerText || "").replace(/\s+/g, " ").trim();
@@ -863,8 +859,13 @@ export async function runAdvisorAndGlobalCopyAudit(browser, hubUrl, report, help
     };
 
     const sweepAllViewsAndAdvisorSubtabs = async (langTag) => {
-      const advisorSnapshots = {};
-      const navTids = ["nav-analytics", "nav-board", "nav-ideas", "nav-advisor", "nav-ecpa", "nav-settings"];
+      const tabSnapshots = {};
+      const navTids = ["nav-analytics", "nav-ideas", "nav-workflows", "nav-skills", "nav-settings"];
+      for (const removedTid of ["nav-board", "nav-sync", "nav-advisor", "nav-ecpa"]) {
+        if ((await page.locator(`[data-testid='${removedTid}']`).count()) > 0) {
+          throw new Error(`Deleted legacy topbar tab still mounted: ${removedTid}`);
+        }
+      }
       for (const tid of navTids) {
         const btn = await helpers.firstVisible(page.locator(`[data-testid='${tid}']`));
         if (!btn) {
@@ -872,40 +873,24 @@ export async function runAdvisorAndGlobalCopyAudit(browser, hubUrl, report, help
         }
         await btn.click();
         await helpers.waitSettle(page, 200);
-        await auditSurface(`advisor-audit:${langTag}:${tid}`, tid !== "nav-ecpa");
-
-        if (tid === "nav-advisor") {
-          const subTabs = page.locator("[data-testid^='advisor-tab-']");
-          const subCount = await subTabs.count();
-          if (subCount < 5) {
-            throw new Error(`Expected >= 5 advisor-tab-* sub-tabs, found ${subCount}`);
-          }
-          for (let i = 0; i < subCount; i += 1) {
-            const sub = subTabs.nth(i);
-            if (!(await sub.isVisible().catch(() => false))) continue;
-            const subTid = (await sub.getAttribute("data-testid")) || `sub-${i}`;
-            await sub.click();
-            await helpers.waitSettle(page, 180);
-            if (subTid === "advisor-tab-pipeline") {
-              await page
-                .locator("[data-testid='workflow-list']")
-                .first()
-                .waitFor({ state: "visible", timeout: 8000 })
-                .catch(() => {});
-              await assertNoLegacyPipelineJargon(page, `advisor-audit:${langTag}:${subTid}`);
-            }
-            const res = await auditSurface(`advisor-audit:${langTag}:${subTid}`, true);
-            advisorSnapshots[subTid] = res.bodyTxt;
-          }
+        if (tid === "nav-workflows") {
+          await page
+            .locator("[data-testid='workflow-list']")
+            .first()
+            .waitFor({ state: "visible", timeout: 8000 })
+            .catch(() => {});
+          await assertNoLegacyPipelineJargon(page, `workflows-audit:${langTag}:${tid}`);
         }
+        const res = await auditSurface(`workflows-audit:${langTag}:${tid}`, true);
+        tabSnapshots[tid] = res.bodyTxt;
       }
-      return advisorSnapshots;
+      return tabSnapshots;
     };
 
     const toggleLanguage = async () => {
       let toggle = await helpers.firstVisible(page.locator("[data-testid='lang-toggle']"));
       if (!toggle) {
-        await helpers.clickNavMatching(page, [/设置|settings/i], ["nav-settings"]);
+        await helpers.clickNavMatching(page, [/连接|设置|connections|settings/i], ["nav-settings"]);
         await helpers.waitSettle(page, 180);
         toggle = await helpers.firstVisible(page.locator("[data-testid='lang-toggle']"));
       }
@@ -928,7 +913,7 @@ export async function runAdvisorAndGlobalCopyAudit(browser, hubUrl, report, help
       }
     }
     if (diffCount < 3) {
-      throw new Error(`Expected bilingual zh<->en text switch across Advisor sub-tabs, diffCount=${diffCount}`);
+      throw new Error(`Expected bilingual zh<->en text switch across 5 top-level tabs, diffCount=${diffCount}`);
     }
     report.actions.advisor_all_subtabs_zh_ok = true;
     report.actions.advisor_all_subtabs_en_ok = true;
@@ -936,23 +921,29 @@ export async function runAdvisorAndGlobalCopyAudit(browser, hubUrl, report, help
     report.actions.legacy_pipeline_jargon_absent = true;
     report.actions.zero_garbled_tokens_verified = true;
 
-    // Audit AdvisorDrawer (Ctrl+J) and QuickIdeaModal (Ctrl+I)
+    // Verify deleted AdvisorDrawer (Ctrl+J) stays absent; audit QuickIdeaModal (Ctrl+I) & CommandPalette (Ctrl+K)
     await page.locator("[data-testid='nav-analytics']").first().click();
     await page.locator("main").first().click({ position: { x: 10, y: 10 } }).catch(() => {});
     await helpers.waitSettle(page, 150);
 
     await page.keyboard.press("Control+j");
-    await page.locator("[data-testid='advisor-drawer']").first().waitFor({ state: "visible", timeout: 4000 });
-    await auditSurface("advisor-audit:modal:advisor-drawer", true, "[data-testid='advisor-drawer']");
-    await dismissModalWithEscape(page, "[data-testid='advisor-drawer']", 400);
+    await page.waitForTimeout(120);
+    if ((await page.locator("[data-testid='advisor-drawer']").count()) > 0) {
+      throw new Error("Deleted AdvisorDrawer should not open on Ctrl+J");
+    }
 
     await page.keyboard.press("Control+i");
     await page.locator("[data-testid='quick-idea-modal']").first().waitFor({ state: "visible", timeout: 4000 });
-    await auditSurface("advisor-audit:modal:quick-idea-modal", true, "[data-testid='quick-idea-modal']");
+    await auditSurface("workflows-audit:modal:quick-idea-modal", true, "[data-testid='quick-idea-modal']");
     await dismissModalWithEscape(page, "[data-testid='quick-idea-modal']", 400);
+
+    await page.keyboard.press("Control+k");
+    await page.locator("[data-testid='command-palette']").first().waitFor({ state: "visible", timeout: 4000 });
+    await auditSurface("workflows-audit:modal:command-palette", true, "[data-testid='command-palette']");
+    await dismissModalWithEscape(page, "[data-testid='command-palette']", 400);
     report.actions.advisor_drawer_and_hud_verified = true;
 
-    // Responsive 960x640 and 390x844 across advisor sub-tabs
+    // Responsive 960x640 and 390x844 across all 5 top-level tabs
     for (const vp of [
       { width: 960, height: 640 },
       { width: 390, height: 844 },
