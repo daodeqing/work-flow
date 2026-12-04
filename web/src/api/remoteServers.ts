@@ -107,7 +107,7 @@ export const remoteServersApi = {
       runnerName: params.runnerName ?? null,
       installXwin: params.installXwin ?? false,
       manualRegistrationToken: params.manualRegistrationToken ?? null,
-      hubBaseUrl: resolveHubBaseUrl(),
+      hubBaseUrl: await resolveHubBaseUrl(),
       trustHostKey: params.trustHostKey ?? false,
     });
   },
