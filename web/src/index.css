@@ -1,11 +1,9 @@
-@layer ecpa-reset, theme, base, ecpa-primitives, components, ecpa-pages, ecpa-theme, utilities;
 @import "tailwindcss";
 @import "./styles/work-flow-controls.css";
 
 :root {
   --bg-canvas: #F7F8FA;
   --bg-surface: #FFFFFF;
-  --bg-surface-glass: rgb(255 255 255 / 0.96);
   --bg-subtle: #F4F6FA;
   --border-hairline: #E5E9F0;
   --border-strong: #CBD5E1;
@@ -22,14 +20,19 @@
   --accent-rose: #E11D48;
   --accent-tint: #EFF6FF;
 
+  /* Concentric radius scale */
+  --radius-card: 16px;
+  --radius-node: 12px;
+  --radius-badge: 8px;
+
   /* Motion curves & timing */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --dur-press: 130ms;
-  --dur-ui: 180ms;
-  --dur-panel: 200ms;
+  --dur-press: 120ms;
+  --dur-ui: 160ms;
+  --dur-panel: 180ms;
 
   /* Refined editorial elevation & hairline shadows */
   --shadow-btn-secondary:
@@ -83,7 +86,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid rgb(37 99 235 / 0.55);
+    outline: 2px solid rgb(37 99 235 / 0.6);
     outline-offset: 2px;
   }
 
@@ -100,18 +103,6 @@
       "PingFang SC",
       monospace;
   }
-
-  /* Restore browser-default inline media inside ECPA (outside Work Flow SyncView) without overriding higher layers */
-  .ecpa-embed-root :where(img, svg):where(:not(.ecpa-workflow-skills-host, .ecpa-workflow-skills-host *)) {
-    display: inline-block;
-  }
-
-  /* Beat Tailwind @layer utilities !important disabled button utilities under CSS Cascade Level 5 */
-  .wf-embedded-dark [class*="disabled:!bg-[#E5E9F0]"]:disabled {
-    background-color: rgb(30 41 59 / 0.52) !important;
-    border-color: rgb(148 163 184 / 0.16) !important;
-    color: #94A3B8 !important;
-  }
 }
 
 .editorial-prose {
@@ -126,7 +117,6 @@
   line-height: 1.72;
 }
 
-/* Museum-grade calm neutral canvas with whisper zenith illumination */
 .workbench-canvas {
   background-color: var(--bg-canvas);
   background-image:
@@ -137,318 +127,8 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Self-contained Work Flow surfaces when embedded inside EasyCLIProxyAPI's themed shell */
-.wf-embedded-light {
-  background: transparent;
-  color: var(--ink-primary);
-  color-scheme: light;
-}
-
-.wf-embedded-dark {
-  --bg-canvas: transparent;
-  --bg-surface: rgb(255 255 255 / 0.045);
-  --bg-subtle: rgb(255 255 255 / 0.07);
-  --border-hairline: rgb(148 163 184 / 0.18);
-  --border-strong: rgb(148 163 184 / 0.34);
-  --ink-primary: #F1F5F9;
-  --ink-secondary: #CBD5E1;
-  --ink-muted: #94A3B8;
-  --ink-soft: #94A3B8;
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 0.24), 0 4px 14px -8px rgb(0 0 0 / 0.35);
-  --shadow-card-hover: 0 2px 8px rgb(0 0 0 / 0.32), 0 12px 26px -10px rgb(0 0 0 / 0.45);
-  background: transparent;
-  color: #F1F5F9;
-  color-scheme: dark;
-}
-
-.wf-embedded-dark .surface-card {
-  background: rgb(15 23 42 / 0.56);
-  border-color: rgb(148 163 184 / 0.18);
-}
-
-.wf-embedded-dark [role="dialog"],
-.wf-embedded-dark [role="dialog"].bg-white {
-  background-color: #0F172A;
-  border-color: rgb(148 163 184 / 0.28);
-  color: #F1F5F9;
-}
-
-.wf-embedded-dark [role="dialog"] > div:first-child {
-  background-color: #111B2E;
-  border-color: rgb(148 163 184 / 0.2);
-}
-
-.wf-embedded-dark [role="dialog"] > form > div:last-child {
-  background-color: #0F172A;
-  border-color: rgb(148 163 184 / 0.2);
-}
-
-.wf-embedded-dark [role="dialog"] pre {
-  background-color: #090F1D;
-  border-color: rgb(148 163 184 / 0.22);
-  color: #E2E8F0;
-}
-
-.wf-embedded-dark h1,
-.wf-embedded-dark h2,
-.wf-embedded-dark h3,
-.wf-embedded-dark strong,
-.wf-embedded-dark .text-\[\#0F172A\] {
-  color: #F1F5F9;
-}
-
-.wf-embedded-dark .text-\[\#334155\] {
-  color: #E2E8F0;
-}
-
-.wf-embedded-dark .text-\[\#1E293B\] {
-  color: #F1F5F9;
-}
-
-.wf-embedded-dark .text-\[\#475569\],
-.wf-embedded-dark .text-\[\#526074\],
-.wf-embedded-dark .text-\[\#64748B\] {
-  color: #94A3B8;
-}
-
-.wf-embedded-dark .text-\[\#1D4ED8\] {
-  color: #93C5FD;
-}
-
-.wf-embedded-dark .text-\[\#2563EB\] {
-  color: #60A5FA;
-}
-
-.wf-embedded-dark .text-\[\#6D28D9\] {
-  color: #C4B5FD;
-}
-
-.wf-embedded-dark .text-\[\#7C3AED\] {
-  color: #A78BFA;
-}
-
-.wf-embedded-dark .text-\[\#92400E\] {
-  color: #FCD34D;
-}
-
-.wf-embedded-dark .text-\[\#047857\],
-.wf-embedded-dark .text-\[\#059669\] {
-  color: #6EE7B7;
-}
-
-.wf-embedded-dark .text-\[\#0F766E\] {
-  color: #5EEAD4;
-}
-
-.wf-embedded-dark .text-\[\#C2410C\] {
-  color: #FDBA74;
-}
-
-.wf-embedded-dark .text-\[\#BE123C\] {
-  color: #FDA4AF;
-}
-
-.wf-embedded-dark .text-\[\#1E3A8A\] {
-  color: #BFDBFE;
-}
-
-.wf-embedded-dark .bg-white {
-  background-color: rgb(30 41 59 / 0.72);
-}
-
-/* Keep modal dialog shells strictly solid opaque #0F172A even when combined with Tailwind .bg-white */
-.wf-embedded-dark [role="dialog"],
-.wf-embedded-dark [role="dialog"].bg-white {
-  background-color: #0F172A;
-  border-color: rgb(148 163 184 / 0.28);
-  color: #F1F5F9;
-}
-
-.wf-embedded-dark [role="switch"] > span.bg-white {
-  background-color: #FFFFFF;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.35);
-}
-
-.wf-embedded-dark .bg-white\/95 {
-  background-color: rgb(30 41 59 / 0.86);
-}
-
-.wf-embedded-dark .bg-white\/60 {
-  background-color: rgb(30 41 59 / 0.6);
-}
-
-.wf-embedded-dark .bg-\[\#F8FAFC\],
-.wf-embedded-dark .bg-\[\#FAFBFD\],
-.wf-embedded-dark .bg-\[\#F8FAFD\] {
-  background-color: rgb(15 23 42 / 0.52);
-}
-
-.wf-embedded-dark .bg-\[\#F1F4F9\],
-.wf-embedded-dark .bg-\[\#F1F5F9\] {
-  background-color: rgb(15 23 42 / 0.72);
-}
-
-.wf-embedded-dark .bg-\[\#E2E8F0\] {
-  background-color: rgb(51 65 85 / 0.8);
-}
-
-.wf-embedded-dark .bg-\[\#EFF6FF\] {
-  background-color: rgb(37 99 235 / 0.16);
-}
-
-.wf-embedded-dark .bg-\[\#EFF6FF\]\/90 {
-  background-color: rgb(37 99 235 / 0.22);
-}
-
-.wf-embedded-dark .bg-\[\#EFF6FF\]\/75 {
-  background-color: rgb(37 99 235 / 0.18);
-}
-
-.wf-embedded-dark .bg-\[\#EFF6FF\]\/60 {
-  background-color: rgb(37 99 235 / 0.14);
-}
-
-.wf-embedded-dark .bg-\[\#FAF8FF\] {
-  background-color: rgb(109 40 217 / 0.12);
-}
-
-.wf-embedded-dark .bg-\[\#F5F3FF\] {
-  background-color: rgb(109 40 217 / 0.18);
-}
-
-.wf-embedded-dark .bg-\[\#FEF3C7\] {
-  background-color: rgb(217 119 6 / 0.18);
-}
-
-.wf-embedded-dark .bg-\[\#ECFDF5\],
-.wf-embedded-dark .bg-\[\#ECFDF5\]\/80 {
-  background-color: rgb(16 185 129 / 0.16);
-}
-
-.wf-embedded-dark .bg-\[\#F0FDFA\] {
-  background-color: rgb(13 148 136 / 0.16);
-}
-
-.wf-embedded-dark .bg-\[\#FFF7ED\] {
-  background-color: rgb(234 88 12 / 0.16);
-}
-
-.wf-embedded-dark .bg-\[\#FFF1F2\] {
-  background-color: rgb(225 29 72 / 0.16);
-}
-
-.wf-embedded-dark .border-\[\#E3E8F0\],
-.wf-embedded-dark .border-\[\#E2E8F0\],
-.wf-embedded-dark .border-\[\#D6DCE6\],
-.wf-embedded-dark .border-\[\#DCE4F0\],
-.wf-embedded-dark .border-\[\#D5DFEE\],
-.wf-embedded-dark .border-\[\#CBD5E1\],
-.wf-embedded-dark .border-\[\#EEF2F7\],
-.wf-embedded-dark .border-\[\#EEF3FA\] {
-  border-color: rgb(148 163 184 / 0.2);
-}
-
-.wf-embedded-dark .border-\[\#93C5FD\],
-.wf-embedded-dark .border-\[\#BFDBFE\] {
-  border-color: rgb(96 165 250 / 0.38);
-}
-
-.wf-embedded-dark .border-\[\#C4B5FD\],
-.wf-embedded-dark .border-\[\#DDD6FE\] {
-  border-color: rgb(167 139 250 / 0.36);
-}
-
-.wf-embedded-dark .border-\[\#FCD34D\] {
-  border-color: rgb(251 191 36 / 0.38);
-}
-
-.wf-embedded-dark .border-\[\#A7F3D0\],
-.wf-embedded-dark .border-\[\#6EE7B7\] {
-  border-color: rgb(52 211 153 / 0.38);
-}
-
-.wf-embedded-dark .border-\[\#99F6E4\] {
-  border-color: rgb(45 212 191 / 0.35);
-}
-
-.wf-embedded-dark .border-\[\#FED7AA\] {
-  border-color: rgb(251 146 60 / 0.35);
-}
-
-.wf-embedded-dark .border-\[\#FECDD3\] {
-  border-color: rgb(251 113 133 / 0.35);
-}
-
-.wf-embedded-dark .hover\:bg-\[\#F8FAFC\]:hover {
-  background-color: rgb(51 65 85 / 0.72);
-}
-
-.wf-embedded-dark .hover\:bg-\[\#E8EEF7\]:hover {
-  background-color: rgb(51 65 85 / 0.78);
-}
-
-.wf-embedded-dark .hover\:bg-\[\#F1F4F9\]:hover {
-  background-color: rgb(51 65 85 / 0.65);
-}
-
-.wf-embedded-dark .hover\:bg-\[\#EFF6FF\]:hover {
-  background-color: rgb(37 99 235 / 0.22);
-}
-
-.wf-embedded-dark .hover\:bg-\[\#FFE4E6\]:hover {
-  background-color: rgb(225 29 72 / 0.24);
-}
-
-.wf-embedded-dark .hover\:text-\[\#0F172A\]:hover {
-  color: #F1F5F9;
-}
-
-.wf-embedded-dark .hover\:text-\[\#1D4ED8\]:hover {
-  color: #93C5FD;
-}
-
-.wf-embedded-dark .focus\:bg-white:focus {
-  background-color: rgb(15 23 42 / 0.92);
-}
-
-.wf-embedded-dark .divide-\[\#EEF2F7\] > :not(:last-child) {
-  border-color: rgb(148 163 184 / 0.16);
-}
-
-.wf-embedded-dark :is(input, textarea, select):where(:not(.wf-input)) {
-  background-color: rgb(15 23 42 / 0.76);
-  border-color: rgb(148 163 184 / 0.26);
-  color: #F1F5F9;
-}
-
-.wf-embedded-dark :is(input, textarea):where(:not(.wf-input))::placeholder {
-  color: #64748B;
-}
-
-/* Ola physics interactive pointer spotlight layer (GPU opacity + radial gradient, 0 idle cost) */
-.ola-spotlight-card {
-  position: relative;
-}
-
-.ola-spotlight-card::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  pointer-events: none;
-  opacity: var(--spot-alpha, 0);
-  background: radial-gradient(
-    240px circle at var(--spot-x, 50%) var(--spot-y, 50%),
-    rgb(var(--spot-rgb, 37 99 235) / 0.095),
-    transparent 68%
-  );
-  z-index: 0;
-}
-
-/* Crisp architectural card surface (scoped outside ECPA so ECPA's surfaces.css owns .surface-card there, except inside SyncView) */
 @layer components {
-  .surface-card:where(:not(.ecpa-embed-root *)),
-  .ecpa-workflow-skills-host .surface-card {
+  .surface-card {
     background: var(--bg-surface);
     border: 1px solid var(--border-hairline);
     box-shadow: var(--shadow-card);
@@ -465,24 +145,24 @@
 .tactile-press {
   transition:
     transform var(--dur-press) var(--ease-out),
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
-    box-shadow 180ms ease,
-    opacity 150ms ease;
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 160ms ease,
+    opacity 140ms ease;
   touch-action: manipulation;
   user-select: none;
 }
 
 .tactile-press:active:not(:disabled) {
-  transform: scale(0.965);
+  transform: scale(0.985);
 }
 
 .tactile-card-press {
   transition:
     transform var(--dur-ui) var(--ease-out),
-    border-color 180ms ease,
-    box-shadow 210ms var(--ease-out);
+    border-color 160ms ease,
+    box-shadow 200ms var(--ease-out);
   box-shadow: var(--shadow-card);
 }
 
@@ -494,8 +174,8 @@
   box-shadow: var(--shadow-card);
   transition:
     transform var(--dur-ui) var(--ease-out),
-    border-color 180ms ease,
-    box-shadow 210ms var(--ease-out);
+    border-color 160ms ease,
+    box-shadow 200ms var(--ease-out);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -533,14 +213,14 @@
 @starting-style {
   .panel-enter {
     opacity: 0;
-    transform: scale(0.982) translateY(6px);
+    transform: scale(0.985) translateY(5px);
   }
 }
 
 /* Silky view transition (transform: none at rest so fixed/sticky descendants never trap) */
 .tab-fade {
   opacity: 1;
-  transition: opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @starting-style {
@@ -549,16 +229,15 @@
   }
 }
 
-/* Rubber search focus expansion */
 .rubber-search-wrap {
   position: relative;
 }
 
 .rubber-input {
   transition:
-    border-color 160ms ease,
-    box-shadow 200ms var(--ease-out),
-    background-color 160ms ease;
+    border-color 150ms ease,
+    box-shadow 180ms var(--ease-out),
+    background-color 150ms ease;
 }
 
 .rubber-input:focus {
@@ -568,30 +247,29 @@
 
 .rubber-search-icon {
   transition:
-    transform 180ms var(--ease-out),
-    color 160ms ease;
+    transform 160ms var(--ease-out),
+    color 150ms ease;
 }
 
 .rubber-search-wrap:focus-within .rubber-search-icon {
   color: var(--accent-primary);
-  transform: scale(1.1);
+  transform: scale(1.08);
 }
 
-/* Crisp icon/text crossfade (composite-only opacity + transform) */
 .blur-swap {
   transition:
-    opacity 160ms var(--ease-out),
-    transform 160ms var(--ease-out);
+    opacity 150ms var(--ease-out),
+    transform 150ms var(--ease-out);
 }
 
 @keyframes morphCheckPop {
   0% {
     opacity: 0;
-    transform: scale(0.72);
+    transform: scale(0.76);
   }
   70% {
     opacity: 1;
-    transform: scale(1.14);
+    transform: scale(1.1);
   }
   100% {
     opacity: 1;
@@ -600,10 +278,9 @@
 }
 
 .morph-check-pop {
-  animation: morphCheckPop 240ms var(--ease-out) forwards;
+  animation: morphCheckPop 220ms var(--ease-out) forwards;
 }
 
-/* Restrained ripple burst for RippleChip */
 @keyframes chipRippleWave {
   0% {
     opacity: 0.34;
@@ -622,14 +299,13 @@
   background: radial-gradient(circle, rgb(37 99 235 / 0.28) 0%, rgb(37 99 235 / 0) 70%);
   width: 64px;
   height: 64px;
-  animation: chipRippleWave 420ms var(--ease-out) forwards;
+  animation: chipRippleWave 400ms var(--ease-out) forwards;
 }
 
-/* Animated strike-through */
 .strike-label {
   position: relative;
   display: inline;
-  transition: color 180ms ease;
+  transition: color 160ms ease;
 }
 
 .strike-label--done {
@@ -639,65 +315,17 @@
   text-decoration-thickness: 1.5px;
 }
 
-/* ============================================================================
-   STATIC STATUS ACCENT BARS & INTERACTION-ONLY VISUAL FEEDBACK
-   Zero continuous resting animations; subtle micro-transitions only on active interaction.
-   ============================================================================ */
+/* Static status accent bars */
+.status-bar-in_progress { background: #2563EB; }
+.status-bar-incubating { background: #7C3AED; }
+.status-bar-completed { background: #059669; }
+.status-bar-paused { background: #D97706; }
+.status-bar-archived { background: #64748B; opacity: 0.72; }
 
-/* 1. IN_PROGRESS — Crisp Architectural Blue */
-.status-bar-in_progress {
-  background: #2563EB;
-}
-
-/* 2. INCUBATING — Muted Violet */
-.status-bar-incubating {
-  background: #7C3AED;
-}
-
-/* 3. COMPLETED — Emerald */
-.status-bar-completed {
-  background: #059669;
-}
-
-/* 4. PAUSED — Warm Amber */
-.status-bar-paused {
-  background: #D97706;
-}
-
-/* 5. ARCHIVED — Slate */
-.status-bar-archived {
-  background: #64748B;
-  opacity: 0.72;
-}
-
-/* Status switch spring burst feedback (finite 420ms on user status change only) */
-@keyframes statusSwitchBurst {
-  0% {
-    transform: scale(0.985);
-    box-shadow: 0 0 0 0 rgb(37 99 235 / 0.35);
-  }
-  45% {
-    transform: scale(1.012);
-    box-shadow: 0 0 0 8px rgb(37 99 235 / 0);
-  }
-  100% {
-    transform: scale(1);
-    box-shadow: var(--shadow-card);
-  }
-}
-
-.status-switch-burst {
-  animation: statusSwitchBurst 420ms var(--ease-spring);
-}
-
-/* Discovery scan placeholder (finite 2-pass sweep inside open modal only) */
+/* Finite 2-pass discovery scan sweep inside open modal only */
 @keyframes scanSweep {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(250%);
-  }
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
 }
 
 .scan-shimmer::after {
@@ -709,12 +337,11 @@
   animation: scanSweep 1.25s ease-in-out 2 forwards;
 }
 
-/* SVG chart transitions */
 .chart-bar-fill {
   transition:
-    opacity 180ms ease,
-    filter 150ms ease,
-    transform 280ms var(--ease-out);
+    opacity 160ms ease,
+    filter 140ms ease,
+    transform 240ms var(--ease-out);
 }
 
 .chart-bar-h {
@@ -729,79 +356,18 @@
   }
 }
 
-.chart-bar-v {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-}
-
-@starting-style {
-  .chart-bar-v {
-    transform: scaleY(0.18);
-    opacity: 0.35;
-  }
-}
-
-.donut-segment {
-  transition:
-    stroke-width 200ms var(--ease-out),
-    opacity 180ms ease,
-    filter 180ms ease;
-}
-
-/* Smooth line chart SVG path draw-in using normalized pathLength=100 */
-@keyframes chatLineDraw {
-  from {
-    stroke-dashoffset: 102;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-.chat-line-draw {
-  stroke-dasharray: 102;
-  stroke-dashoffset: 0;
-  animation: chatLineDraw 620ms var(--ease-out) both;
-}
-
-@keyframes chatNodePop {
-  0% {
-    opacity: 0;
-    transform: scale(0.4);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.chat-node-dot {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: chatNodePop 340ms var(--ease-spring) both;
-}
-
-/* Project portrait hover float */
 .portrait-emblem {
   transition:
-    transform 240ms var(--ease-spring),
-    box-shadow 220ms var(--ease-out);
+    transform 220ms var(--ease-spring),
+    box-shadow 200ms var(--ease-out);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .showcase-card:hover .portrait-emblem {
-    transform: translateY(-1.5px) scale(1.05) rotate(-1.5deg);
-    box-shadow: 0 8px 18px -5px rgb(37 99 235 / 0.34);
-  }
-}
-
-/* Right detail drawer spring slide-in */
 .drawer-slide-in {
   opacity: 1;
   transform: translateX(0);
   transition:
-    opacity 220ms var(--ease-out),
-    transform 260ms var(--ease-drawer);
+    opacity 200ms var(--ease-out),
+    transform 240ms var(--ease-drawer);
 }
 
 @starting-style {
@@ -811,91 +377,24 @@
   }
 }
 
-/* Accessibility: respect reduced motion */
-@media (prefers-reduced-motion: reduce) {
-  .tactile-press:active:not(:disabled),
-  .tactile-card-press:active,
-  .tactile-card-press:hover,
-  .card-interactive:hover,
-  .showcase-card:hover .portrait-emblem,
-  .rubber-search-wrap:focus-within .rubber-search-icon {
-    transform: none !important;
-  }
-
-  .panel-enter,
-  .drawer-slide-in,
-  .tab-fade {
-    transform: none !important;
-    transition: opacity 140ms ease !important;
-  }
-
-  .chart-bar-h,
-  .chart-bar-v {
-    transform: none !important;
-    transition: opacity 140ms ease !important;
-  }
-
-  .morph-check-pop,
-  .chip-ripple-wave,
-  .chat-line-draw,
-  .chat-node-dot,
-  .status-switch-burst,
-  .scan-shimmer::after,
-  .wp-input-shake {
-    animation: none !important;
-  }
-}
-
-/* ============================================================================
-   UI POLISH PRIMITIVES: SKELETON SILHOUETTES, INPUT SHAKE/ERROR, STICKY HEADER
-   Zero infinite animations at rest (E07 compliant).
-   ============================================================================ */
-
+/* Static skeleton silhouettes (zero infinite animations at rest) */
 .wp-skeleton {
   background-color: #E2E8F0;
   background-image: linear-gradient(110deg, #E2E8F0 0%, #EEF2F6 48%, #E2E8F0 96%);
 }
 
-.wf-embedded-dark .wp-skeleton {
-  background-color: rgb(51 65 85 / 0.65);
-  background-image: linear-gradient(
-    110deg,
-    rgb(51 65 85 / 0.65) 0%,
-    rgb(71 85 105 / 0.72) 48%,
-    rgb(51 65 85 / 0.65) 96%
-  );
-}
-
 @keyframes wpInputShake {
-  0% {
-    transform: translateX(0);
-  }
-  16% {
-    transform: translateX(-6px);
-  }
-  33% {
-    transform: translateX(6px);
-  }
-  50% {
-    transform: translateX(-4px);
-  }
-  68% {
-    transform: translateX(4px);
-  }
-  84% {
-    transform: translateX(-2px);
-  }
-  100% {
-    transform: translateX(0);
-  }
+  0% { transform: translateX(0); }
+  16% { transform: translateX(-6px); }
+  33% { transform: translateX(6px); }
+  50% { transform: translateX(-4px); }
+  68% { transform: translateX(4px); }
+  84% { transform: translateX(-2px); }
+  100% { transform: translateX(0); }
 }
 
 .wp-input-shake {
-  animation-name: wpInputShake;
-  animation-duration: 360ms;
-  animation-timing-function: var(--ease-out);
-  animation-iteration-count: 1;
-  animation-fill-mode: both;
+  animation: wpInputShake 360ms var(--ease-out) 1 both;
 }
 
 .wp-input-error {
@@ -912,4 +411,30 @@
   box-shadow:
     0 4px 16px -6px rgb(15 23 42 / 0.10),
     0 1px 0 rgb(203 213 225 / 0.7);
+}
+
+/* Accessibility: respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .tactile-press:active:not(:disabled),
+  .tactile-card-press:active,
+  .tactile-card-press:hover,
+  .card-interactive:hover,
+  .rubber-search-wrap:focus-within .rubber-search-icon {
+    transform: none !important;
+  }
+
+  .panel-enter,
+  .drawer-slide-in,
+  .tab-fade,
+  .chart-bar-h {
+    transform: none !important;
+    transition: opacity 120ms ease !important;
+  }
+
+  .morph-check-pop,
+  .chip-ripple-wave,
+  .scan-shimmer::after,
+  .wp-input-shake {
+    animation: none !important;
+  }
 }

@@ -24,32 +24,6 @@
   --wf-dialog-shadow: 0 24px 54px -24px rgb(13 33 70 / 0.48);
 }
 
-.wf-embedded-dark {
-  --wf-focus-ring: #a2c1ff;
-  --wf-control-edge: #576987;
-  --wf-control-fill: #1b2b46;
-  --wf-control-hover: #243a5c;
-  --wf-control-pressed: #2b4469;
-  --wf-control-disabled: #252e3e;
-  --wf-control-disabled-edge: #3b475c;
-  --wf-control-disabled-ink: #a1b0c5;
-  --wf-control-blue: #2456c3;
-  --wf-control-blue-hover: #2a61d7;
-  --wf-control-blue-pressed: #214aa5;
-  --wf-control-selected: #203961;
-  --wf-control-selected-edge: #4e79bd;
-  --wf-control-selected-ink: #c6dcff;
-  --wf-control-danger-fill: #3e2336;
-  --wf-control-danger-hover: #522b43;
-  --wf-control-danger-pressed: #633146;
-  --wf-control-danger-edge: #ab6881;
-  --wf-control-danger-ink: #ff9fba;
-  --wf-field-error: #ff9fba;
-  --wf-dialog-fill: #152238;
-  --wf-dialog-subtle: #1b2b45;
-  --wf-dialog-shadow: 0 24px 54px -20px rgb(0 0 0 / 0.65);
-}
-
 @layer components {
   .wf-button {
     --wf-button-height: 36px;
@@ -79,6 +53,7 @@
     line-height: 1.3;
     white-space: nowrap;
     cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 120ms ease;
   }
 
   .wf-button:where([data-wf-size="xs"]) {
@@ -87,7 +62,7 @@
     --wf-button-font: 12px;
     --wf-button-icon: 14px;
     gap: 5px;
-    border-radius: 7px;
+    border-radius: 8px;
   }
 
   .wf-button:where([data-wf-size="sm"]) {
@@ -170,6 +145,7 @@
 
   .wf-button:where(:active:not(:disabled)) {
     background: var(--wf-button-pressed);
+    transform: scale(0.985);
   }
 
   .wf-button:where(:disabled) {
@@ -318,7 +294,7 @@
     min-block-size: 36px;
     padding: 7px 10px;
     border: 1px solid var(--wf-control-edge);
-    border-radius: 9px;
+    border-radius: 10px;
     background: var(--wf-control-fill);
     color: var(--ink-primary);
     font-size: 14px;
@@ -389,7 +365,7 @@
     max-block-size: 100%;
     overflow: hidden;
     border: 1px solid var(--wf-control-edge);
-    border-radius: 15px;
+    border-radius: 16px;
     background: var(--wf-dialog-fill);
     color: var(--ink-primary);
     box-shadow: var(--wf-dialog-shadow);
@@ -420,7 +396,7 @@
     flex: none;
     place-items: center;
     border: 1px solid var(--wf-control-selected-edge);
-    border-radius: 9px;
+    border-radius: 10px;
     background: var(--wf-control-selected);
     color: var(--wf-control-selected-ink);
   }
@@ -466,7 +442,7 @@
     min-block-size: 49px;
     padding: 7px 10px;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 10px;
     color: var(--ink-primary);
     cursor: pointer;
   }
@@ -522,7 +498,7 @@
     place-items: center;
     margin-block-end: 2px;
     border: 1px solid var(--wf-control-selected-edge);
-    border-radius: 9px;
+    border-radius: 10px;
     background: var(--wf-control-selected);
     color: var(--wf-control-selected-ink);
   }
@@ -546,7 +522,7 @@
     gap: 8px;
     padding: 10px;
     border: 1px solid var(--wf-control-danger-edge);
-    border-radius: 9px;
+    border-radius: 10px;
     background: var(--wf-control-danger-fill);
     color: var(--wf-control-danger-ink);
     font-size: 13px;
@@ -596,39 +572,20 @@
       animation: none;
     }
 
+    .wf-button,
     .wf-switch__track,
     .wf-switch__track::before,
     .wf-input {
       transition: none;
     }
+
+    .wf-button:where(:active:not(:disabled)) {
+      transform: none;
+    }
   }
 }
 
-.wf-dialog-overlay.wf-embedded-dark {
-  background-color: rgb(4 12 27 / 0.7);
-}
-
-.wf-embedded-dark .wf-dialog .wf-input {
-  border-color: var(--wf-control-edge);
-  background: var(--wf-control-fill);
-}
-
-.wf-embedded-dark .wf-dialog .wf-input::placeholder {
-  color: var(--ink-muted);
-}
-
-.wf-embedded-dark .wf-dialog .wf-input:disabled {
-  border-color: var(--wf-control-disabled-edge);
-  background: var(--wf-control-disabled);
-  color: var(--wf-control-disabled-ink);
-}
-
-.wf-embedded-dark .wf-dialog .wf-input[aria-invalid="true"] {
-  border-color: var(--wf-field-error);
-}
-
-/* Native controls with existing Tailwind styling retain their design and gain a visible keyboard ring. */
-:where(.workbench-canvas, .wf-embedded-light, .wf-embedded-dark, .wf-dialog) :is(button, input, textarea, select):where(:not(.ecpa-embed-root *), .ecpa-workflow-skills-host *):focus-visible,
+:where(.workbench-canvas, .wf-dialog) :is(button, input, textarea, select):focus-visible,
 :is(.wf-button, .wf-switch, .wf-input):focus-visible {
   outline: 2px solid var(--wf-focus-ring);
   outline-offset: 2px;

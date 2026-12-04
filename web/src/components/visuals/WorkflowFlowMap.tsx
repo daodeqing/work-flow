@@ -9,7 +9,6 @@ import {
 } from 'react';
 import {
   AlertTriangle,
-  ArrowRight,
   ArrowUpRight,
   CheckCircle2,
   ChevronRight,
@@ -36,15 +35,14 @@ import {
   sumRecent7dChats,
 } from '../../utils/projects';
 import { CLIENT_BRAND_THEMES, PROJECT_STATUS_THEMES } from '../StatusBadge';
-import { prefersReducedMotion } from '../ui/motion';
 import './WorkflowFlowMap.css';
 
-type OutputNodeId = 'open_pr' | 'shipped' | 'attention';
+export type DeliveryCategory = 'open_pr' | 'shipped' | 'attention';
 
 type ActiveFlowNode =
   | { kind: 'client'; id: PrimaryClient }
   | { kind: 'project'; id: string }
-  | { kind: 'output'; id: OutputNodeId };
+  | { kind: 'output'; id: DeliveryCategory };
 
 interface Point {
   x: number;
@@ -56,10 +54,9 @@ interface FlowEdge {
   kind: 'client-project' | 'project-output';
   clientId?: PrimaryClient;
   projectId: string;
-  outputId?: OutputNodeId;
+  outputId?: DeliveryCategory;
   color: string;
   dashed: boolean;
-  animated: boolean;
 }
 
 export interface WorkflowFlowMapProps {
@@ -75,35 +72,20 @@ export interface WorkflowFlowMapProps {
   shippedPulse?: GlobalShippedPulseDto | null;
   openPrItems: GlobalAchievementItemDto[];
   openPrCount: number;
-  statusFilter: 'all' | ProjectStatus;
-  refreshPulseKey: number;
-  onSelectStatus: (status: 'all' | ProjectStatus) => void;
-  onOpenProject: (project: ProjectDto) => void;
+  selectedProjectId?: string | null;
+  selectedDelivery?: DeliveryCategory | null;
+  onSelectProject: (project: ProjectDto) => void;
+  onSelectDelivery: (category: DeliveryCategory) => void;
   onHoverProjectNode?: (projectId: string) => void;
-  onGoBoard: () => void;
-  onGoIdeas?: () => void;
+  onOpenIdeas: () => void;
   onOpenDiscovery: () => void;
-  onFocusOpenPrs: () => void;
-  onFocusShipped: () => void;
 }
 
-const OUTPUT_TONES: Record<OutputNodeId, string> = {
+const OUTPUT_TONES: Record<DeliveryCategory, string> = {
   open_pr: '#059669',
   shipped: '#2563EB',
   attention: '#D97706',
 };
-
-function evalCubicBezier(p0: Point, cp1: Point, cp2: Point, p3: Point, t: number): Point {
-  const u = 1 - t;
-  const tt = t * t;
-  const uu = u * u;
-  const uuu = uu * u;
-  const ttt = tt * t;
-  return {
-    x: uuu * p0.x + 3 * uu * t * cp1.x + 3 * u * tt * cp2.x + ttt * p3.x,
-    y: uuu * p0.y + 3 * uu * t * cp1.y + 3 * u * tt * cp2.y + ttt * p3.y,
-  };
-}
 
 function sameActiveNode(a: ActiveFlowNode | null, b: ActiveFlowNode | null): boolean {
   if (!a || !b) return a === b;
@@ -123,43 +105,64 @@ export function WorkflowFlowMap({
   shippedPulse,
   openPrItems,
   openPrCount,
-  statusFilter,
-  refreshPulseKey,
-  onSelectStatus,
-  onOpenProject,
+  selectedProjectId,
+  selectedDelivery,
+  onSelectProject,
+  onSelectDelivery,
   onHoverProjectNode,
-  onGoBoard,
-  onGoIdeas,
+  onOpenIdeas,
   onOpenDiscovery,
-  onFocusOpenPrs,
-  onFocusShipped,
 }: WorkflowFlowMapProps) {
   const { tx, clientLabel, statusLabel } = useI18n();
   const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const portsRef = useRef<Record<string, Point>>({});
-  const pulseBoostRef = useRef(0);
+  const hoverRafRef = useRef<number>(0);
 
+  const [projectScope, setProjectScope] = useState<'focus' | 'all'>('focus');
+  const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
   const [hoveredNode, setHoveredNode] = useState<ActiveFlowNode | null>(null);
   const [pinnedNode, setPinnedNode] = useState<ActiveFlowNode | null>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
-  const [reduced, setReduced] = useState(() => prefersReducedMotion());
 
-  const activeNode = hoveredNode ?? pinnedNode;
-
-  useEffect(() => {
-    if (refreshPulseKey > 0) {
-      pulseBoostRef.current = 1;
+  const scheduleHoverNode = useCallback((next: ActiveFlowNode | null) => {
+    if (hoverRafRef.current) {
+      window.cancelAnimationFrame(hoverRafRef.current);
     }
-  }, [refreshPulseKey]);
+    hoverRafRef.current = window.requestAnimationFrame(() => {
+      hoverRafRef.current = 0;
+      setHoveredNode((prev) => (sameActiveNode(prev, next) ? prev : next));
+    });
+  }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const onChange = () => setReduced(mq.matches);
-    mq.addEventListener?.('change', onChange);
-    return () => mq.removeEventListener?.('change', onChange);
+    return () => {
+      if (hoverRafRef.current) {
+        window.cancelAnimationFrame(hoverRafRef.current);
+      }
+    };
   }, []);
+
+  // Esc clears pinned client filter when inspector drawer is closed
+  useEffect(() => {
+    if (!pinnedNode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPinnedNode(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pinnedNode]);
+
+  const activeNode: ActiveFlowNode | null =
+    hoveredNode ??
+    pinnedNode ??
+    (selectedProjectId
+      ? { kind: 'project', id: selectedProjectId }
+      : selectedDelivery
+        ? { kind: 'output', id: selectedDelivery }
+        : null);
 
   const clientCountMap = useMemo(() => {
     const map = new Map<PrimaryClient, number>();
@@ -204,23 +207,31 @@ export function WorkflowFlowMap({
     return counts;
   }, [openPrItems, shippedPulse?.project_summaries]);
 
-  const focusProjects = useMemo(() => {
+  const rankedProjects = useMemo(() => {
     if (projects.length === 0) return [];
-    const smartOrder = sortProjects(projects, 'smart');
+    const filtered =
+      statusFilter === 'all'
+        ? projects
+        : projects.filter((p) => p.status === statusFilter);
+    const smartOrder = sortProjects(filtered, 'smart');
     const smartRank = new Map<string, number>();
     smartOrder.forEach((p, idx) => smartRank.set(p.id, idx));
 
-    const ranked = [...smartOrder].sort((a, b) => {
+    return [...smartOrder].sort((a, b) => {
       const aPr = (openPrByProject.get(a.id) ?? 0) > 0 ? 1 : 0;
       const bPr = (openPrByProject.get(b.id) ?? 0) > 0 ? 1 : 0;
       if (bPr !== aPr) return bPr - aPr;
       return (smartRank.get(a.id) ?? 0) - (smartRank.get(b.id) ?? 0);
     });
+  }, [openPrByProject, projects, statusFilter]);
 
-    const picked = ranked.slice(0, 4);
-    // Guarantee at least one stalled project appears when stalled alert > 0
-    if (stalledProjects > 0 && !picked.some((p) => p.stalled)) {
-      const topStalled = stalledList.find((s) => ranked.some((r) => r.id === s.id));
+  const visibleProjects = useMemo(() => {
+    if (projectScope === 'all') {
+      return rankedProjects;
+    }
+    const picked = rankedProjects.slice(0, 4);
+    if (statusFilter === 'all' && stalledProjects > 0 && !picked.some((p) => p.stalled)) {
+      const topStalled = stalledList.find((s) => rankedProjects.some((r) => r.id === s.id));
       if (topStalled && picked.length > 0) {
         const hasOpenPrInLast = (openPrByProject.get(picked[picked.length - 1].id) ?? 0) > 0;
         if (!hasOpenPrInLast || picked.length < 4) {
@@ -229,11 +240,11 @@ export function WorkflowFlowMap({
       }
     }
     return picked;
-  }, [openPrByProject, projects, stalledList, stalledProjects]);
+  }, [openPrByProject, projectScope, rankedProjects, stalledList, stalledProjects, statusFilter]);
 
-  const focusProjectClients = useMemo(() => {
+  const visibleProjectClients = useMemo(() => {
     const map = new Map<string, { clients: PrimaryClient[]; inferred: boolean }>();
-    for (const p of focusProjects) {
+    for (const p of visibleProjects) {
       const filtered = filterPrimaryProjectSources(p.client_sources, p.latest_client_source);
       const primaries = filtered.filter((s): s is PrimaryClient => isPrimaryClient(s));
       if (primaries.length > 0) {
@@ -243,12 +254,12 @@ export function WorkflowFlowMap({
       }
     }
     return map;
-  }, [focusProjects, topActiveClient]);
+  }, [visibleProjects, topActiveClient]);
 
-  const focusProjectOutputs = useMemo(() => {
-    const map = new Map<string, OutputNodeId[]>();
-    for (const p of focusProjects) {
-      const targets: OutputNodeId[] = [];
+  const visibleProjectOutputs = useMemo(() => {
+    const map = new Map<string, DeliveryCategory[]>();
+    for (const p of visibleProjects) {
+      const targets: DeliveryCategory[] = [];
       const summary = shippedPulse?.project_summaries?.[p.id];
       const hasOpenPr = (openPrByProject.get(p.id) ?? 0) > 0;
       const hasShipped =
@@ -262,23 +273,23 @@ export function WorkflowFlowMap({
       map.set(p.id, targets);
     }
     return map;
-  }, [focusProjects, openPrByProject, shippedPulse?.project_summaries]);
+  }, [visibleProjects, openPrByProject, shippedPulse?.project_summaries]);
 
   const clientLinkedCounts = useMemo(() => {
     const counts = new Map<PrimaryClient, number>();
     for (const id of PRIMARY_CLIENT_IDS) counts.set(id, 0);
-    for (const p of focusProjects) {
-      const entry = focusProjectClients.get(p.id);
+    for (const p of visibleProjects) {
+      const entry = visibleProjectClients.get(p.id);
       if (!entry || entry.inferred) continue;
       for (const c of entry.clients) {
         counts.set(c, (counts.get(c) ?? 0) + 1);
       }
     }
     return counts;
-  }, [focusProjectClients, focusProjects]);
+  }, [visibleProjectClients, visibleProjects]);
 
   const edges = useMemo<FlowEdge[]>(() => {
-    if (focusProjects.length === 0) {
+    if (visibleProjects.length === 0) {
       return [
         {
           id: `empty-c:${topActiveClient}`,
@@ -287,7 +298,6 @@ export function WorkflowFlowMap({
           projectId: 'empty',
           color: CLIENT_BRAND_THEMES[topActiveClient].hex,
           dashed: true,
-          animated: false,
         },
         {
           id: 'empty-o:shipped',
@@ -296,7 +306,6 @@ export function WorkflowFlowMap({
           outputId: 'shipped',
           color: OUTPUT_TONES.shipped,
           dashed: true,
-          animated: false,
         },
         {
           id: 'empty-o:attention',
@@ -305,14 +314,13 @@ export function WorkflowFlowMap({
           outputId: 'attention',
           color: OUTPUT_TONES.attention,
           dashed: true,
-          animated: false,
         },
       ];
     }
 
     const list: FlowEdge[] = [];
-    for (const p of focusProjects) {
-      const cEntry = focusProjectClients.get(p.id);
+    for (const p of visibleProjects) {
+      const cEntry = visibleProjectClients.get(p.id);
       if (cEntry) {
         for (const cId of cEntry.clients) {
           list.push({
@@ -322,12 +330,11 @@ export function WorkflowFlowMap({
             projectId: p.id,
             color: CLIENT_BRAND_THEMES[cId].hex,
             dashed: cEntry.inferred,
-            animated: p.status === 'in_progress' && !cEntry.inferred,
           });
         }
       }
 
-      const outs = focusProjectOutputs.get(p.id) ?? [];
+      const outs = visibleProjectOutputs.get(p.id) ?? [];
       for (const outId of outs) {
         const outColor =
           outId === 'attention' && stalledProjects > 0 ? '#E11D48' : OUTPUT_TONES[outId];
@@ -338,15 +345,14 @@ export function WorkflowFlowMap({
           outputId: outId,
           color: outColor,
           dashed: p.status !== 'in_progress' && outId !== 'open_pr' && !p.stalled,
-          animated: outId === 'open_pr' || (p.status === 'in_progress' && outId === 'shipped'),
         });
       }
     }
     return list;
   }, [
-    focusProjectClients,
-    focusProjectOutputs,
-    focusProjects,
+    visibleProjectClients,
+    visibleProjectOutputs,
+    visibleProjects,
     stalledProjects,
     topActiveClient,
   ]);
@@ -355,7 +361,7 @@ export function WorkflowFlowMap({
     const activeEdges = new Set<string>();
     const activeClients = new Set<PrimaryClient>();
     const activeProjects = new Set<string>();
-    const activeOutputs = new Set<OutputNodeId>();
+    const activeOutputs = new Set<DeliveryCategory>();
 
     if (!activeNode) {
       return {
@@ -437,38 +443,26 @@ export function WorkflowFlowMap({
     setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
   }, []);
 
-  useIsomorphicMeasure(measurePorts, stageRef, focusProjects, clientItems, openPrCount, stalledProjects);
+  useIsomorphicMeasure(
+    measurePorts,
+    stageRef,
+    visibleProjects,
+    clientItems,
+    openPrCount,
+    stalledProjects,
+  );
 
+  // Single-shot rAF Bezier draw: zero infinite loops, 0.0% idle CPU/GPU.
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || stageSize.width < 4 || stageSize.height < 4) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvas.width = Math.round(stageSize.width * dpr);
-    canvas.height = Math.round(stageSize.height * dpr);
-
-    let disposed = false;
-    let rafId = 0;
-    let phase = 0;
-    let lastTime = performance.now();
-    // Only animate particles during active pointer hover or a finite refresh pulse burst.
-    // At rest (no hover and no refresh pulse), render once statically for strictly 0.0% idle GPU/CPU!
-    const shouldAnimateNow = () =>
-      !reduced &&
-      !document.hidden &&
-      (hoveredNode !== null || pulseBoostRef.current > 0.01);
-
-    const drawFrame = (now: number, animatedFrame: boolean) => {
-      if (disposed) return;
-      const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
-      lastTime = now;
-
-      if (animatedFrame) {
-        phase = (phase + dt * 0.42) % 1000;
-        pulseBoostRef.current = Math.max(0, pulseBoostRef.current - dt * 1.4);
-      }
+    const rafId = window.requestAnimationFrame(() => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(stageSize.width * dpr);
+      canvas.height = Math.round(stageSize.height * dpr);
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -478,12 +472,11 @@ export function WorkflowFlowMap({
       const isHorizontalDesktop = Object.keys(ports).length >= 3;
 
       if (!isHorizontalDesktop) {
-        // Mobile / stacked layout fallback: subtle vertical spine guiding the eye top-to-bottom
         const sx = 24;
         const grad = ctx.createLinearGradient(sx, 16, sx, stageSize.height - 16);
-        grad.addColorStop(0, 'rgba(37, 99, 235, 0.25)');
-        grad.addColorStop(0.5, 'rgba(124, 58, 237, 0.22)');
-        grad.addColorStop(1, 'rgba(5, 150, 105, 0.25)');
+        grad.addColorStop(0, 'rgba(37, 99, 235, 0.24)');
+        grad.addColorStop(0.5, 'rgba(124, 58, 237, 0.2)');
+        grad.addColorStop(1, 'rgba(5, 150, 105, 0.24)');
         ctx.strokeStyle = grad;
         ctx.lineWidth = 1.5;
         ctx.setLineDash([4, 4]);
@@ -493,7 +486,7 @@ export function WorkflowFlowMap({
         ctx.stroke();
         ctx.setLineDash([]);
       } else {
-        edges.forEach((edge, idx) => {
+        for (const edge of edges) {
           const fromKey =
             edge.kind === 'client-project'
               ? `client-out:${edge.clientId}`
@@ -504,7 +497,7 @@ export function WorkflowFlowMap({
               : `out-in:${edge.outputId}`;
           const p0 = ports[fromKey];
           const p3 = ports[toKey];
-          if (!p0 || !p3) return;
+          if (!p0 || !p3) continue;
 
           const dx = Math.max(24, Math.abs(p3.x - p0.x) * 0.48);
           const cp1: Point = { x: p0.x + dx, y: p0.y };
@@ -514,14 +507,10 @@ export function WorkflowFlowMap({
           const dimmed = highlightSets.filtering && !highlighted;
 
           ctx.save();
-          if (edge.dashed && !highlighted) {
-            ctx.setLineDash([4, 4]);
-          } else {
-            ctx.setLineDash([]);
-          }
+          ctx.setLineDash(edge.dashed && !highlighted ? [4, 4] : []);
 
           if (highlighted) {
-            ctx.globalAlpha = 0.24;
+            ctx.globalAlpha = 0.22;
             ctx.strokeStyle = edge.color;
             ctx.lineWidth = 5;
             ctx.beginPath();
@@ -530,69 +519,22 @@ export function WorkflowFlowMap({
             ctx.stroke();
           }
 
-          ctx.globalAlpha = dimmed ? 0.08 : highlighted ? 0.92 : edge.dashed ? 0.22 : 0.42;
+          ctx.globalAlpha = dimmed ? 0.08 : highlighted ? 0.92 : edge.dashed ? 0.24 : 0.42;
           ctx.strokeStyle = edge.color;
           ctx.lineWidth = highlighted ? 2.1 : edge.dashed ? 1.1 : 1.45;
           ctx.beginPath();
           ctx.moveTo(p0.x, p0.y);
           ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y);
           ctx.stroke();
-
-          // Moving luminous particle ONLY during active hover or finite refresh burst
-          if (animatedFrame && (highlighted || (!dimmed && edge.animated))) {
-            const t = (phase + idx * 0.19) % 1;
-            const pt = evalCubicBezier(p0, cp1, cp2, p3, t);
-            const r = highlighted ? 3.2 : 2.3 + pulseBoostRef.current * 1.1;
-            ctx.setLineDash([]);
-            ctx.globalAlpha = highlighted ? 0.95 : 0.72;
-            ctx.fillStyle = edge.color;
-            ctx.beginPath();
-            ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
-            ctx.fill();
-          }
-
           ctx.restore();
-        });
+        }
       }
 
       ctx.restore();
-    };
+    });
 
-    const tick = (now: number) => {
-      rafId = 0;
-      if (disposed) return;
-      const animateThisFrame = shouldAnimateNow();
-      drawFrame(now, animateThisFrame);
-      if (shouldAnimateNow()) {
-        rafId = window.requestAnimationFrame(tick);
-      } else if (animateThisFrame) {
-        // Settle cleanly onto crisp static topology without lingering particles
-        drawFrame(now, false);
-      }
-    };
-
-    const onVisibilityChange = () => {
-      if (document.hidden) {
-        if (rafId) {
-          window.cancelAnimationFrame(rafId);
-          rafId = 0;
-        }
-        return;
-      }
-      lastTime = performance.now();
-      if (!rafId) {
-        tick(lastTime);
-      }
-    };
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    tick(lastTime);
-    return () => {
-      disposed = true;
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      if (rafId) window.cancelAnimationFrame(rafId);
-    };
-  }, [edges, highlightSets, hoveredNode, reduced, refreshPulseKey, stageSize.height, stageSize.width]);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [edges, highlightSets, stageSize.height, stageSize.width]);
 
   const shippedStats = shippedPulse?.stats;
   const shippedTotal =
@@ -606,22 +548,26 @@ export function WorkflowFlowMap({
 
   const activeReadout = useMemo(() => {
     if (!activeNode) {
-      return tx('悬停节点追踪脉络 · 点击打开对应视图', 'Hover a node to trace flow · Click to open');
+      return tx(
+        '悬停节点追踪脉络 · 点击项目或交付节点展开快捷详情',
+        'Hover to trace flow · Click any project or delivery node to inspect',
+      );
     }
     if (activeNode.kind === 'client') {
       const count = clientCountMap.get(activeNode.id) ?? 0;
       const linked = clientLinkedCounts.get(activeNode.id) ?? 0;
       return tx(
-        `${clientLabel(activeNode.id)}：${count} 次会话 · 关联 ${linked} 个焦点项目`,
-        `${clientLabel(activeNode.id)}: ${count} sessions · ${linked} focus project(s)`,
+        `${clientLabel(activeNode.id)}：${count} 次会话 · 关联 ${linked} 个项目`,
+        `${clientLabel(activeNode.id)}: ${count} sessions · ${linked} project(s)`,
       );
     }
     if (activeNode.kind === 'project') {
-      const p = focusProjects.find((x) => x.id === activeNode.id);
-      if (!p) return tx('点击打开项目详情', 'Click to open project');
+      const p = visibleProjects.find((x) => x.id === activeNode.id);
+      if (!p) return tx('点击展开项目快捷详情', 'Click to inspect project');
       const summary = shippedPulse?.project_summaries?.[p.id];
       const tag = projectTags?.[p.id];
-      const nextStep = p.next_action?.trim() || summary?.latest_achievement?.title || p.latest_handoff_summary;
+      const nextStep =
+        p.next_action?.trim() || summary?.latest_achievement?.title || p.latest_handoff_summary;
       const prs = openPrByProject.get(p.id) ?? 0;
       const parts = [p.name, statusLabel(p.status)];
       if (tag?.dominant_model) parts.push(tag.dominant_model);
@@ -640,17 +586,17 @@ export function WorkflowFlowMap({
     }
     if (activeNode.id === 'shipped') {
       return tx(
-        `近 14 天交付：已合并 PR ${shippedStats?.merged_prs_14d ?? 0} · 版本 ${shippedStats?.releases_14d ?? 0} · 里程碑 ${shippedStats?.milestones_done_14d ?? 0}`,
+        `近 14 天交付：合并 PR ${shippedStats?.merged_prs_14d ?? 0} · 版本 ${shippedStats?.releases_14d ?? 0} · 里程碑 ${shippedStats?.milestones_done_14d ?? 0}`,
         `14d Shipped: ${shippedStats?.merged_prs_14d ?? 0} PRs · ${shippedStats?.releases_14d ?? 0} releases · ${shippedStats?.milestones_done_14d ?? 0} milestones`,
       );
     }
     return stalledProjects > 0 && primaryStalled
       ? tx(
           `停滞预警：${primaryStalled.name} 已 ${primaryStalled.stale_days} 天未更新`,
-          `Stalled alert: ${primaryStalled.name} inactive ${primaryStalled.stale_days}d`,
+          `Stalled alert: ${primaryStalled.name} idle ${primaryStalled.stale_days}d`,
         )
       : tx(
-          `推进顺畅：${inboxIdeas} 条灵感待孵化 · ${statusCounts.completed} 个项目已完成`,
+          `推进顺畅：${inboxIdeas} 条灵感待处理 · ${statusCounts.completed} 个项目已完成`,
           `On track: ${inboxIdeas} inbox ideas · ${statusCounts.completed} completed`,
         );
   }, [
@@ -658,7 +604,6 @@ export function WorkflowFlowMap({
     clientCountMap,
     clientLabel,
     clientLinkedCounts,
-    focusProjects,
     inboxIdeas,
     latestOpenPr,
     openPrByProject,
@@ -673,13 +618,8 @@ export function WorkflowFlowMap({
     statusCounts.completed,
     statusLabel,
     tx,
+    visibleProjects,
   ]);
-
-  const openAttention = () => {
-    if (stalledProjects > 0 && primaryStalled) onOpenProject(primaryStalled);
-    else if (onGoIdeas) onGoIdeas();
-    else onGoBoard();
-  };
 
   const togglePin = (node: ActiveFlowNode) => {
     setPinnedNode((prev) => (sameActiveNode(prev, node) ? null : node));
@@ -688,21 +628,21 @@ export function WorkflowFlowMap({
   return (
     <section
       data-testid="overview-workflow-map"
-      className="stagger-card wf-flow-map"
+      className="wf-flow-map"
     >
       <div className="wf-flow-map__header">
         <h2>{tx('协作总览图', 'Workspace Map')}</h2>
         <div
           role="group"
-          aria-label={tx('项目状态快捷入口', 'Project status shortcuts')}
+          aria-label={tx('项目状态筛选', 'Project status filters')}
           className="wf-flow-map__shortcuts"
         >
           <button
             type="button"
-            onClick={() => (onGoIdeas ? onGoIdeas() : onGoBoard())}
+            onClick={onOpenIdeas}
             className="wf-flow-map__shortcut"
             data-tone="ideas"
-            title={tx('查看灵感收件箱', 'Open ideas inbox')}
+            title={tx('打开灵感页', 'Open Ideas view')}
           >
             <Lightbulb size={14} />
             <span>{tx('灵感', 'Ideas')}</span>
@@ -712,7 +652,8 @@ export function WorkflowFlowMap({
             <button
               key={status}
               type="button"
-              onClick={() => onSelectStatus(statusFilter === status ? 'all' : status)}
+              data-testid={`map-filter-${status}`}
+              onClick={() => setStatusFilter((prev) => (prev === status ? 'all' : status))}
               aria-pressed={statusFilter === status}
               className="wf-flow-map__shortcut"
               data-tone={status}
@@ -724,10 +665,8 @@ export function WorkflowFlowMap({
           {stalledProjects > 0 && (
             <button
               type="button"
-              onClick={() => {
-                if (primaryStalled) onOpenProject(primaryStalled);
-                else onGoBoard();
-              }}
+              data-testid="map-filter-stalled"
+              onClick={() => onSelectDelivery('attention')}
               className="wf-flow-map__shortcut"
               data-tone="alert"
             >
@@ -743,7 +682,7 @@ export function WorkflowFlowMap({
       <div
         ref={stageRef}
         className="wf-flow-map__stage"
-        onMouseLeave={() => setHoveredNode(null)}
+        onMouseLeave={() => scheduleHoverNode(null)}
       >
         <canvas
           ref={canvasRef}
@@ -754,12 +693,12 @@ export function WorkflowFlowMap({
           className="pointer-events-none absolute inset-0 block h-full w-full"
         />
 
-        <div className="relative z-10 grid grid-cols-1 gap-3 lg:grid-cols-[172px_minmax(0,1fr)_192px] xl:grid-cols-[196px_minmax(0,1fr)_220px] lg:gap-x-8 xl:gap-x-12 items-center">
+        <div className="relative z-10 grid grid-cols-1 gap-3 lg:grid-cols-[176px_minmax(0,1fr)_198px] xl:grid-cols-[200px_minmax(0,1fr)_228px] lg:gap-x-8 xl:gap-x-12 items-start">
           {/* Column 1: AI Clients */}
           <div className="space-y-1.5 min-w-0">
             <div className="wf-flow-map__stage-heading">
               <span>{tx('AI 协作端', 'AI Clients')}</span>
-              <span className="rounded bg-white/90 px-1.5 py-0.5 text-[10.5px] font-medium text-[#526074] border border-[#E3E8F0]">
+              <span className="wf-flow-map__badge">
                 {clientRange === '14d' ? tx('近 14 天', '14d') : tx('全部', 'All')}
               </span>
             </div>
@@ -778,9 +717,9 @@ export function WorkflowFlowMap({
                     key={clientId}
                     type="button"
                     data-testid={`workflow-client-${clientId}`}
-                    onMouseEnter={() => setHoveredNode({ kind: 'client', id: clientId })}
-                    onFocus={() => setHoveredNode({ kind: 'client', id: clientId })}
-                    onBlur={() => setHoveredNode(null)}
+                    onMouseEnter={() => scheduleHoverNode({ kind: 'client', id: clientId })}
+                    onFocus={() => scheduleHoverNode({ kind: 'client', id: clientId })}
+                    onBlur={() => scheduleHoverNode(null)}
                     onClick={() => togglePin({ kind: 'client', id: clientId })}
                     aria-pressed={isPinned}
                     className="wf-flow-map__node wf-flow-map__node--client"
@@ -788,13 +727,13 @@ export function WorkflowFlowMap({
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <span className={`h-2 w-2 rounded-full shrink-0 ${cTheme.dotCls}`} />
-                      <span className="text-[12px] font-semibold text-[#0F172A] truncate">
+                      <span className="text-[12.5px] font-semibold text-[#0F172A] truncate">
                         {clientLabel(clientId)}
                       </span>
                     </span>
-                    <span className="flex items-center gap-1.5 shrink-0 text-[11px] tabular-nums">
+                    <span className="flex items-center gap-1.5 shrink-0 text-[11.5px] tabular-nums">
                       {linkedCount > 0 && (
-                        <span className="hidden lg:inline-block rounded bg-[#F1F5F9] px-1.5 py-0.5 text-[10px] font-medium text-[#475569]">
+                        <span className="hidden lg:inline-block rounded-lg bg-[#F1F5F9] px-1.5 py-0.5 text-[10.5px] font-medium text-[#475569]">
                           {linkedCount}
                           {tx('项', '')}
                         </span>
@@ -815,33 +754,60 @@ export function WorkflowFlowMap({
             </div>
           </div>
 
-          {/* Column 2: Focus Projects */}
+          {/* Column 2: Focus / All Projects */}
           <div className="space-y-1.5 min-w-0">
             <div className="wf-flow-map__stage-heading">
-              <span>
-                {tx('焦点项目', 'Focus Projects')}
-                {projects.length > 0 && (
-                  <span className="ml-1 font-medium text-[#64748B] tabular-nums">
-                    ({focusProjects.length}/{projects.length})
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span>
+                  {projectScope === 'focus'
+                    ? tx('焦点项目', 'Focus Projects')
+                    : tx('全部项目', 'All Projects')}
+                </span>
+                {rankedProjects.length > 0 && (
+                  <span className="font-medium text-[#64748B] tabular-nums">
+                    ({visibleProjects.length}/{rankedProjects.length})
                   </span>
                 )}
               </span>
-              {projects.length > 4 && (
-                <button
-                  type="button"
-                  onClick={onGoBoard}
-                  className="wf-flow-map__view-all"
+
+              {rankedProjects.length > 4 && (
+                <div
+                  role="group"
+                  aria-label={tx('项目显示范围', 'Project scope')}
+                  className="wf-flow-map__scope-toggle"
                 >
-                  {tx('全部项目', 'View all')}
-                  <ArrowRight size={14} />
-                </button>
+                  <button
+                    type="button"
+                    data-testid="map-scope-focus"
+                    aria-pressed={projectScope === 'focus'}
+                    onClick={() => setProjectScope('focus')}
+                    className="wf-flow-map__scope-btn"
+                  >
+                    {tx('焦点项目', 'Focus')}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="map-scope-all"
+                    aria-pressed={projectScope === 'all'}
+                    onClick={() => setProjectScope('all')}
+                    className="wf-flow-map__scope-btn"
+                  >
+                    {tx('全部项目', 'All')}
+                  </button>
+                </div>
               )}
             </div>
 
-            {focusProjects.length === 0 ? (
+            {visibleProjects.length === 0 ? (
               <button
                 type="button"
-                onClick={onOpenDiscovery}
+                onClick={() => {
+                  if (statusFilter !== 'all') {
+                    setStatusFilter('all');
+                  } else {
+                    onOpenDiscovery();
+                  }
+                }}
                 className="wf-flow-map__node wf-flow-map__node--empty"
               >
                 <span
@@ -850,7 +816,11 @@ export function WorkflowFlowMap({
                   className="hidden lg:block pointer-events-none absolute -left-[5px] top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white bg-[#2563EB]"
                 />
                 <Radar size={17} />
-                <span>{tx('扫描本地项目以生成协作图', 'Scan local projects to build the map')}</span>
+                <span>
+                  {statusFilter !== 'all'
+                    ? tx('当前筛选下无项目，点击显示全部', 'No projects in this filter · Show all')
+                    : tx('发现本地项目以生成协作图', 'Discover local projects to build the map')}
+                </span>
                 <ChevronRight size={16} className="wf-flow-map__node-arrow" />
                 <span
                   data-flow-port="proj-out:empty"
@@ -860,7 +830,7 @@ export function WorkflowFlowMap({
               </button>
             ) : (
               <div className="space-y-1.5">
-                {focusProjects.map((p) => {
+                {visibleProjects.map((p) => {
                   const pTheme = PROJECT_STATUS_THEMES[p.status] ?? PROJECT_STATUS_THEMES.in_progress;
                   const summary = shippedPulse?.project_summaries?.[p.id];
                   const projOpenPrs = openPrByProject.get(p.id) ?? 0;
@@ -873,10 +843,11 @@ export function WorkflowFlowMap({
                     p.latest_handoff_summary?.trim() ||
                     (summary?.git?.branch
                       ? tx(`分支 ${summary.git.branch}`, `Branch ${summary.git.branch}`)
-                      : tx('点击查看项目详情', 'Click to view details'));
+                      : tx('点击展开快捷详情', 'Click to inspect'));
 
                   const isHighlighted =
                     !highlightSets.filtering || highlightSets.activeProjects.has(p.id);
+                  const isSelected = selectedProjectId === p.id;
                   const isNodeHovered =
                     activeNode?.kind === 'project' && activeNode.id === p.id;
                   const hoverTag = isNodeHovered ? projectTags?.[p.id] : undefined;
@@ -886,17 +857,18 @@ export function WorkflowFlowMap({
                       key={p.id}
                       type="button"
                       data-testid={`workflow-focus-project-${p.slug}`}
-                      aria-label={`${tx('打开项目', 'Open project')} ${p.name}`}
+                      aria-label={`${tx('查看项目', 'Inspect project')} ${p.name}`}
+                      aria-pressed={isSelected}
                       onMouseEnter={() => {
-                        setHoveredNode({ kind: 'project', id: p.id });
+                        scheduleHoverNode({ kind: 'project', id: p.id });
                         onHoverProjectNode?.(p.id);
                       }}
                       onFocus={() => {
-                        setHoveredNode({ kind: 'project', id: p.id });
+                        scheduleHoverNode({ kind: 'project', id: p.id });
                         onHoverProjectNode?.(p.id);
                       }}
-                      onBlur={() => setHoveredNode(null)}
-                      onClick={() => onOpenProject(p)}
+                      onBlur={() => scheduleHoverNode(null)}
+                      onClick={() => onSelectProject(p)}
                       className="wf-flow-map__node wf-flow-map__node--project"
                       data-muted={!isHighlighted || undefined}
                     >
@@ -914,7 +886,7 @@ export function WorkflowFlowMap({
                             style={{ backgroundColor: pTheme.hex }}
                             aria-hidden="true"
                           />
-                          <span className="text-[12.5px] font-semibold text-[#0F172A] truncate">
+                          <span className="text-[13px] font-semibold text-[#0F172A] truncate">
                             {p.name}
                           </span>
                           {subtitleHint && (
@@ -926,21 +898,21 @@ export function WorkflowFlowMap({
 
                         <span className="flex items-center gap-1 shrink-0 tabular-nums">
                           {projOpenPrs > 0 && (
-                            <span className="inline-flex items-center gap-0.5 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#047857]">
+                            <span className="inline-flex items-center gap-0.5 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#047857]">
                               <GitPullRequest className="h-2.5 w-2.5" />
                               <span>PR {projOpenPrs}</span>
                             </span>
                           )}
                           {p.stalled ? (
-                            <span className="inline-flex items-center rounded-full border border-[#FECDD3] bg-[#FFF1F2] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#BE123C]">
+                            <span className="inline-flex items-center rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#BE123C]">
                               {tx(`停滞 ${p.stale_days}d`, `Stalled ${p.stale_days}d`)}
                             </span>
                           ) : summary && summary.percent !== null ? (
-                            <span className="rounded-full bg-[#F1F5F9] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#334155]">
+                            <span className="rounded-lg bg-[#F1F5F9] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#334155]">
                               {summary.percent}%
                             </span>
                           ) : (
-                            <span className={`rounded-full border px-1.5 py-0.5 text-[10px] font-semibold ${pTheme.badgeCls}`}>
+                            <span className={`rounded-lg border px-1.5 py-0.5 text-[10.5px] font-semibold ${pTheme.badgeCls}`}>
                               {statusLabel(p.status)}
                             </span>
                           )}
@@ -948,11 +920,11 @@ export function WorkflowFlowMap({
                         </span>
                       </span>
 
-                      <span className="flex items-center justify-between gap-2 min-w-0 text-[11px] text-[#526074]">
+                      <span className="flex items-center justify-between gap-2 min-w-0 text-[11.5px] text-[#526074]">
                         <span className="min-w-0 truncate">{subtitle}</span>
                         <span className="flex items-center gap-1.5 min-w-0 tabular-nums">
                           {hoverTag && (hoverTag.dominant_model || hoverTag.top_skill) && (
-                            <span className="wf-flow-map__node-tag rounded bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#1D4ED8] truncate">
+                            <span className="wf-flow-map__node-tag rounded-lg bg-[#EFF6FF] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#1D4ED8] truncate">
                               {[hoverTag.dominant_model, hoverTag.top_skill].filter(Boolean).join(' · ')}
                             </span>
                           )}
@@ -990,10 +962,11 @@ export function WorkflowFlowMap({
               <button
                 type="button"
                 data-testid="workflow-output-open-pr"
-                onMouseEnter={() => setHoveredNode({ kind: 'output', id: 'open_pr' })}
-                onFocus={() => setHoveredNode({ kind: 'output', id: 'open_pr' })}
-                onBlur={() => setHoveredNode(null)}
-                onClick={onFocusOpenPrs}
+                aria-pressed={selectedDelivery === 'open_pr'}
+                onMouseEnter={() => scheduleHoverNode({ kind: 'output', id: 'open_pr' })}
+                onFocus={() => scheduleHoverNode({ kind: 'output', id: 'open_pr' })}
+                onBlur={() => scheduleHoverNode(null)}
+                onClick={() => onSelectDelivery('open_pr')}
                 className="wf-flow-map__node wf-flow-map__node--output"
                 data-muted={(highlightSets.filtering && !highlightSets.activeOutputs.has('open_pr')) || undefined}
                 data-tone={openPrCount > 0 ? 'open' : undefined}
@@ -1017,7 +990,7 @@ export function WorkflowFlowMap({
                     {openPrCount}
                   </span>
                 </span>
-                <span className="text-[11px] text-[#526074] truncate">
+                <span className="text-[11.5px] text-[#526074] truncate">
                   {latestOpenPr
                     ? `${latestOpenPr.project_name} · ${latestOpenPr.item.title}`
                     : tx('暂无待合并 PR', 'No open pull requests')}
@@ -1028,10 +1001,11 @@ export function WorkflowFlowMap({
               <button
                 type="button"
                 data-testid="workflow-output-shipped"
-                onMouseEnter={() => setHoveredNode({ kind: 'output', id: 'shipped' })}
-                onFocus={() => setHoveredNode({ kind: 'output', id: 'shipped' })}
-                onBlur={() => setHoveredNode(null)}
-                onClick={onFocusShipped}
+                aria-pressed={selectedDelivery === 'shipped'}
+                onMouseEnter={() => scheduleHoverNode({ kind: 'output', id: 'shipped' })}
+                onFocus={() => scheduleHoverNode({ kind: 'output', id: 'shipped' })}
+                onBlur={() => scheduleHoverNode(null)}
+                onClick={() => onSelectDelivery('shipped')}
                 className="wf-flow-map__node wf-flow-map__node--output"
                 data-muted={(highlightSets.filtering && !highlightSets.activeOutputs.has('shipped')) || undefined}
               >
@@ -1050,7 +1024,7 @@ export function WorkflowFlowMap({
                     {shippedTotal > 0 ? shippedTotal : featureCommits14d}
                   </span>
                 </span>
-                <span className="text-[11px] text-[#526074] truncate tabular-nums">
+                <span className="text-[11.5px] text-[#526074] truncate tabular-nums">
                   {shippedTotal > 0
                     ? tx(
                         `合并 ${shippedStats?.merged_prs_14d ?? 0} · 版本 ${shippedStats?.releases_14d ?? 0} · 里程碑 ${shippedStats?.milestones_done_14d ?? 0}`,
@@ -1058,7 +1032,7 @@ export function WorkflowFlowMap({
                       )
                     : featureCommits14d > 0
                       ? tx(`${featureCommits14d} 次功能提交`, `${featureCommits14d} feature commits`)
-                      : tx('点击查看近期交付动态', 'Click to view shipped pulse')}
+                      : tx('点击查看近期交付清单', 'Click to view 14d deliveries')}
                 </span>
               </button>
 
@@ -1066,10 +1040,11 @@ export function WorkflowFlowMap({
               <button
                 type="button"
                 data-testid="workflow-output-attention"
-                onMouseEnter={() => setHoveredNode({ kind: 'output', id: 'attention' })}
-                onFocus={() => setHoveredNode({ kind: 'output', id: 'attention' })}
-                onBlur={() => setHoveredNode(null)}
-                onClick={openAttention}
+                aria-pressed={selectedDelivery === 'attention'}
+                onMouseEnter={() => scheduleHoverNode({ kind: 'output', id: 'attention' })}
+                onFocus={() => scheduleHoverNode({ kind: 'output', id: 'attention' })}
+                onBlur={() => scheduleHoverNode(null)}
+                onClick={() => onSelectDelivery('attention')}
                 className="wf-flow-map__node wf-flow-map__node--output"
                 data-muted={(highlightSets.filtering && !highlightSets.activeOutputs.has('attention')) || undefined}
                 data-tone={stalledProjects > 0 ? 'alert' : undefined}
@@ -1094,7 +1069,7 @@ export function WorkflowFlowMap({
                     <span>
                       {stalledProjects > 0
                         ? tx('停滞预警', 'Stalled Alert')
-                        : tx('待孵化灵感', 'Ideas Inbox')}
+                        : tx('待处理灵感', 'Ideas Inbox')}
                     </span>
                   </span>
                   <span
@@ -1105,7 +1080,7 @@ export function WorkflowFlowMap({
                     {stalledProjects > 0 ? stalledProjects : inboxIdeas}
                   </span>
                 </span>
-                <span className="text-[11px] text-[#526074] truncate">
+                <span className="text-[11.5px] text-[#526074] truncate">
                   {stalledProjects > 0 && primaryStalled
                     ? tx(
                         `${primaryStalled.name} · ${primaryStalled.stale_days} 天未更新`,
@@ -1121,7 +1096,9 @@ export function WorkflowFlowMap({
           </div>
         </div>
       </div>
-      <p className="wf-flow-map__readout" title={activeReadout}>{activeReadout}</p>
+      <p className="wf-flow-map__readout" title={activeReadout}>
+        {activeReadout}
+      </p>
     </section>
   );
 }
@@ -1129,7 +1106,7 @@ export function WorkflowFlowMap({
 function useIsomorphicMeasure(
   measure: () => void,
   stageRef: RefObject<HTMLDivElement | null>,
-  focusProjects: ProjectDto[],
+  visibleProjects: ProjectDto[],
   clientItems: ClientActivityCount[],
   openPrCount: number,
   stalledProjects: number,
@@ -1142,7 +1119,7 @@ function useIsomorphicMeasure(
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, [measure, focusProjects, clientItems, openPrCount, stalledProjects]);
+  }, [measure, visibleProjects, clientItems, openPrCount, stalledProjects]);
 
   useEffect(() => {
     const el = stageRef.current;

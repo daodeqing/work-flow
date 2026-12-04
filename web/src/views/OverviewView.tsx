@@ -1,24 +1,20 @@
-import { useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { toast } from 'sonner';
 import {
-  Activity,
   AlertTriangle,
-  CheckCircle2,
-  ChevronRight,
   Clock,
+  Copy,
   ExternalLink,
-  Flag,
   FolderOpen,
+  GitBranch,
   GitPullRequest,
-  Layers,
   Lightbulb,
-  Play,
-  Plus,
   Radar,
   RefreshCw,
-  Tag,
+  Sparkles,
+  X,
 } from '../assets/work-flow-action-icons';
-import { AnimatePresence, motion } from 'motion/react';
 import { hubApi, openExternalUrl } from '../api/client';
 import { intelligenceApi } from '../api/intelligence';
 import {
@@ -27,28 +23,22 @@ import {
   formatAchievementShortDate,
 } from '../components/AchievementVisuals';
 import {
-  ActivityTimelineChart,
-  ClientActivityChart,
-  StatusDistributionChart,
-} from '../components/Charts';
-import {
   ClientSourceBadge,
   ProjectStatusBadge,
   StalledBadge,
 } from '../components/StatusBadge';
-import { Button } from '../components/ui/Button';
-import { LottieSuccessBurst } from '../components/ui/LottieMicro';
-import { WorkflowFlowMap } from '../components/visuals/WorkflowFlowMap';
+import { Button, IconButton } from '../components/ui/Button';
+import { ViewSkeleton } from '../components/ui/Skeleton';
+import { useModalLayer } from '../components/ui/modalStack';
+import { FAST_EXIT_TRANSITION, SPRING_DRAWER_TRANSITION } from '../components/ui/motion';
 import {
-  FAST_EXIT_TRANSITION,
-  SPRING_PILL_TRANSITION,
-  prefersReducedMotion,
-  useCardStagger,
-} from '../components/ui/motion';
+  WorkflowFlowMap,
+  type DeliveryCategory,
+} from '../components/visuals/WorkflowFlowMap';
 import { useI18n } from '../i18n';
 import { formatSyncAgo } from '../lib/uiPrefs';
+import { createSeqGuard, getSwr, setSwr } from '../lib/uxRuntime';
 import type {
-  AchievementKind,
   GlobalAchievementItemDto,
   GlobalAnalyticsDto,
   GlobalShippedPulseDto,
@@ -56,88 +46,95 @@ import type {
   ProjectHoverTagDto,
   ProjectStatus,
 } from '../types/api';
-import { buildProjectDisambiguationMap, sortProjects } from '../utils/projects';
+import {
+  buildProjectDisambiguationMap,
+  sortProjects,
+  sumRecent7dChats,
+} from '../utils/projects';
 import './OverviewView.css';
 
-type PulseFilter = 'all' | AchievementKind;
-
-interface OverviewMetricProps {
-  label: string;
-  value: number;
-  icon: ReactNode;
-  detail?: string;
-  tone?: 'primary' | 'alert';
-  onClick?: () => void;
-}
-
-function OverviewMetric({ label, value, icon, detail, tone, onClick }: OverviewMetricProps) {
-  const content = (
-    <>
-      <span className="wf-overview-metric__heading">
-        <span className="wf-overview-metric__icon" aria-hidden="true">{icon}</span>
-        <span>{label}</span>
-        {onClick && <ChevronRight className="wf-overview-metric__arrow" />}
-      </span>
-      <span className="wf-overview-metric__reading">
-        <strong>{value}</strong>
-        {detail && <span>{detail}</span>}
-      </span>
-    </>
-  );
-
-  return onClick ? (
-    <button type="button" className="wf-overview-metric" data-tone={tone} onClick={onClick}>
-      {content}
-    </button>
-  ) : (
-    <div className="wf-overview-metric" data-tone={tone}>{content}</div>
-  );
-}
-
-function formatLastSynced(iso: string | null | undefined, lang: 'zh' | 'en'): string | null {
-  if (!iso || Number.isNaN(Date.parse(iso))) return null;
-  return formatSyncAgo(iso, lang);
-}
-
-interface OverviewViewProps {
-  analytics: GlobalAnalyticsDto | null;
+export interface OverviewViewProps {
   projects: ProjectDto[];
-  shippedPulse?: GlobalShippedPulseDto | null;
-  lastSyncAt?: string | null;
-  onOpenProject: (project: ProjectDto) => void;
-  onGoBoard: () => void;
-  onGoIdeas?: () => void;
-  onOpenDiscovery: () => void;
+  loading: boolean;
+  refreshing: boolean;
+  lastUpdatedAt: number | null;
   onRefresh: (opts?: { force?: boolean }) => Promise<void> | void;
-  onNotice: (msg: string) => void;
+  onProjectsMutated: (nextProjects: ProjectDto[]) => void;
+  onOpenIdeas: (projectId?: string) => void;
+  onOpenDiscovery: () => void;
+  onOpenConnections: () => void;
+  selectedProjectId?: string | null;
+  onClearSelectedProject?: () => void;
 }
+
+const SWR_ANALYTICS_KEY = 'overview:analytics';
+const SWR_PULSE_KEY = 'overview:shipped-pulse';
+
+const QUICK_STATUS_OPTIONS: ProjectStatus[] = ['incubating', 'in_progress', 'completed'];
 
 export function OverviewView({
-  analytics,
   projects,
-  shippedPulse,
-  lastSyncAt,
-  onOpenProject,
-  onGoBoard,
-  onGoIdeas,
-  onOpenDiscovery,
+  loading,
+  refreshing,
+  lastUpdatedAt,
   onRefresh,
-  onNotice,
+  onProjectsMutated,
+  onOpenIdeas,
+  onOpenDiscovery,
+  onOpenConnections,
+  selectedProjectId,
+  onClearSelectedProject,
 }: OverviewViewProps) {
   const { tx, lang, statusLabel } = useI18n();
-  const [pulseFilter, setPulseFilter] = useState<PulseFilter>('all');
-  const [clientRange, setClientRange] = useState<'14d' | 'all' | null>(null);
-  const [refreshing, setRefreshing] = useState(false);
-  const [refreshPulseKey, setRefreshPulseKey] = useState(0);
-
-  const rootRef = useRef<HTMLDivElement>(null);
-  const shippedPulseRef = useRef<HTMLElement>(null);
-  const hoverTagsLoadedRef = useRef(false);
+  const [analytics, setAnalytics] = useState<GlobalAnalyticsDto | null>(
+    () => getSwr<GlobalAnalyticsDto>(SWR_ANALYTICS_KEY)?.data ?? null,
+  );
+  const [shippedPulse, setShippedPulse] = useState<GlobalShippedPulseDto | null>(
+    () => getSwr<GlobalShippedPulseDto>(SWR_PULSE_KEY)?.data ?? null,
+  );
   const [projectTags, setProjectTags] = useState<Record<string, ProjectHoverTagDto>>({});
-  // Subtle initial entrance on mount only — never re-fade cards on filter/sort clicks
-  useCardStagger(rootRef, '.stagger-card', 'overview');
+  const [localRefreshing, setLocalRefreshing] = useState(false);
 
-  const handleHoverProjectNode = () => {
+  const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(
+    selectedProjectId ?? null,
+  );
+  const [inspectedDelivery, setInspectedDelivery] = useState<DeliveryCategory | null>(null);
+
+  const hoverTagsLoadedRef = useRef(false);
+  const seqGuardRef = useRef(createSeqGuard());
+
+  // Sync externally focused project (e.g., from CommandPalette)
+  useEffect(() => {
+    if (selectedProjectId) {
+      setInspectedDelivery(null);
+      setInspectedProjectId(selectedProjectId);
+    }
+  }, [selectedProjectId]);
+
+  const fetchOverviewExtras = useCallback(async (force = false) => {
+    const seq = seqGuardRef.current.next();
+    const [gAnalytics, pulse] = await Promise.all([
+      hubApi.getGlobalAnalytics().catch(() => null),
+      hubApi
+        .getRecentAchievements({ days: 14, limit: 18, refresh: force })
+        .catch(() => null),
+    ]);
+    if (!seqGuardRef.current.isLatest(seq)) return;
+    if (gAnalytics) {
+      setSwr(SWR_ANALYTICS_KEY, gAnalytics);
+      setAnalytics(gAnalytics);
+    }
+    if (pulse) {
+      setSwr(SWR_PULSE_KEY, pulse);
+      setShippedPulse(pulse);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchOverviewExtras(false);
+  }, [fetchOverviewExtras, lastUpdatedAt]);
+
+  const handleHoverProjectNode = useCallback(() => {
     if (hoverTagsLoadedRef.current) return;
     hoverTagsLoadedRef.current = true;
     void intelligenceApi
@@ -146,7 +143,7 @@ export function OverviewView({
       .catch(() => {
         hoverTagsLoadedRef.current = false;
       });
-  };
+  }, []);
 
   const disambiguationMap = useMemo(
     () => buildProjectDisambiguationMap(projects),
@@ -161,45 +158,24 @@ export function OverviewView({
       paused: 0,
       archived: 0,
     };
-    if (analytics?.projects_by_status && analytics.projects_by_status.length > 0) {
-      for (const row of analytics.projects_by_status) {
-        map[row.status] = row.count;
-      }
-    } else {
-      for (const p of projects) {
-        map[p.status] = (map[p.status] ?? 0) + 1;
-      }
+    for (const p of projects) {
+      map[p.status] = (map[p.status] ?? 0) + 1;
     }
     return map;
-  }, [analytics?.projects_by_status, projects]);
-
-  const totalProjects = analytics?.total_projects ?? projects.length;
-  const stalledProjects =
-    analytics?.stalled_projects ?? projects.filter((p) => p.stalled).length;
-  const inboxIdeas = analytics?.inbox_ideas ?? 0;
-
-  const focusPulseSection = (nextFilter: PulseFilter) => {
-    setPulseFilter(nextFilter);
-    window.requestAnimationFrame(() => {
-      shippedPulseRef.current?.scrollIntoView({
-        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
-        block: 'nearest',
-      });
-    });
-  };
+  }, [projects]);
 
   const stalledList = useMemo(
     () => sortProjects(projects.filter((p) => p.stalled), 'smart'),
     [projects],
   );
+  const stalledProjects = stalledList.length;
+  const inboxIdeas = analytics?.inbox_ideas ?? 0;
 
-  // Client activity distribution: toggle cleanly between 14d (matching 14d trend) and all-time
   const has14dClientActivity = useMemo(
     () => (analytics?.client_activity_14d ?? []).some((row) => row.total > 0),
     [analytics?.client_activity_14d],
   );
-  const activeClientRange: '14d' | 'all' =
-    clientRange ?? (has14dClientActivity ? '14d' : 'all');
+  const activeClientRange: '14d' | 'all' = has14dClientActivity ? '14d' : 'all';
   const activeClientItems = useMemo(() => {
     if (activeClientRange === '14d' && analytics?.client_activity_14d) {
       return analytics.client_activity_14d;
@@ -207,13 +183,12 @@ export function OverviewView({
     return analytics?.client_activity ?? [];
   }, [activeClientRange, analytics?.client_activity, analytics?.client_activity_14d]);
 
-  // Open PRs & Recent Achievements merged cleanly with open PRs pinned prominently at top
-  const { openPrItems, openPrCount, mergedPulseFeed } = useMemo(() => {
+  const { openPrItems, openPrCount, shippedItems } = useMemo(() => {
     if (!shippedPulse) {
       return {
         openPrItems: [] as GlobalAchievementItemDto[],
         openPrCount: 0,
-        mergedPulseFeed: [] as GlobalAchievementItemDto[],
+        shippedItems: [] as GlobalAchievementItemDto[],
       };
     }
     const seen = new Set<string>();
@@ -224,149 +199,207 @@ export function OverviewView({
       seen.add(key);
       opens.push(row);
     };
-
-    for (const row of shippedPulse.open_prs ?? []) {
-      pushOpen(row);
-    }
+    for (const row of shippedPulse.open_prs ?? []) pushOpen(row);
     for (const row of shippedPulse.recent_achievements) {
-      if (row.item.kind === 'pr_open') {
-        pushOpen(row);
-      }
+      if (row.item.kind === 'pr_open') pushOpen(row);
     }
     opens.sort((a, b) => b.item.timestamp.localeCompare(a.item.timestamp));
 
-    const others: GlobalAchievementItemDto[] = [];
+    const shipped: GlobalAchievementItemDto[] = [];
     for (const row of shippedPulse.recent_achievements) {
       const key = `${row.project_id}:${row.item.id}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      others.push(row);
+      shipped.push(row);
     }
-
     return {
       openPrItems: opens,
       openPrCount: Math.max(shippedPulse.stats.open_prs_count ?? 0, opens.length),
-      mergedPulseFeed: [...opens, ...others],
+      shippedItems: shipped,
     };
   }, [shippedPulse]);
 
-  const visiblePulseItems = useMemo(() => {
-    if (pulseFilter === 'all') {
-      return mergedPulseFeed.slice(0, 8);
-    }
-    if (pulseFilter === 'pr_open') {
-      return openPrItems.slice(0, 8);
-    }
-    return mergedPulseFeed
-      .filter((row) => row.item.kind === pulseFilter)
-      .slice(0, 8);
-  }, [mergedPulseFeed, openPrItems, pulseFilter]);
-
-  const handleFullRefresh = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    try {
-      const [, ghStatus] = await Promise.all([
-        hubApi.triggerAutoSync().catch(() => null),
-        hubApi.getGitHubStatus().catch(() => null),
-      ]);
-      let ghSynced = 0;
-      if (ghStatus?.connected) {
-        const ghRes = await hubApi.syncAllGitHubRepos(projects).catch(() => null);
-        ghSynced = ghRes?.synced ?? 0;
-      }
-      await onRefresh({ force: true });
-      setRefreshPulseKey((prev) => prev + 1);
-      onNotice(
-        ghSynced > 0
-          ? tx(
-              `已刷新总览并同步 ${ghSynced} 个 GitHub 仓库`,
-              `Overview refreshed & synced ${ghSynced} GitHub repo(s)`,
-            )
-          : tx('总览数据已刷新', 'Overview refreshed'),
-      );
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const retryLoad = async () => {
-    if (refreshing) return;
-    setRefreshing(true);
-    try {
-      await onRefresh({ force: true });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
-    } finally {
-      setRefreshing(false);
-    }
-  };
-
-  const sharePct = (count: number) =>
-    totalProjects > 0 ? `${Math.round((count / totalProjects) * 100)}%` : '0%';
-
-  const syncLabel = formatLastSynced(lastSyncAt ?? shippedPulse?.generated_at, lang);
-  const refreshButton = (
-    <Button
-      data-testid="overview-refresh-btn"
-      variant="secondary"
-      size="sm"
-      loading={refreshing}
-      leadingIcon={<RefreshCw size={16} />}
-      onClick={() => void (analytics ? handleFullRefresh() : retryLoad())}
-    >
-      {refreshing ? tx('刷新中…', 'Refreshing...') : tx('刷新', 'Refresh')}
-    </Button>
+  const inspectedProject = useMemo(
+    () => (inspectedProjectId ? projects.find((p) => p.id === inspectedProjectId) ?? null : null),
+    [inspectedProjectId, projects],
   );
 
-  if (!analytics) {
+  const closeInspector = useCallback(() => {
+    setInspectedProjectId(null);
+    setInspectedDelivery(null);
+    onClearSelectedProject?.();
+  }, [onClearSelectedProject]);
+
+  const handleSelectProject = useCallback((project: ProjectDto) => {
+    setInspectedDelivery(null);
+    setInspectedProjectId(project.id);
+  }, []);
+
+  const handleSelectDelivery = useCallback(
+    (category: DeliveryCategory) => {
+      setInspectedProjectId(null);
+      onClearSelectedProject?.();
+      setInspectedDelivery(category);
+    },
+    [onClearSelectedProject],
+  );
+
+  const handleManualRefresh = async () => {
+    if (localRefreshing) return;
+    setLocalRefreshing(true);
+    try {
+      await Promise.all([
+        hubApi.triggerAutoSync().catch(() => null),
+        onRefresh({ force: true }),
+        fetchOverviewExtras(true),
+      ]);
+      toast.success(tx('总览数据已刷新', 'Overview refreshed'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
+    } finally {
+      setLocalRefreshing(false);
+    }
+  };
+
+  const handleStatusChange = useCallback(
+    async (project: ProjectDto, nextStatus: ProjectStatus) => {
+      if (project.status === nextStatus) return;
+      const prevStatus = project.status;
+      const optimistic = projects.map((item) =>
+        item.id === project.id ? { ...item, status: nextStatus } : item,
+      );
+      onProjectsMutated(optimistic);
+
+      try {
+        await hubApi.updateProject(project.id, { status: nextStatus });
+        toast.success(
+          tx(
+            `已更新为「${statusLabel(nextStatus)}」`,
+            `Updated to ${statusLabel(nextStatus)}`,
+          ),
+          {
+            duration: 5000,
+            action: {
+              label: tx('撤销', 'Undo'),
+              onClick: () => {
+                const reverted = optimistic.map((item) =>
+                  item.id === project.id ? { ...item, status: prevStatus } : item,
+                );
+                onProjectsMutated(reverted);
+                void hubApi
+                  .updateProject(project.id, { status: prevStatus })
+                  .catch(() => {
+                    void onRefresh({ force: true });
+                  });
+              },
+            },
+          },
+        );
+      } catch (err) {
+        onProjectsMutated(projects);
+        toast.error(
+          err instanceof Error ? err.message : tx('状态更新失败', 'Failed to update status'),
+        );
+      }
+    },
+    [onProjectsMutated, onRefresh, projects, statusLabel, tx],
+  );
+
+  const handleOpenFolder = useCallback(
+    async (project: ProjectDto) => {
+      try {
+        const res = await hubApi.openProjectDir(project.id);
+        if (res?.opened) {
+          toast.success(tx('已打开项目目录', 'Opened project folder'));
+          return;
+        }
+      } catch {
+        // Fall through to copy path fallback in browser mode
+      }
+      const pathText = project.local_path?.trim();
+      if (pathText) {
+        await navigator.clipboard?.writeText(pathText).catch(() => undefined);
+        toast.info(tx('已复制目录路径', 'Copied folder path'));
+      } else {
+        toast.error(tx('该项目未记录本地路径', 'No local path recorded'));
+      }
+    },
+    [tx],
+  );
+
+  const handleCopyCapsule = useCallback(
+    async (project: ProjectDto) => {
+      try {
+        const res = await hubApi.getProjectCapsule(project.id);
+        await navigator.clipboard?.writeText(res.capsule_text).catch(() => undefined);
+        toast.success(
+          tx(`已复制交接胶囊（${res.line_count} 行）`, `Copied handoff (${res.line_count} lines)`),
+        );
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : tx('复制交接胶囊失败', 'Failed to copy handoff'),
+        );
+      }
+    },
+    [tx],
+  );
+
+  if (loading && projects.length === 0) {
     return (
-      <div className="wf-overview">
-        <header className="wf-overview__header">
-          <h1>{tx('总览', 'Overview')}</h1>
-        </header>
-        <section className="wf-overview__onboard wf-overview__onboard--error">
-          <span className="wf-overview__onboard-icon" aria-hidden="true"><AlertTriangle size={27} /></span>
-          <div className="wf-overview__onboard-copy" role="status">
-            <h2>{tx('总览数据加载失败', 'Overview data is unavailable')}</h2>
-            <p>{tx('请确认本地服务已启动，然后刷新。', 'Check that the local service is running, then refresh.')}</p>
-          </div>
-          <div className="wf-overview__onboard-actions">{refreshButton}</div>
-        </section>
-      </div>
+      <ViewSkeleton
+        variant="overview"
+        label={tx('正在加载工作台总览…', 'Loading Overview...')}
+      />
     );
   }
 
+  const syncTimestamp = lastUpdatedAt ?? shippedPulse?.generated_at ?? null;
+  const syncLabel = formatSyncAgo(syncTimestamp, lang);
+
   return (
-    <div ref={rootRef} className="wf-overview">
+    <div className="wf-overview">
       <header className="wf-overview__header">
-        <h1>{tx('总览', 'Overview')}</h1>
-        <div className="wf-overview__header-actions">
-          {syncLabel && (
-            <span className="wf-overview__sync" role="status">
-              {refreshPulseKey > 0 ? (
-                <LottieSuccessBurst playKey={refreshPulseKey} size={16} />
-              ) : (
-                <Clock size={16} />
-              )}
-              {syncLabel}
+        <div className="wf-overview__title-group">
+          <h1>{tx('总览', 'Overview')}</h1>
+          {refreshing && (
+            <span
+              data-testid="overview-syncing-badge"
+              className="wf-overview__syncing"
+              role="status"
+            >
+              {tx('正在同步', 'Syncing')}
             </span>
           )}
-          {refreshButton}
+        </div>
+        <div className="wf-overview__header-actions">
+          <span className="wf-overview__sync" role="status">
+            <Clock size={15} />
+            <span>{syncLabel}</span>
+          </span>
+          <Button
+            data-testid="overview-refresh-btn"
+            variant="secondary"
+            size="sm"
+            loading={localRefreshing}
+            leadingIcon={<RefreshCw size={15} />}
+            onClick={() => void handleManualRefresh()}
+          >
+            {tx('刷新', 'Refresh')}
+          </Button>
         </div>
       </header>
 
-      {projects.length === 0 && (
+      {projects.length === 0 ? (
         <section data-testid="overview-empty-state" className="wf-overview__onboard">
-          <span className="wf-overview__onboard-icon" aria-hidden="true"><FolderOpen size={30} /></span>
+          <span className="wf-overview__onboard-icon" aria-hidden="true">
+            <FolderOpen size={28} />
+          </span>
           <div className="wf-overview__onboard-copy">
-            <h2>{tx('把本地项目加入工作台', 'Add your local projects')}</h2>
+            <h2>{tx('把本地项目接入协作总览图', 'Connect your workspace')}</h2>
             <p>
               {tx(
-                '扫描 AI 编程客户端中用过的项目，也可以手动添加项目。',
-                'Find projects you have used in your AI coding clients, or add one yourself.',
+                '扫描本机 AI 编程客户端中的项目，或先连接 GitHub 仓库。',
+                'Discover local projects from your AI coding clients or connect GitHub.',
               )}
             </p>
             <div className="wf-overview__clients">
@@ -380,436 +413,472 @@ export function OverviewView({
             <Button
               variant="primary"
               data-testid="overview-empty-scan-btn"
-              leadingIcon={<Radar size={17} />}
+              leadingIcon={<Radar size={16} />}
               onClick={onOpenDiscovery}
             >
-              {tx('扫描本地项目', 'Scan local projects')}
+              {tx('发现本地项目', 'Discover projects')}
             </Button>
             <Button
               variant="secondary"
-              data-testid="overview-empty-create-btn"
-              leadingIcon={<Plus size={17} />}
-              onClick={onGoBoard}
+              data-testid="overview-empty-github-btn"
+              leadingIcon={<GitBranch size={16} />}
+              onClick={onOpenConnections}
             >
-              {tx('新建项目', 'Create project')}
+              {tx('连接 GitHub', 'Connect GitHub')}
             </Button>
           </div>
         </section>
+      ) : (
+        <WorkflowFlowMap
+          projects={projects}
+          disambiguationMap={disambiguationMap}
+          projectTags={projectTags}
+          statusCounts={statusCounts}
+          inboxIdeas={inboxIdeas}
+          stalledProjects={stalledProjects}
+          stalledList={stalledList}
+          clientItems={activeClientItems}
+          clientRange={activeClientRange}
+          shippedPulse={shippedPulse}
+          openPrItems={openPrItems}
+          openPrCount={openPrCount}
+          selectedProjectId={inspectedProject?.id ?? null}
+          selectedDelivery={inspectedDelivery}
+          onSelectProject={handleSelectProject}
+          onSelectDelivery={handleSelectDelivery}
+          onHoverProjectNode={handleHoverProjectNode}
+          onOpenIdeas={() => onOpenIdeas()}
+          onOpenDiscovery={onOpenDiscovery}
+        />
       )}
 
-      <section className="wf-overview__metrics" aria-label={tx('项目与灵感摘要', 'Projects and ideas summary')}>
-        <OverviewMetric
-          label={tx('全部项目', 'All projects')}
-          value={totalProjects}
-          icon={<Layers size={18} />}
-          tone="primary"
-          onClick={onGoBoard}
-        />
-        <OverviewMetric
-          label={statusLabel('in_progress')}
-          value={statusCounts.in_progress}
-          detail={sharePct(statusCounts.in_progress)}
-          icon={<Play size={18} />}
-          onClick={onGoBoard}
-        />
-        <OverviewMetric
-          label={statusLabel('incubating')}
-          value={statusCounts.incubating}
-          detail={sharePct(statusCounts.incubating)}
-          icon={<Lightbulb size={18} />}
-          onClick={onGoBoard}
-        />
-        <OverviewMetric
-          label={statusLabel('completed')}
-          value={statusCounts.completed}
-          detail={sharePct(statusCounts.completed)}
-          icon={<CheckCircle2 size={18} />}
-          onClick={onGoBoard}
-        />
-        {stalledProjects > 0 ? (
-          <OverviewMetric
-            label={tx('停滞项目', 'Stalled projects')}
-            value={stalledProjects}
-            icon={<AlertTriangle size={18} />}
-            tone="alert"
-            onClick={onGoBoard}
-          />
-        ) : (
-          <OverviewMetric
-            label={tx('待处理灵感', 'Ideas inbox')}
-            value={inboxIdeas}
-            icon={<Lightbulb size={18} />}
-            onClick={onGoIdeas}
+      <AnimatePresence>
+        {(inspectedProject || inspectedDelivery) && (
+          <QuickInspectorDrawer
+            key={inspectedProject ? `proj:${inspectedProject.id}` : `del:${inspectedDelivery}`}
+            project={inspectedProject}
+            deliveryCategory={inspectedDelivery}
+            projects={projects}
+            shippedPulse={shippedPulse}
+            openPrItems={openPrItems}
+            shippedItems={shippedItems}
+            stalledList={stalledList}
+            onClose={closeInspector}
+            onSelectProject={handleSelectProject}
+            onStatusChange={handleStatusChange}
+            onOpenFolder={handleOpenFolder}
+            onCopyCapsule={handleCopyCapsule}
+            onOpenIdeas={onOpenIdeas}
           />
         )}
-      </section>
+      </AnimatePresence>
+    </div>
+  );
+}
 
-      {/* Interactive Data-Driven Workflow Flow Map */}
-      <WorkflowFlowMap
-        projects={projects}
-        disambiguationMap={disambiguationMap}
-        projectTags={projectTags}
-        statusCounts={statusCounts}
-        inboxIdeas={inboxIdeas}
-        stalledProjects={stalledProjects}
-        stalledList={stalledList}
-        clientItems={activeClientItems}
-        clientRange={activeClientRange}
-        shippedPulse={shippedPulse}
-        openPrItems={openPrItems}
-        openPrCount={openPrCount}
-        statusFilter="all"
-        refreshPulseKey={refreshPulseKey}
-        onSelectStatus={() => onGoBoard()}
-        onOpenProject={onOpenProject}
-        onHoverProjectNode={handleHoverProjectNode}
-        onGoBoard={onGoBoard}
-        onGoIdeas={onGoIdeas}
-        onOpenDiscovery={onOpenDiscovery}
-        onFocusOpenPrs={() => focusPulseSection('pr_open')}
-        onFocusShipped={() => focusPulseSection('all')}
-      />
+interface QuickInspectorDrawerProps {
+  project: ProjectDto | null;
+  deliveryCategory: DeliveryCategory | null;
+  projects: ProjectDto[];
+  shippedPulse: GlobalShippedPulseDto | null;
+  openPrItems: GlobalAchievementItemDto[];
+  shippedItems: GlobalAchievementItemDto[];
+  stalledList: ProjectDto[];
+  onClose: () => void;
+  onSelectProject: (project: ProjectDto) => void;
+  onStatusChange: (project: ProjectDto, nextStatus: ProjectStatus) => Promise<void>;
+  onOpenFolder: (project: ProjectDto) => Promise<void>;
+  onCopyCapsule: (project: ProjectDto) => Promise<void>;
+  onOpenIdeas: (projectId?: string) => void;
+}
 
-      {/* Shipped Pulse: Open PRs, Merged PRs, Releases, Milestones & Features */}
-      {shippedPulse &&
-        (projects.length > 0 ||
-          shippedPulse.recent_achievements.length > 0 ||
-          openPrItems.length > 0) && (
-          <section
-            ref={shippedPulseRef}
-            data-testid="overview-shipped-pulse"
-            className="wf-overview__panel wf-overview__deliveries"
-          >
-            <div className="wf-overview__delivery-header">
-              <div className="wf-overview__delivery-title">
-                <h2>{tx('近期成果', 'Recent Shipped')}</h2>
-                <div className="wf-overview__delivery-summary">
-                  {openPrCount > 0 && (
-                    <button
-                      type="button"
-                      data-testid="overview-open-prs-badge"
-                      title={tx('等待合并到主分支的代码变更请求 (Pull Request)', 'Open Pull Requests awaiting merge')}
-                      onClick={() =>
-                        setPulseFilter((prev) => (prev === 'pr_open' ? 'all' : 'pr_open'))
-                      }
-                      aria-pressed={pulseFilter === 'pr_open'}
-                      className="wf-overview__open-prs"
-                    >
-                      <GitPullRequest className="h-3 w-3" />
-                      <span>
-                        {tx(`待合并 PR ${openPrCount}`, `${openPrCount} open PR`)}
-                      </span>
-                    </button>
-                  )}
-                  <span
-                    title={tx('近 14 天内已合并的代码变更请求', 'Pull requests merged in the last 14 days')}
-                    className="inline-flex items-center gap-1 text-[#6D28D9]"
-                  >
-                    <GitPullRequest className="h-3.5 w-3.5" />
-                    <span>
-                      {tx(
-                        `已合并 PR ${shippedPulse.stats.merged_prs_14d}`,
-                        `${shippedPulse.stats.merged_prs_14d} merged`,
-                      )}
-                    </span>
-                  </span>
-                  <span
-                    title={tx('近 14 天发布的新版本标签 (Git Tag)', 'Version tags released in the last 14 days')}
-                    className="inline-flex items-center gap-1 text-[#1D4ED8]"
-                  >
-                    <Tag className="h-3.5 w-3.5" />
-                    <span>
-                      {tx(
-                        `版本 ${shippedPulse.stats.releases_14d}`,
-                        `${shippedPulse.stats.releases_14d} tags`,
-                      )}
-                    </span>
-                  </span>
-                  <span
-                    title={tx('近 14 天已完成的阶段目标', 'Milestones completed in the last 14 days')}
-                    className="inline-flex items-center gap-1 text-[#047857]"
-                  >
-                    <Flag className="h-3.5 w-3.5" />
-                    <span>
-                      {tx(
-                        `里程碑 ${shippedPulse.stats.milestones_done_14d}`,
-                        `${shippedPulse.stats.milestones_done_14d} milestones`,
-                      )}
-                    </span>
-                  </span>
-                </div>
+function QuickInspectorDrawer({
+  project,
+  deliveryCategory,
+  projects,
+  shippedPulse,
+  openPrItems,
+  shippedItems,
+  stalledList,
+  onClose,
+  onSelectProject,
+  onStatusChange,
+  onOpenFolder,
+  onCopyCapsule,
+  onOpenIdeas,
+}: QuickInspectorDrawerProps) {
+  const { tx, statusLabel } = useI18n();
+  const reduceMotion = useReducedMotion();
+  const drawerRef = useRef<HTMLDivElement>(null);
+
+  useModalLayer('overview-quick-inspector', onClose, {
+    dialogRef: drawerRef,
+  });
+
+  const projectOpenPrs = useMemo(
+    () => (project ? openPrItems.filter((item) => item.project_id === project.id) : []),
+    [openPrItems, project],
+  );
+  const projectSummary = project ? shippedPulse?.project_summaries?.[project.id] : undefined;
+  const chats7d = project ? sumRecent7dChats(project) : 0;
+  const githubRepoUrl = project?.github_repo
+    ? project.github_repo.startsWith('http')
+      ? project.github_repo
+      : `https://github.com/${project.github_repo}`
+    : null;
+
+  const deliveryTitle =
+    deliveryCategory === 'open_pr'
+      ? tx('待合并 PR', 'Open PRs')
+      : deliveryCategory === 'shipped'
+        ? tx('14 天交付', '14d Shipped')
+        : tx('停滞预警', 'Stalled Alert');
+
+  return (
+    <motion.div
+      initial={reduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+      className="wf-inspector-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <motion.aside
+        ref={drawerRef}
+        data-testid="overview-quick-inspector"
+        role="dialog"
+        aria-modal="true"
+        aria-label={project ? project.name : deliveryTitle}
+        tabIndex={-1}
+        initial={reduceMotion ? false : { opacity: 0, x: 24 }}
+        animate={{ opacity: 1, x: 0, transition: SPRING_DRAWER_TRANSITION }}
+        exit={
+          reduceMotion
+            ? { opacity: 0, transition: FAST_EXIT_TRANSITION }
+            : { opacity: 0, x: 18, transition: FAST_EXIT_TRANSITION }
+        }
+        className="wf-inspector"
+      >
+        <div className="wf-inspector__header">
+          <div className="min-w-0 flex-1">
+            {project ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-[16px] font-semibold text-[#0F172A]">
+                  {project.name}
+                </h2>
+                <ProjectStatusBadge status={project.status} />
+                {project.stalled && <StalledBadge staleDays={project.stale_days} />}
               </div>
-
-              <div
-                role="group"
-                aria-label={tx('筛选近期成果', 'Filter recent deliveries')}
-                className="wf-overview__segments wf-overview__segments--deliveries"
-              >
-                {(
-                  [
-                    { id: 'all', zh: '全部', en: 'All' },
-                    { id: 'pr_open', zh: '待合并 PR', en: 'Open PR' },
-                    { id: 'pr_merged', zh: '已合并 PR', en: 'Merged' },
-                    { id: 'release', zh: '版本', en: 'Release' },
-                    { id: 'milestone_done', zh: '里程碑', en: 'Stage' },
-                    { id: 'feature_commit', zh: '功能', en: 'Feat' },
-                  ] as const
-                ).map((tabOpt) => {
-                  const active = pulseFilter === tabOpt.id;
-                  return (
-                    <button
-                      key={tabOpt.id}
-                      type="button"
-                      data-testid={`pulse-filter-${tabOpt.id}`}
-                      aria-pressed={active}
-                      onClick={() => setPulseFilter(tabOpt.id)}
-                      className="wf-overview__segment"
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="overview-pulse-pill"
-                          aria-hidden="true"
-                          transition={SPRING_PILL_TRANSITION}
-                          className="wf-overview__segment-fill"
-                        />
-                      )}
-                      <span className="relative z-10 inline-flex items-center gap-1">
-                        <span>{tx(tabOpt.zh, tabOpt.en)}</span>
-                        {tabOpt.id === 'pr_open' && openPrCount > 0 && (
-                          <span className="rounded-full bg-[#ECFDF5] px-1.5 text-[10.5px] font-bold text-[#047857] tabular-nums">
-                            {openPrCount}
-                          </span>
-                        )}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {visiblePulseItems.length === 0 ? (
-              <p className="wf-overview__empty-deliveries">
-                {pulseFilter === 'pr_open'
-                  ? tx('当前没有待合并 PR', 'No open pull requests')
-                  : tx('这个筛选范围内还没有成果', 'No deliveries match this filter')}
-              </p>
             ) : (
-              <ul className="wf-overview__delivery-list">
-                <AnimatePresence initial={false} mode="popLayout">
-                  {visiblePulseItems.map((row) => {
-                    const refBadge = formatAchievementRefBadge(row.item);
-                    const dateLabel = formatAchievementShortDate(row.item.timestamp);
-                    const matchedProject = projects.find((p) => p.id === row.project_id);
-                    const itemUrl = row.item.url;
-                    return (
-                      <motion.li
-                        key={`${row.project_id}:${row.item.id}`}
-                        layout="position"
-                        initial={{ opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0, transition: { duration: 0.16 } }}
-                        exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
-                        className="wf-overview__delivery"
-                      >
-                        <div className="wf-overview__delivery-name">
-                          <AchievementBadge kind={row.item.kind} scope={row.item.scope} />
-                          {refBadge && (
-                            <span className="rounded bg-[#F1F4F9] px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-[#334155]">
-                              {refBadge}
-                            </span>
-                          )}
-                          {itemUrl ? (
-                            <a
-                              href={itemUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                              title={itemUrl}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                void openExternalUrl(itemUrl);
-                              }}
-                              className="wf-overview__delivery-link"
-                            >
-                              <span>{row.item.title}</span>
-                              <ExternalLink size={15} />
-                            </a>
-                          ) : (
-                            <span className="wf-overview__delivery-label">{row.item.title}</span>
-                          )}
-                          <span className="rounded-md border border-[#E3E8F0] bg-[#FAFBFD] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] truncate max-w-[160px]">
-                            {row.project_name}
+              <h2 className="flex items-center gap-2 text-[16px] font-semibold text-[#0F172A]">
+                {deliveryCategory === 'open_pr' ? (
+                  <GitPullRequest className="h-4 w-4 text-[#059669]" />
+                ) : deliveryCategory === 'shipped' ? (
+                  <Sparkles className="h-4 w-4 text-[#2563EB]" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 text-[#E11D48]" />
+                )}
+                <span>{deliveryTitle}</span>
+              </h2>
+            )}
+            {project?.local_path && (
+              <p className="mt-1 truncate font-mono text-[11.5px] text-[#64748B]" title={project.local_path}>
+                {project.local_path}
+              </p>
+            )}
+          </div>
+          <IconButton
+            onClick={onClose}
+            label={tx('关闭', 'Close')}
+            icon={<X />}
+          />
+        </div>
+
+        <div className="wf-inspector__body">
+          {project ? (
+            <>
+              {/* Status pills with optimistic update + 5s Undo */}
+              <section className="wf-inspector__section">
+                <h3>{tx('项目状态', 'Status')}</h3>
+                <div className="wf-inspector__pills" role="group" aria-label={tx('切换状态', 'Change status')}>
+                  {QUICK_STATUS_OPTIONS.map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      data-testid={`inspector-status-${st}`}
+                      aria-pressed={project.status === st}
+                      onClick={() => void onStatusChange(project, st)}
+                      className="wf-inspector__pill"
+                    >
+                      {statusLabel(st)}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* Quick actions */}
+              <section className="wf-inspector__section">
+                <h3>{tx('快捷操作', 'Quick Actions')}</h3>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="inspector-open-folder"
+                    leadingIcon={<FolderOpen size={15} />}
+                    onClick={() => void onOpenFolder(project)}
+                  >
+                    {tx('打开目录', 'Open folder')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="inspector-copy-capsule"
+                    leadingIcon={<Copy size={15} />}
+                    onClick={() => void onCopyCapsule(project)}
+                  >
+                    {tx('复制交接胶囊', 'Copy handoff')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="inspector-view-ideas"
+                    leadingIcon={<Lightbulb size={15} />}
+                    onClick={() => {
+                      onClose();
+                      onOpenIdeas(project.id);
+                    }}
+                  >
+                    {tx('查看灵感', 'View ideas')}
+                  </Button>
+                  {githubRepoUrl && (
+                    <Button
+                      variant="subtle"
+                      size="sm"
+                      data-testid="inspector-github-repo"
+                      leadingIcon={<ExternalLink size={15} />}
+                      onClick={() => void openExternalUrl(githubRepoUrl)}
+                    >
+                      {tx('打开仓库', 'Open repo')}
+                    </Button>
+                  )}
+                </div>
+              </section>
+
+              {/* 7d Activity Summary */}
+              <section className="wf-inspector__section">
+                <h3>{tx('近 7 天活跃', '7d Activity')}</h3>
+                <div className="wf-inspector__stats">
+                  <div className="wf-inspector__stat">
+                    <span>{tx('7天对话', '7d chats')}</span>
+                    <strong>{chats7d}</strong>
+                  </div>
+                  <div className="wf-inspector__stat">
+                    <span>{tx('累计会话', 'Sessions')}</span>
+                    <strong>{project.session_count ?? 0}</strong>
+                  </div>
+                  <div className="wf-inspector__stat">
+                    <span>{tx('待合并 PR', 'Open PRs')}</span>
+                    <strong>{projectOpenPrs.length}</strong>
+                  </div>
+                </div>
+                {projectSummary?.git?.branch && (
+                  <p className="mt-2 inline-flex items-center gap-1.5 font-mono text-[12px] text-[#475569]">
+                    <GitBranch className="h-3.5 w-3.5 text-[#64748B]" />
+                    <span>{projectSummary.git.branch}</span>
+                  </p>
+                )}
+                {(project.next_action || project.latest_handoff_summary) && (
+                  <p className="mt-2 rounded-xl border border-[#E5E9F0] bg-[#F8FAFC] p-3 text-[13px] text-[#334155]">
+                    {project.next_action || project.latest_handoff_summary}
+                  </p>
+                )}
+              </section>
+
+              {/* Open PRs for this project */}
+              {projectOpenPrs.length > 0 && (
+                <section className="wf-inspector__section">
+                  <h3>{tx('待合并 PR', 'Open Pull Requests')}</h3>
+                  <ul className="wf-inspector__list">
+                    {projectOpenPrs.map((row) => (
+                      <li key={`${row.project_id}:${row.item.id}`} className="wf-inspector__list-item">
+                        <div className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] font-semibold text-[#0F172A]">
+                            {row.item.title}
+                          </span>
+                          <span className="text-[11.5px] text-[#64748B] tabular-nums">
+                            {formatAchievementRefBadge(row.item)} · {formatAchievementShortDate(row.item.timestamp)}
                           </span>
                         </div>
-
-                        <div className="wf-overview__delivery-actions">
-                          {(row.item.additions !== null || row.item.deletions !== null) && (
-                            <span className="font-mono text-[11.5px] tabular-nums">
-                              {row.item.additions !== null && (
-                                <span className="text-[#059669]">+{row.item.additions}</span>
-                              )}
-                              {row.item.deletions !== null && (
-                                <span className="ml-1 text-[#DC2626]">-{row.item.deletions}</span>
-                              )}
+                        {row.item.url && (
+                          <Button
+                            variant="subtle"
+                            size="xs"
+                            leadingIcon={<ExternalLink size={13} />}
+                            onClick={() => void openExternalUrl(row.item.url!)}
+                          >
+                            {tx('查看', 'Open')}
+                          </Button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          ) : deliveryCategory === 'open_pr' ? (
+            <section className="wf-inspector__section">
+              {openPrItems.length === 0 ? (
+                <p className="text-[13px] text-[#64748B]">
+                  {tx('当前没有待合并 PR。', 'No open pull requests right now.')}
+                </p>
+              ) : (
+                <ul className="wf-inspector__list">
+                  {openPrItems.map((row) => {
+                    const matched = projects.find((p) => p.id === row.project_id);
+                    return (
+                      <li key={`${row.project_id}:${row.item.id}`} className="wf-inspector__list-item">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <AchievementBadge kind={row.item.kind} scope={row.item.scope} />
+                            <span className="rounded-lg border border-[#E5E9F0] bg-[#FAFBFD] px-1.5 py-0.5 text-[11px] font-medium text-[#475569]">
+                              {row.project_name}
                             </span>
-                          )}
-                          {dateLabel && (
-                            <span className="text-[12px] text-[#526074] tabular-nums">
-                              {dateLabel}
-                            </span>
-                          )}
-                          {matchedProject && (
+                          </div>
+                          <p className="truncate text-[13px] font-semibold text-[#0F172A]">
+                            {row.item.title}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {row.item.url && (
                             <Button
                               variant="subtle"
                               size="xs"
-                              onClick={() => onOpenProject(matchedProject)}
+                              leadingIcon={<ExternalLink size={13} />}
+                              onClick={() => void openExternalUrl(row.item.url!)}
                             >
-                              {tx('查看', 'Open')}
+                              {tx('PR', 'PR')}
+                            </Button>
+                          )}
+                          {matched && (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => onSelectProject(matched)}
+                            >
+                              {tx('详情', 'Inspect')}
                             </Button>
                           )}
                         </div>
-                      </motion.li>
+                      </li>
                     );
                   })}
-                </AnimatePresence>
-              </ul>
-            )}
-          </section>
-        )}
-
-      {/* 3 Cohesive Analytical Charts */}
-      <div className="wf-overview__charts">
-        <section className="stagger-card wf-overview__panel wf-overview__panel--status">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
-              {tx('状态分布', 'Status')}
-            </h2>
-          </div>
-          <div className="mt-4 flex-1 flex items-center">
-            <div className="w-full">
-              <StatusDistributionChart
-                items={analytics?.projects_by_status ?? []}
-                selectedStatus="all"
-                onSelectStatus={() => onGoBoard()}
-              />
-            </div>
-          </div>
-        </section>
-
-        <section className="stagger-card wf-overview__panel wf-overview__panel--activity">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
-                {tx('14 天对话趋势', '14d Chat Trend')}
-              </h2>
-              <p className="mt-0.5 text-[11.5px] text-[#64748B]">
-                {tx(
-                  '近 14 天每日活跃会话数（按会话最后更新时间）',
-                  'Active sessions/day (last 14d)',
-                )}
-              </p>
-            </div>
-            <Activity className="mt-0.5 h-4 w-4 text-[#526074] shrink-0" />
-          </div>
-          <div className="mt-3 flex-1 flex items-center">
-            <div className="w-full">
-              <ActivityTimelineChart
-                dailyChats={analytics?.daily_client_chats}
-                series={analytics?.activity_over_time ?? []}
-              />
-            </div>
-          </div>
-        </section>
-
-        <section className="stagger-card wf-overview__panel wf-overview__panel--clients">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
-                {tx('客户端分布', 'Clients')}
-              </h2>
-              <p className="mt-0.5 text-[11.5px] text-[#64748B]">
-                {tx('会话次数 · 占比', 'Sessions · Share')}
-              </p>
-            </div>
-
-            <div
-              role="group"
-              aria-label={tx('客户端统计窗口', 'Client activity range')}
-              className="wf-overview__segments"
-            >
-              {(
-                [
-                  { id: '14d', testId: 'client-range-14d', zh: '近 14 天', en: '14d' },
-                  { id: 'all', testId: 'client-range-all', zh: '全部历史', en: 'All' },
-                ] as const
-              ).map((opt) => {
-                const active = activeClientRange === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-testid={opt.testId}
-                    aria-pressed={active}
-                    onClick={() => setClientRange(opt.id)}
-                    className="wf-overview__segment"
+                </ul>
+              )}
+            </section>
+          ) : deliveryCategory === 'shipped' ? (
+            <section className="wf-inspector__section">
+              {shippedItems.length === 0 ? (
+                <p className="text-[13px] text-[#64748B]">
+                  {tx('近 14 天暂无交付记录。', 'No deliveries recorded in the last 14 days.')}
+                </p>
+              ) : (
+                <ul className="wf-inspector__list">
+                  {shippedItems.map((row) => {
+                    const matched = projects.find((p) => p.id === row.project_id);
+                    const dateLabel = formatAchievementShortDate(row.item.timestamp);
+                    return (
+                      <li key={`${row.project_id}:${row.item.id}`} className="wf-inspector__list-item">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <AchievementBadge kind={row.item.kind} scope={row.item.scope} />
+                            <span className="rounded-lg border border-[#E5E9F0] bg-[#FAFBFD] px-1.5 py-0.5 text-[11px] font-medium text-[#475569]">
+                              {row.project_name}
+                            </span>
+                            {dateLabel && (
+                              <span className="text-[11px] text-[#64748B] tabular-nums">{dateLabel}</span>
+                            )}
+                          </div>
+                          <p className="truncate text-[13px] font-semibold text-[#0F172A]">
+                            {row.item.title}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {row.item.url && (
+                            <Button
+                              variant="subtle"
+                              size="xs"
+                              leadingIcon={<ExternalLink size={13} />}
+                              onClick={() => void openExternalUrl(row.item.url!)}
+                            >
+                              {tx('链接', 'Link')}
+                            </Button>
+                          )}
+                          {matched && (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => onSelectProject(matched)}
+                            >
+                              {tx('详情', 'Inspect')}
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          ) : (
+            <section className="wf-inspector__section">
+              {stalledList.length === 0 ? (
+                <div className="space-y-3">
+                  <p className="text-[13px] text-[#475569]">
+                    {tx('当前没有停滞项目，所有项目推进顺畅。', 'No stalled projects right now.')}
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<Lightbulb size={15} />}
+                    onClick={() => {
+                      onClose();
+                      onOpenIdeas();
+                    }}
                   >
-                    {active && (
-                      <motion.span
-                        layoutId="overview-client-range-pill"
-                        aria-hidden="true"
-                        transition={SPRING_PILL_TRANSITION}
-                        className="wf-overview__segment-fill"
-                      />
-                    )}
-                    <span className="relative z-10">{tx(opt.zh, opt.en)}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-          <div className="mt-3 flex-1 flex items-center">
-            <div className="w-full">
-              <ClientActivityChart items={activeClientItems} />
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {/* Compact Stalled Strip */}
-      {stalledList.length > 0 && (
-        <section className="wf-overview__panel wf-overview__stalled">
-          <div className="flex items-center justify-between gap-2 pb-2">
-            <h2 className="text-[15px] font-semibold text-[#0F172A]">
-              {tx('停滞项目', 'Stalled')}
-            </h2>
-            <span className="rounded-full bg-[#FFF1F2] border border-[#FECDD3] px-2.5 py-0.5 text-[12px] font-semibold text-[#BE123C] tabular-nums">
-              {tx(`${stalledList.length} 项`, `${stalledList.length}`)}
-            </span>
-          </div>
-          <div className="divide-y divide-[#EEF2F7]">
-            {stalledList.slice(0, 5).map((p) => (
-              <div
-                key={p.id}
-                className="flex flex-wrap items-center justify-between gap-2 py-2.5"
-              >
-                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                  <span className="font-semibold text-[13.5px] text-[#0F172A] truncate">
-                    {p.name}
-                  </span>
-                  <ProjectStatusBadge status={p.status} />
-                  <StalledBadge staleDays={p.stale_days} />
+                    {tx('查看灵感', 'View ideas')}
+                  </Button>
                 </div>
-                <Button
-                  variant="subtle"
-                  size="xs"
-                  className="shrink-0"
-                  onClick={() => onOpenProject(p)}
-                >
-                  {tx('查看', 'Open')}
-                </Button>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-    </div>
+              ) : (
+                <ul className="wf-inspector__list">
+                  {stalledList.map((p) => (
+                    <li key={p.id} className="wf-inspector__list-item">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[13.5px] font-semibold text-[#0F172A]">
+                            {p.name}
+                          </span>
+                          <StalledBadge staleDays={p.stale_days} />
+                        </div>
+                        {p.next_action && (
+                          <p className="truncate text-[12px] text-[#64748B]">{p.next_action}</p>
+                        )}
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => onSelectProject(p)}
+                      >
+                        {tx('详情', 'Inspect')}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+        </div>
+      </motion.aside>
+    </motion.div>
   );
 }

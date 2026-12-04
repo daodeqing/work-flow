@@ -17,7 +17,7 @@ const ROUNDED_CLASSES: Record<SkeletonRounded, string> = {
 
 /**
  * Static neutral grey skeleton silhouette block (`.wp-skeleton`).
- * Uses zero infinite CSS animations to satisfy E07 low-overhead guarantees.
+ * Uses zero infinite CSS animations to satisfy low-overhead guarantees.
  */
 export function Skeleton({ className, rounded = 'md' }: SkeletonProps) {
   return (
@@ -77,8 +77,11 @@ export function SkeletonCard({
 
 export type ViewSkeletonVariant =
   | 'overview'
-  | 'board'
   | 'ideas'
+  | 'workflows'
+  | 'skills'
+  | 'connections'
+  | 'board'
   | 'advisor'
   | 'settings'
   | 'pipeline'
@@ -95,16 +98,47 @@ function MastheadSkeleton({ withAction = true }: { withAction?: boolean }) {
   return (
     <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
       <div className="flex items-center gap-3 min-w-0">
-        <Skeleton className="h-7 w-36 max-w-full" rounded="lg" />
-        <Skeleton className="hidden sm:block h-5 w-28" rounded="full" />
+        <Skeleton className="h-7 w-32 max-w-full" rounded="lg" />
+        <Skeleton className="hidden sm:block h-5 w-24" rounded="full" />
       </div>
       {withAction && (
         <div className="flex items-center gap-2 shrink-0">
-          <Skeleton className="h-8 w-24" rounded="lg" />
           <Skeleton className="h-8 w-20" rounded="lg" />
         </div>
       )}
     </div>
+  );
+}
+
+function ConnectionsSkeletonBody() {
+  return (
+    <>
+      <MastheadSkeleton withAction={false} />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {[0, 1].map((idx) => (
+          <div key={idx} className="surface-card rounded-2xl p-5 space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <Skeleton className="h-9 w-9 shrink-0" rounded="lg" />
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <Skeleton className="h-5 w-36 max-w-[70%]" rounded="md" />
+                  <Skeleton className="h-3 w-48 max-w-[85%]" rounded="sm" />
+                </div>
+              </div>
+              <Skeleton className="h-6 w-20 shrink-0" rounded="full" />
+            </div>
+            <div className="space-y-2.5">
+              <Skeleton className="h-11 w-full" rounded="lg" />
+              <Skeleton className="h-11 w-full" rounded="lg" />
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <Skeleton className="h-9 w-24" rounded="lg" />
+              <Skeleton className="h-9 w-28" rounded="lg" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </>
   );
 }
 
@@ -123,60 +157,45 @@ export function ViewSkeleton({ variant, label, className }: ViewSkeletonProps) {
     >
       <span className="sr-only">{ariaLabel}</span>
 
+      {/* Pure Workspace Flow Map geometry: slim masthead + 3-column topology card (zero KPI cards, zero charts) */}
       {variant === 'overview' && (
         <>
           <MastheadSkeleton />
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {[0, 1, 2, 3].map((idx) => (
-              <div key={idx} className="surface-card rounded-2xl p-4 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <Skeleton className="h-3.5 w-24" rounded="sm" />
-                  <Skeleton className="h-7 w-7 shrink-0" rounded="lg" />
+          <div className="surface-card rounded-2xl p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Skeleton className="h-5 w-32" rounded="md" />
+              <div className="flex flex-wrap items-center gap-2">
+                <Skeleton className="h-8 w-20" rounded="lg" />
+                <Skeleton className="h-8 w-20" rounded="lg" />
+                <Skeleton className="h-8 w-20" rounded="lg" />
+              </div>
+            </div>
+            <div className="rounded-xl border border-[#E5E9F0] bg-[#F4F6FA] p-4">
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-[196px_minmax(0,1fr)_220px] lg:gap-x-10 items-start">
+                <div className="space-y-2">
+                  <Skeleton className="h-4 w-20" rounded="sm" />
+                  {[0, 1, 2, 3].map((idx) => (
+                    <Skeleton key={idx} className="h-10 w-full" rounded="xl" />
+                  ))}
                 </div>
-                <Skeleton className="h-7 w-16" rounded="md" />
-                <Skeleton className="h-3 w-32 max-w-[85%]" rounded="sm" />
-              </div>
-            ))}
-          </div>
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-            <div className="surface-card rounded-2xl p-5 space-y-4 lg:col-span-2">
-              <div className="flex items-center justify-between gap-3">
-                <Skeleton className="h-4 w-40 max-w-[60%]" rounded="md" />
-                <Skeleton className="h-7 w-28" rounded="lg" />
-              </div>
-              <Skeleton className="h-44 w-full" rounded="xl" />
-            </div>
-            <div className="surface-card rounded-2xl p-5 space-y-4">
-              <Skeleton className="h-4 w-32" rounded="md" />
-              <div className="flex items-center justify-center py-3">
-                <Skeleton className="h-32 w-32" rounded="full" />
-              </div>
-              <div className="space-y-2">
-                <Skeleton className="h-3 w-full" rounded="sm" />
-                <Skeleton className="h-3 w-4/5" rounded="sm" />
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between">
+                    <Skeleton className="h-4 w-28" rounded="sm" />
+                    <Skeleton className="h-6 w-28" rounded="lg" />
+                  </div>
+                  {[0, 1, 2, 3].map((idx) => (
+                    <Skeleton key={idx} className="h-14 w-full" rounded="xl" />
+                  ))}
+                </div>
+                <div className="space-y-2">
+                  <Skeleton className="h-4 w-24" rounded="sm" />
+                  {[0, 1, 2].map((idx) => (
+                    <Skeleton key={idx} className="h-14 w-full" rounded="xl" />
+                  ))}
+                </div>
               </div>
             </div>
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {[0, 1, 2].map((idx) => (
-              <SkeletonCard key={idx} lines={2} showFooter />
-            ))}
-          </div>
-        </>
-      )}
-
-      {variant === 'board' && (
-        <>
-          <MastheadSkeleton />
-          <div className="flex flex-wrap items-center gap-2">
-            {[0, 1, 2, 3, 4].map((idx) => (
-              <Skeleton key={idx} className="h-8 w-20" rounded="full" />
-            ))}
-          </div>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {[0, 1, 2, 3, 4, 5].map((idx) => (
-              <SkeletonCard key={idx} lines={2} showFooter />
-            ))}
+            <Skeleton className="h-4 w-72 max-w-full" rounded="sm" />
           </div>
         </>
       )}
@@ -203,14 +222,9 @@ export function ViewSkeleton({ variant, label, className }: ViewSkeletonProps) {
         </>
       )}
 
-      {variant === 'advisor' && (
+      {(variant === 'workflows' || variant === 'pipeline') && (
         <>
           <MastheadSkeleton />
-          <div className="flex flex-wrap items-center gap-2 border-b border-[#E5E9F0] pb-3">
-            {[0, 1, 2, 3].map((idx) => (
-              <Skeleton key={idx} className="h-8 w-24" rounded="lg" />
-            ))}
-          </div>
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <div className="space-y-3 lg:col-span-4">
               {[0, 1, 2, 3].map((idx) => (
@@ -225,7 +239,7 @@ export function ViewSkeleton({ variant, label, className }: ViewSkeletonProps) {
                 <Skeleton className="h-5 w-48 max-w-[65%]" rounded="md" />
                 <Skeleton className="h-8 w-24 shrink-0" rounded="lg" />
               </div>
-              <Skeleton className="h-28 w-full" rounded="xl" />
+              <Skeleton className="h-24 w-full" rounded="xl" />
               <Skeleton className="h-24 w-full" rounded="xl" />
               <div className="flex justify-end gap-2">
                 <Skeleton className="h-9 w-24" rounded="lg" />
@@ -236,44 +250,9 @@ export function ViewSkeleton({ variant, label, className }: ViewSkeletonProps) {
         </>
       )}
 
-      {variant === 'settings' && (
+      {variant === 'skills' && (
         <>
-          <MastheadSkeleton withAction={false} />
-          <div className="space-y-4">
-            {[0, 1, 2].map((idx) => (
-              <div key={idx} className="surface-card rounded-2xl p-5 space-y-4">
-                <div className="flex items-center justify-between gap-3">
-                  <Skeleton className="h-5 w-44 max-w-[65%]" rounded="md" />
-                  <Skeleton className="h-6 w-20 shrink-0" rounded="full" />
-                </div>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5">
-                    <Skeleton className="h-3.5 w-24" rounded="sm" />
-                    <Skeleton className="h-10 w-full" rounded="lg" />
-                  </div>
-                  <div className="space-y-1.5">
-                    <Skeleton className="h-3.5 w-28" rounded="sm" />
-                    <Skeleton className="h-10 w-full" rounded="lg" />
-                  </div>
-                </div>
-                <div className="flex justify-end">
-                  <Skeleton className="h-9 w-28" rounded="lg" />
-                </div>
-              </div>
-            ))}
-          </div>
-        </>
-      )}
-
-      {variant === 'pipeline' && (
-        <>
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <Skeleton className="h-9 w-56 max-w-full" rounded="lg" />
-            <div className="flex items-center gap-2">
-              <Skeleton className="h-9 w-24" rounded="lg" />
-              <Skeleton className="h-9 w-28" rounded="lg" />
-            </div>
-          </div>
+          <MastheadSkeleton />
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
             {[0, 1, 2, 3].map((idx) => (
               <div key={idx} className="surface-card rounded-xl p-3.5 space-y-2">
@@ -282,10 +261,46 @@ export function ViewSkeleton({ variant, label, className }: ViewSkeletonProps) {
               </div>
             ))}
           </div>
-          <div className="space-y-3">
-            {[0, 1, 2].map((idx) => (
+          <div className="surface-card rounded-2xl divide-y divide-[#EEF2F7]">
+            {[0, 1, 2, 3, 4].map((idx) => (
+              <div key={idx} className="flex items-center justify-between gap-3 p-4">
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <Skeleton className="h-4 w-44 max-w-[70%]" rounded="md" />
+                  <Skeleton className="h-3 w-64 max-w-[85%]" rounded="sm" />
+                </div>
+                <Skeleton className="h-6 w-20 shrink-0" rounded="full" />
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+
+      {(variant === 'connections' || variant === 'settings') && <ConnectionsSkeletonBody />}
+
+      {variant === 'board' && (
+        <>
+          <MastheadSkeleton />
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {[0, 1, 2, 3, 4, 5].map((idx) => (
               <SkeletonCard key={idx} lines={2} showFooter />
             ))}
+          </div>
+        </>
+      )}
+
+      {variant === 'advisor' && (
+        <>
+          <MastheadSkeleton />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+            <div className="space-y-3 lg:col-span-4">
+              {[0, 1, 2].map((idx) => (
+                <SkeletonCard key={idx} lines={2} />
+              ))}
+            </div>
+            <div className="surface-card rounded-2xl p-5 space-y-4 lg:col-span-8">
+              <Skeleton className="h-5 w-48" rounded="md" />
+              <Skeleton className="h-32 w-full" rounded="xl" />
+            </div>
           </div>
         </>
       )}

@@ -1,6 +1,15 @@
 import { useEffect, type RefObject } from 'react';
 import { animate } from 'animejs/animation';
 import { stagger } from 'animejs/utils';
+import { shouldAnimateTransition } from '../../lib/uxRuntime';
+
+export const EASE_OUT_STANDARD = [0.22, 1, 0.36, 1] as const;
+export const EASE_IN_EXIT = [0.4, 0, 1, 1] as const;
+
+export const TRANSITION_UI = {
+  duration: 0.16,
+  ease: EASE_OUT_STANDARD,
+} as const;
 
 export const SPRING_PILL_TRANSITION = {
   type: 'spring' as const,
@@ -30,10 +39,10 @@ export const SPRING_DRAWER_TRANSITION = {
   mass: 0.85,
 };
 
-/** Snappy 50ms exit transition so Escape-dismissal finishes well within 100-120ms CI E2E checks. */
+/** Snappy 50ms exit transition so Escape-dismissal finishes well within 400ms (and 100-120ms E2E). */
 export const FAST_EXIT_TRANSITION = {
   duration: 0.05,
-  ease: [0.22, 1, 0.36, 1] as const,
+  ease: EASE_IN_EXIT,
 };
 
 export function prefersReducedMotion(): boolean {
@@ -41,6 +50,16 @@ export function prefersReducedMotion(): boolean {
     typeof window !== 'undefined' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
+}
+
+/**
+ * Returns interruptible transition props gated by switch frequency and reduced-motion.
+ */
+export function getFrequencyGatedTransition(scope = 'view') {
+  if (!shouldAnimateTransition(scope)) {
+    return { duration: 0 };
+  }
+  return TRANSITION_UI;
 }
 
 /**
