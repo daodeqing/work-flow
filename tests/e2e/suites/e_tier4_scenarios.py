@@ -281,6 +281,92 @@ def t4_scen_16(ctx: TestContext) -> None:
     assert_paths_unchanged(host_before, host_after)
 
 
+def t4_scen_17(ctx: TestContext) -> None:
+    """[R01+R03] Full User Onboarding & Configuration Journey across Overview, Settings & all 7 ECPA Config tabs."""
+    ws = ctx.clone_workspace(init_git=False)
+    seed_full_usage_sandbox(ws.cpa_data_dir, ws.cockpit_tools_dir, mirrored_dedup=True)
+    hub_url = ensure_sandbox_hub(ctx, ws)
+    hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+    create_project(hub, "Scen17 Onboarding", local_path=str(ws.project_dir), next_action="Configure ECPA")
+
+    r_mot = run_ui_smoke(ctx, hub_url, "motion-visual-effects", timeout_s=120.0)
+    assert r_mot.get("actions", {}).get("overview_visual_effects_ok") is True
+    assert r_mot.get("actions", {}).get("board_drawer_no_stall_ok") is True
+
+    r_cfg = run_ui_smoke(ctx, hub_url, "ecpa-config-all-tabs", timeout_s=120.0)
+    acts = r_cfg.get("actions", {})
+    assert acts.get("ecpa_config_search_verified") is True
+    assert acts.get("ecpa_7tabs_light_verified") is True
+    assert acts.get("ecpa_2col_grid_verified") is True
+    assert acts.get("ecpa_switch_footer_verified") is True
+    assert acts.get("ecpa_apikeys_modal_verified") is True
+    assert acts.get("ecpa_dark_isolation_verified") is True
+    assert acts.get("ecpa_payload_dark_thumb_verified") is True
+    assert r_cfg.get("overflow") is False
+
+
+def t4_scen_18(ctx: TestContext) -> None:
+    """[R01] Cross-View ECPA Monitoring, Skills Sync, Easy Mode & Ctrl+K Deep-Link Journey."""
+    ws = ctx.clone_workspace(init_git=False)
+    seed_full_usage_sandbox(ws.cpa_data_dir, ws.cockpit_tools_dir, mirrored_dedup=True)
+    with Mock8317Server(mode="online") as mock8317:
+        hub_url = ensure_sandbox_hub(ctx, ws, cpa_usage_url=mock8317.base_url)
+        hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+        create_project(hub, "Scen18 Monitoring", local_path=str(ws.project_dir))
+
+        r_oth = run_ui_smoke(ctx, hub_url, "ecpa-other-panels", timeout_s=120.0)
+        acts = r_oth.get("actions", {})
+        assert acts.get("ecpa_other_panels_verified") is True
+        assert acts.get("ecpa_usage_7subtabs_verified") is True
+        assert acts.get("ecpa_dark_syncview_verified") is True
+        assert acts.get("ecpa_easy_mode_verified") is True
+        assert acts.get("workflow_settings_verified") is True
+        assert acts.get("command_palette_ecpa_deeplinks_verified") is True
+
+
+def t4_scen_19(ctx: TestContext) -> None:
+    """[R02] Release Asset & Desktop Brand Integrity Audit (web/public, web/dist, web/src, wp-desktop icons/tray, decoupling)."""
+    from .r02_icons_assets import t1_r02_01, t1_r02_02, t1_r02_03, t1_r02_04, t2_r02_02, t2_r02_03, t2_r02_04
+
+    t1_r02_03(ctx)
+    t2_r02_03(ctx)
+    t1_r02_04(ctx)
+    t2_r02_04(ctx)
+    t2_r02_02(ctx)
+    t1_r02_01(ctx)
+    t1_r02_02(ctx)
+
+    proc = subprocess.run(
+        [sys.executable, str(ctx.config.repo_root / "scripts" / "check_decoupling.py"), "--json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert proc.returncode == 0
+    assert json.loads(proc.stdout).get("passed") is True
+
+
+def t4_scen_20(ctx: TestContext) -> None:
+    """[R03] Multi-Viewport Visual Polish & Motion Stress Journey (1440/960/390, light/dark, reduced-motion, WebGL fallback)."""
+    ws = ctx.clone_workspace(init_git=False)
+    seed_full_usage_sandbox(ws.cpa_data_dir, ws.cockpit_tools_dir, mirrored_dedup=True)
+    hub_url = ensure_sandbox_hub(ctx, ws)
+    hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+    create_project(hub, "Scen20 Motion Stress", local_path=str(ws.project_dir))
+
+    r_mot = run_ui_smoke(ctx, hub_url, "motion-visual-effects", timeout_s=120.0)
+    acts = r_mot.get("actions", {})
+    assert acts.get("rapid_tab_transitions_ok") is True
+    assert acts.get("modal_escape_timings_ok") is True
+    assert acts.get("motion_responsive_overflow_free") is True
+    assert acts.get("reduced_motion_ok") is True
+    assert acts.get("webgl_disabled_fallback_ok") is True
+
+    r_cfg = run_ui_smoke(ctx, hub_url, "ecpa-config-all-tabs", timeout_s=120.0)
+    assert r_cfg.get("actions", {}).get("ecpa_config_responsive_verified") is True
+
+
 def get_tier4_tests() -> list[TestCase]:
     return [
         TestCase("T4-SCEN-11", 4, "E01", "[F1] End-to-End Skill Lifecycle & Safe Batch Cleanup", ["hub", "ui", "playwright", "workspace"], t4_scen_11),
@@ -289,4 +375,8 @@ def get_tier4_tests() -> list[TestCase]:
         TestCase("T4-SCEN-14", 4, "E06", "[F6+F8] Global 2-Step Idea Capture Workflow & Restart Persistence", ["hub", "ui", "playwright", "workspace"], t4_scen_14),
         TestCase("T4-SCEN-15", 4, "E07", "[F7] 30s+ Idle Resource Benchmark on WorkPlatform.exe + WebView2", ["desktop", "workspace"], t4_scen_15),
         TestCase("T4-SCEN-16", 4, "E08", "[F1-F8] Full Workspace UI Smoke + Decoupling + External Non-Mutation Gate", ["hub", "ui", "playwright", "workspace"], t4_scen_16),
+        TestCase("T4-SCEN-17", 4, "R01", "[R01+R03] Full User Onboarding & Configuration Journey across Overview, Settings & 7 ECPA tabs", ["hub", "ui", "playwright", "workspace"], t4_scen_17),
+        TestCase("T4-SCEN-18", 4, "R01", "[R01] Cross-View ECPA Monitoring, Skills Sync, Easy Mode & Ctrl+K Deep-Link Journey", ["hub", "ui", "playwright", "workspace"], t4_scen_18),
+        TestCase("T4-SCEN-19", 4, "R02", "[R02] Release Asset & Desktop Brand Integrity Audit (Web + Desktop Icons + Tray + Decoupling)", ["hub", "ui", "playwright", "workspace"], t4_scen_19),
+        TestCase("T4-SCEN-20", 4, "R03", "[R03] Multi-Viewport Visual Polish & Motion Stress Journey (1440/960/390, ReducedMotion, WebGL Fallback)", ["hub", "ui", "playwright", "workspace"], t4_scen_20),
     ]

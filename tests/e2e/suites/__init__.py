@@ -10,6 +10,9 @@ from .e07_perf_low_overhead import get_tier1_tests as e07_tier1, get_tier2_tests
 from .e08_compact_copy import get_tier1_tests as e08_tier1, get_tier2_tests as e08_tier2
 from .e_tier3_pairwise import get_tier3_tests
 from .e_tier4_scenarios import get_tier4_tests
+from .r01_ecpa_layout import get_tier1_tests as r01_tier1, get_tier2_tests as r01_tier2
+from .r02_icons_assets import get_tier1_tests as r02_tier1, get_tier2_tests as r02_tier2
+from .r03_motion_effects import get_tier1_tests as r03_tier1, get_tier2_tests as r03_tier2
 
 
 def get_enhancement_tier1_tests():
@@ -38,9 +41,27 @@ def get_enhancement_tier2_tests():
     ]
 
 
+def get_r1_r3_tier1_tests():
+    return [
+        *r01_tier1(),
+        *r02_tier1(),
+        *r03_tier1(),
+    ]
+
+
+def get_r1_r3_tier2_tests():
+    return [
+        *r01_tier2(),
+        *r02_tier2(),
+        *r03_tier2(),
+    ]
+
+
 __all__ = [
     "get_enhancement_tier1_tests",
     "get_enhancement_tier2_tests",
+    "get_r1_r3_tier1_tests",
+    "get_r1_r3_tier2_tests",
     "get_tier3_tests",
     "get_tier4_tests",
 ]

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-use crate::dto::common::{ClientSource, ProjectStatus};
+use crate::dto::common::ProjectStatus;
 use crate::error::{WpError, WpResult};
 
 pub fn is_windows_reserved_device_name(name: &str) -> bool {
@@ -120,6 +120,35 @@ pub fn strip_verbatim_prefix(path: &Path) -> String {
     }
 }
 
+pub(crate) fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        meta.file_type().is_symlink()
+            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+pub(crate) struct SyncFileLock(#[allow(dead_code)] std::fs::File);
+
+pub(crate) fn acquire_sync_file_lock(data_root: &Path) -> WpResult<SyncFileLock> {
+    std::fs::create_dir_all(data_root)?;
+    let lock_path = data_root.join("sync.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    file.lock()?;
+    Ok(SyncFileLock(file))
+}
+
 pub fn atomic_write(path: &Path, content: &str) -> WpResult<()> {
     atomic_write_bytes(path, content.as_bytes())
 }
@@ -128,15 +157,26 @@ pub fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> WpResult<()> {
     let parent = path.parent().ok_or_else(|| {
         WpError::PathSafety(format!("path '{}' has no parent directory", path.display()))
     })?;
+    if let Ok(smeta) = std::fs::symlink_metadata(path) {
+        if smeta.is_dir() || is_reparse_or_symlink(&smeta) {
+            return Err(WpError::PathSafety(format!(
+                "refusing to overwrite directory, symlink, or reparse point '{}'",
+                path.display()
+            )));
+        }
+    }
     std::fs::create_dir_all(parent)?;
 
     let tmp_name = format!(".wp-tmp-{}", Uuid::new_v4());
     let tmp_path = parent.join(tmp_name);
 
     let write_res = (|| -> std::io::Result<()> {
-        let mut file = std::fs::File::create(&tmp_path)?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)?;
         file.write_all(bytes)?;
-        file.flush()?;
+        file.sync_all()?;
         Ok(())
     })();
 
@@ -246,7 +286,7 @@ pub fn update_status_md(
     status: ProjectStatus,
     next_action: Option<&str>,
     updated_at: &str,
-    new_handoff: Option<(&str, ClientSource, &[String], Option<&str>)>,
+    new_handoff: Option<(&str, &str, &[String], Option<&str>)>,
 ) -> WpResult<()> {
     let dir = project_dir(data_root, slug)?;
     let status_path = dir.join("STATUS.md");
@@ -289,7 +329,7 @@ pub fn update_status_md(
     );
 
     if let Some((ts, client, lines, decision)) = new_handoff {
-        out.push_str(&format!("\n### [{ts}] {}\n", client.as_str()));
+        out.push_str(&format!("\n### [{ts}] {client}\n"));
         for line in lines {
             let clean = crate::handoffs::sanitize_single_line(line);
             if !clean.is_empty() {
@@ -321,7 +361,7 @@ pub fn append_decision_entry(
     slug: &str,
     project_name: &str,
     ts: &str,
-    client: ClientSource,
+    client: &str,
     decision: &str,
 ) -> WpResult<()> {
     let dir = project_dir(data_root, slug)?;
@@ -335,8 +375,7 @@ pub fn append_decision_entry(
         content.push('\n');
     }
     content.push_str(&format!(
-        "\n### [{ts}] {} Decision\n{}\n",
-        client.as_str(),
+        "\n### [{ts}] {client} Decision\n{}\n",
         decision.trim()
     ));
     atomic_write(&decisions_path, &content)

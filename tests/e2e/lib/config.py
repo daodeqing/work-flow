@@ -20,11 +20,12 @@ VALID_REQUIRES = frozenset(
 )
 OPERATIONAL_FEATURES = [f"F{i:02d}" for i in range(1, 25)] + ["F26"]
 ENHANCEMENT_FEATURES = [f"E{i:02d}" for i in range(1, 9)]
-ALL_FEATURES = OPERATIONAL_FEATURES + ENHANCEMENT_FEATURES
-TIER_MIN_COUNTS = {1: 165, 2: 165, 3: 42, 4: 16}
+UI_POLISH_FEATURES = [f"R{i:02d}" for i in range(1, 4)]
+ALL_FEATURES = OPERATIONAL_FEATURES + ENHANCEMENT_FEATURES + UI_POLISH_FEATURES
+TIER_MIN_COUNTS = {1: 180, 2: 181, 3: 48, 4: 20}
 TIER1_MIN_PER_FEATURE = 5
 TIER2_MIN_PER_FEATURE = 5
-FEATURE_RE = re.compile(r"^(?:F(?:0[1-9]|1[0-9]|2[0-6])|E0[1-8])$")
+FEATURE_RE = re.compile(r"^(?:F(?:0[1-9]|1[0-9]|2[0-6])|E0[1-8]|R0[1-3])$")
 DEFAULT_SYNTHETIC_RELAY_TOKEN = "wp-e2e-synthetic-relay-token-001"
 
 
@@ -50,7 +51,7 @@ class TestCase:
             raise ValueError(f"TestCase.tier must be 1..4, got {self.tier!r}")
         if not isinstance(self.feature, str) or not FEATURE_RE.match(self.feature):
             raise ValueError(
-                f"TestCase.feature must match F01..F26 or E01..E08, got {self.feature!r}"
+                f"TestCase.feature must match F01..F26, E01..E08, or R01..R03, got {self.feature!r}"
             )
         if not isinstance(self.requires, list) or not set(self.requires).issubset(VALID_REQUIRES):
             unknown = (

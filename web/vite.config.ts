@@ -1,6 +1,6 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import tailwindcss from '@tailwindcss/vite'
+import { defineConfig } from 'vite';
+import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 
 export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss()],
@@ -10,6 +10,7 @@ export default defineConfig(({ mode }) => ({
   build: {
     outDir: mode === 'relay' ? 'dist-relay' : 'dist',
     emptyOutDir: true,
+    chunkSizeWarningLimit: 1024,
     rollupOptions: {
       output: {
         manualChunks(id) {
@@ -21,11 +22,50 @@ export default defineConfig(({ mode }) => ({
           ) {
             return 'vendor-react';
           }
-          if (normalized.includes('/node_modules/lucide-react/')) {
-            return 'vendor-icons';
-          }
-          if (normalized.includes('/node_modules/animejs/')) {
+          if (
+            normalized.includes('/node_modules/animejs/') ||
+            normalized.includes('/node_modules/motion/') ||
+            normalized.includes('/node_modules/framer-motion/') ||
+            normalized.includes('/node_modules/ola/') ||
+            normalized.includes('/node_modules/shifty/')
+          ) {
             return 'vendor-motion';
+          }
+          if (normalized.includes('/node_modules/lottie-web/')) {
+            return 'vendor-lottie';
+          }
+          if (normalized.includes('/node_modules/@tauri-apps/')) {
+            return 'vendor-tauri';
+          }
+          if (normalized.includes('/node_modules/@dnd-kit/')) {
+            return 'vendor-dnd';
+          }
+          if (
+            normalized.includes('/src/views/OverviewView') ||
+            normalized.includes('/src/components/visuals/WorkflowFlowMap')
+          ) {
+            return 'views-overview';
+          }
+          if (normalized.includes('/src/views/IdeasView')) {
+            return 'views-ideas';
+          }
+          if (
+            normalized.includes('/src/views/WorkflowsView') ||
+            normalized.includes('/src/views/advisor/PipelinePanel')
+          ) {
+            return 'views-workflows';
+          }
+          if (
+            normalized.includes('/src/views/SkillAuditView') ||
+            normalized.includes('/src/views/advisor/SkillAuditPanel')
+          ) {
+            return 'views-skills';
+          }
+          if (
+            normalized.includes('/src/views/SettingsView') ||
+            normalized.includes('/src/components/settings/')
+          ) {
+            return 'views-connections';
           }
         },
       },
@@ -38,4 +78,4 @@ export default defineConfig(({ mode }) => ({
       '/sse': 'http://127.0.0.1:18420',
     },
   },
-}))
+}));

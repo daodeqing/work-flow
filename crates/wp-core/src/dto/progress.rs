@@ -73,6 +73,7 @@ pub struct ApplyMilestoneTemplateRequest {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum AchievementKind {
+    PrOpen,
     PrMerged,
     Release,
     MilestoneDone,
@@ -170,6 +171,8 @@ pub struct GlobalAchievementItemDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct ShippedPulseStatsDto {
+    #[serde(default)]
+    pub open_prs_count: usize,
     pub merged_prs_14d: usize,
     pub releases_14d: usize,
     pub milestones_done_14d: usize,
@@ -181,7 +184,149 @@ pub struct ShippedPulseStatsDto {
 pub struct GlobalShippedPulseDto {
     pub window_days: u32,
     pub stats: ShippedPulseStatsDto,
+    #[serde(default)]
+    pub open_prs: Vec<GlobalAchievementItemDto>,
     pub recent_achievements: Vec<GlobalAchievementItemDto>,
     pub project_summaries: HashMap<String, ProjectProgressSummaryDto>,
     pub generated_at: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationKind {
+    Build,
+    Test,
+    Lint,
+    HostTest,
+    Ci,
+    Custom,
+}
+
+impl VerificationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Test => "test",
+            Self::Lint => "lint",
+            Self::HostTest => "host_test",
+            Self::Ci => "ci",
+            Self::Custom => "custom",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "build" => Some(Self::Build),
+            "test" => Some(Self::Test),
+            "lint" => Some(Self::Lint),
+            "host_test" | "host" => Some(Self::HostTest),
+            "ci" => Some(Self::Ci),
+            "custom" => Some(Self::Custom),
+            _ => None,
+        }
+    }
+
+    pub fn default_label(self) -> &'static str {
+        match self {
+            Self::Build => "构建",
+            Self::Test => "单测",
+            Self::Lint => "静态检查",
+            Self::HostTest => "宿主实测",
+            Self::Ci => "CI",
+            Self::Custom => "验证",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum VerificationStatus {
+    Skipped,
+    Pass,
+    Running,
+    Fail,
+}
+
+impl VerificationStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Running => "running",
+            Self::Skipped => "skipped",
+        }
+    }
+
+    pub fn from_str_lossy(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "pass" | "passed" | "success" | "ok" => Some(Self::Pass),
+            "fail" | "failed" | "error" | "failure" => Some(Self::Fail),
+            "running" | "in_progress" | "queued" | "pending" => Some(Self::Running),
+            "skipped" | "neutral" | "cancelled" | "canceled" => Some(Self::Skipped),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommitVerificationDto {
+    pub id: String,
+    pub project_id: String,
+    pub commit_sha: String,
+    pub commit_short: String,
+    pub branch: Option<String>,
+    pub check_kind: VerificationKind,
+    pub status: VerificationStatus,
+    pub label: String,
+    pub command: Option<String>,
+    pub exit_code: Option<i64>,
+    pub summary: Option<String>,
+    pub log_excerpt: Option<String>,
+    pub source: String,
+    pub external_url: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommitVerificationGroupDto {
+    pub commit_sha: String,
+    pub commit_short: String,
+    pub branch: Option<String>,
+    pub is_current_head: bool,
+    pub is_stale_sha: bool,
+    pub overall_status: VerificationStatus,
+    pub latest_at: String,
+    pub checks: Vec<CommitVerificationDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RecordVerificationRequest {
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    pub check_kind: String,
+    pub status: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub log_excerpt: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub external_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectVerificationsResponse {
+    pub project_id: String,
+    pub current_head_sha: Option<String>,
+    pub current_branch: Option<String>,
+    pub groups: Vec<CommitVerificationGroupDto>,
 }

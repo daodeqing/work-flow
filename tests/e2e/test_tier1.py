@@ -10,6 +10,7 @@ import re
 import socketserver
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -212,7 +213,11 @@ def _sanitized_node_env() -> dict[str, str]:
         "all_proxy",
     ):
         env.pop(var, None)
-    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+    if (
+        not env.get("PLAYWRIGHT_BROWSERS_PATH")
+        and sys.platform == "win32"
+        and Path(DEFAULT_PLAYWRIGHT_BROWSERS).is_dir()
+    ):
         env["PLAYWRIGHT_BROWSERS_PATH"] = DEFAULT_PLAYWRIGHT_BROWSERS
     return env
 
@@ -2470,4 +2475,5 @@ def get_tests() -> list[TestCase]:
         TestCase("T1-F26-04", 1, "F26", "wp-relay idle RSS and CPU footprint fit 2GB VPS budget", ["relay"], t1_f26_04),
         TestCase("T1-F26-05", 1, "F26", "Whole-repo secret scan and .gitignore hygiene pass", [], t1_f26_05),
         *__import__("suites").get_enhancement_tier1_tests(),
+        *__import__("suites").get_r1_r3_tier1_tests(),
     ]

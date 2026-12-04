@@ -1,6 +1,8 @@
 use serde_json::{json, Map, Value};
 use wp_core::dto::mcp::{
-    CaptureIdeaInput, GetProjectContextInput, HandoffUpdateInput, SearchMemoryInput,
+    mcp_tools_schema, CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput,
+    HandoffUpdateInput, RecordVerificationInput, SearchMemoryInput, WorkflowGetForProjectInput,
+    WorkflowGetInput, WorkflowListInput,
 };
 
 use crate::bridge::{format_tool_outcome, McpBridge};
@@ -82,15 +84,13 @@ impl McpServer {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        if !jsonrpc_ok || method_opt.is_none() {
+        let Some(method) = method_opt.filter(|_| jsonrpc_ok) else {
             return Some(jsonrpc_error(
                 id_opt.unwrap_or(Value::Null),
                 -32600,
                 "invalid request: requires jsonrpc \"2.0\" and non-empty string method",
             ));
-        }
-
-        let method = method_opt.unwrap();
+        };
         let params = obj.get("params").cloned();
 
         // Notification (no "id" key present): never emit a response
@@ -189,6 +189,40 @@ impl McpServer {
                     return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
                 }
             },
+            "get_workflow_brief" => match serde_json::from_value::<GetWorkflowBriefInput>(args) {
+                Ok(input) => self.bridge.execute_get_workflow_brief(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
+            "workflow_list" => match serde_json::from_value::<WorkflowListInput>(args) {
+                Ok(input) => self.bridge.execute_workflow_list(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
+            "workflow_get" => match serde_json::from_value::<WorkflowGetInput>(args) {
+                Ok(input) => self.bridge.execute_workflow_get(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
+            "workflow_get_for_project" => {
+                match serde_json::from_value::<WorkflowGetForProjectInput>(args) {
+                    Ok(input) => self.bridge.execute_workflow_get_for_project(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
+            "project_record_verification" => {
+                match serde_json::from_value::<RecordVerificationInput>(args) {
+                    Ok(input) => self.bridge.execute_record_verification(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
             unknown => {
                 return jsonrpc_error(req_id, -32602, format!("unknown tool: {unknown}"));
             }
@@ -226,79 +260,4 @@ fn jsonrpc_error(id: Value, code: i32, message: impl Into<String>) -> Value {
             "message": message.into()
         }
     })
-}
-
-pub fn mcp_tools_schema() -> Vec<Value> {
-    vec![
-        json!({
-            "name": "capture_idea",
-            "description": "Capture a new idea into the Work Platform Idea Inbox.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["title"],
-                "properties": {
-                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                    "body": { "type": "string" },
-                    "tags": { "type": "array", "items": { "type": "string" } },
-                    "project_hint": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "get_project_context",
-            "description": "Fetch active STATUS.md, recent handoffs, uncommitted git warning, and context budget for a project.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path"],
-                "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "handoff_update",
-            "description": "Record a 3-5 line cross-client handoff summary, update STATUS.md, and sync managed blocks.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path", "summary_lines", "client_source"],
-                "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 },
-                    "summary_lines": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "minItems": 3,
-                        "maxItems": 5
-                    },
-                    "next_action": { "type": "string" },
-                    "client_source": {
-                        "type": "string",
-                        "enum": ["antigravity", "codex", "cindy", "t3", "claude", "manual"]
-                    },
-                    "decision": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "search_memory",
-            "description": "Search across project MEMORY.md, DECISIONS.md, indexed sessions, and ideas.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string", "minLength": 1 },
-                    "scope": {
-                        "type": "string",
-                        "enum": ["all", "memory", "decisions", "sessions", "ideas"],
-                        "default": "all"
-                    },
-                    "project_id": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
-                }
-            }
-        }),
-    ]
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -6,103 +6,88 @@ import {
   ExternalLink,
   GitBranch,
   Globe,
+  KeyRound,
   Link2,
-  Pause,
-  Play,
-  RefreshCw,
   Save,
-  Server,
-  ShieldCheck,
-  Smartphone,
   Sparkles,
   Unlink,
-  X,
-} from 'lucide-react';
-import { ApiClientError, hubApi } from '../api/client';
-import { Button, MorphButton, StretchToggle } from '../components/ui/Button';
+} from '../assets/work-flow-action-icons';
+import { toast } from 'sonner';
+import { hubApi, openExternalUrl } from '../api/client';
+import { RemoteServersCard } from '../components/settings/RemoteServersCard';
+import { Button } from '../components/ui/Button';
+import { FormField } from '../components/ui/FormField';
+import { ViewSkeleton } from '../components/ui/Skeleton';
+import { useCardStagger } from '../components/ui/motion';
+import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
+import type { ProjectSummary } from '../lib/ideasDraft';
 import type {
-  AppSettingsDto,
   GitHubAccountStatusDto,
   GitHubAuthOptionsDto,
   GitHubAutoMatchResponse,
   GitHubOAuthFlowStatusDto,
-  HealthResponse,
-  McpTargetClient,
-  WatcherStatusDto,
 } from '../types/api';
 
-const MCP_CLIENTS: { id: McpTargetClient; label: string }[] = [
-  { id: 'antigravity', label: 'Antigravity' },
-  { id: 'codex', label: 'ChatGPT (Codex)' },
-  { id: 'claude', label: 'Claude' },
-];
-
-function formatSyncTime(iso: string | null | undefined, lang: 'zh' | 'en'): string {
-  if (!iso) return lang === 'zh' ? '尚未同步' : 'Not yet';
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return iso.slice(0, 19);
-  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diffSec < 60) return lang === 'zh' ? '刚刚' : 'Just now';
-  const mins = Math.floor(diffSec / 60);
-  if (mins < 60) return lang === 'zh' ? `${mins} 分钟前` : `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  return lang === 'zh' ? `${hrs} 小时前` : `${hrs}h ago`;
+export interface SettingsViewProps {
+  projects?: ProjectSummary[];
+  onRefreshProjects: () => void;
 }
 
-interface SettingsViewProps {
-  initialSettings?: AppSettingsDto | null;
-  initialHealth?: HealthResponse | null;
-  initialWatcherStatus?: WatcherStatusDto | null;
-  onWatcherStatusChange?: (next: WatcherStatusDto) => void;
-  onNotice: (msg: string) => void;
-  onRefresh: () => void;
-  onOpenMobileView?: () => void;
+const connectionsCache: {
+  ghStatus: GitHubAccountStatusDto | null;
+  ghAuthOpts: GitHubAuthOptionsDto | null;
+  oauthClientId: string;
+  firstRepoSlug: string;
+} = {
+  ghStatus: null,
+  ghAuthOpts: null,
+  oauthClientId: '',
+  firstRepoSlug: '',
+};
+
+const VALID_GH_TOKEN_PREFIX = /^(gh[pousr]_|github_pat_)/;
+
+function validateGitHubToken(raw: string, tx: (zh: string, en: string) => string): string | null {
+  const tok = raw.trim();
+  if (!tok) {
+    return tx('请输入 GitHub 个人访问令牌（PAT）', 'Enter a GitHub Personal Access Token');
+  }
+  if (/\s/.test(tok)) {
+    return tx('令牌不能包含空格或换行', 'Token must not contain whitespace');
+  }
+  if (tok.length < 20 && !VALID_GH_TOKEN_PREFIX.test(tok)) {
+    return tx(
+      '令牌格式无效，请以 ghp_ 或 github_pat_ 开头',
+      'Invalid token format (expected ghp_ or github_pat_)',
+    );
+  }
+  return null;
 }
 
 export function SettingsView({
-  initialSettings,
-  initialHealth,
-  initialWatcherStatus,
-  onWatcherStatusChange,
-  onNotice,
-  onRefresh,
-  onOpenMobileView,
-}: SettingsViewProps) {
+  projects,
+  onRefreshProjects,
+}: SettingsViewProps): ReactElement {
   const { tx, lang, toggleLang } = useI18n();
-  const [settings, setSettings] = useState<AppSettingsDto | null>(initialSettings ?? null);
-  const [health, setHealth] = useState<HealthResponse | null>(initialHealth ?? null);
-  const [watcher, setWatcher] = useState<WatcherStatusDto | null>(initialWatcherStatus ?? null);
 
-  const [staleDays, setStaleDays] = useState(() =>
-    initialSettings ? String(initialSettings.stale_days) : '7',
+  const [initialLoading, setInitialLoading] = useState(
+    () => connectionsCache.ghStatus === null,
   );
-  const [relayUrl, setRelayUrl] = useState(() => initialSettings?.relay_url ?? '');
-  const [t3ExportDir, setT3ExportDir] = useState(() => initialSettings?.t3_export_dir ?? '');
+  const [ghStatus, setGhStatus] = useState<GitHubAccountStatusDto | null>(
+    () => connectionsCache.ghStatus,
+  );
+  const [ghAuthOpts, setGhAuthOpts] = useState<GitHubAuthOptionsDto | null>(
+    () => connectionsCache.ghAuthOpts,
+  );
   const [oauthClientIdInput, setOauthClientIdInput] = useState(
-    () => initialSettings?.github_oauth_client_id ?? '',
+    () => connectionsCache.oauthClientId,
   );
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'loading' | 'success'>('idle');
-  const [advSaveStatus, setAdvSaveStatus] = useState<'idle' | 'loading' | 'success'>('idle');
-  const [banner, setBanner] = useState<{ kind: 'info' | 'warn'; text: string } | null>(null);
+  const [cachedRepoSlug, setCachedRepoSlug] = useState(
+    () => connectionsCache.firstRepoSlug,
+  );
 
-  // Collapsible low-frequency sections (default collapsed for visual calm)
   const [ghAdvancedOpen, setGhAdvancedOpen] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-
-  // Watcher controls
-  const [syncingWatcher, setSyncingWatcher] = useState(false);
-  const [togglingWatcher, setTogglingWatcher] = useState(false);
-
-  // MCP registration controls
-  const [mcpClients, setMcpClients] = useState<Set<McpTargetClient>>(
-    new Set(['antigravity', 'codex', 'claude']),
-  );
-  const [mcpBackupId, setMcpBackupId] = useState<string | undefined>(undefined);
-
-  // GitHub browser login / gh CLI / PAT state
-  const [ghStatus, setGhStatus] = useState<GitHubAccountStatusDto | null>(null);
-  const [ghAuthOpts, setGhAuthOpts] = useState<GitHubAuthOptionsDto | null>(null);
   const [ghFlow, setGhFlow] = useState<GitHubOAuthFlowStatusDto | null>(null);
   const [ghTokenInput, setGhTokenInput] = useState('');
   const [ghBusy, setGhBusy] = useState(false);
@@ -111,59 +96,61 @@ export function SettingsView({
   const [ghMatching, setGhMatching] = useState(false);
   const [ghMatchRes, setGhMatchRes] = useState<GitHubAutoMatchResponse | null>(null);
 
-  useEffect(() => {
-    if (initialWatcherStatus) {
-      setWatcher(initialWatcherStatus);
-    }
-  }, [initialWatcherStatus]);
-
-  useEffect(() => {
-    if (saveStatus !== 'success') return;
-    const t = window.setTimeout(() => setSaveStatus('idle'), 1400);
-    return () => window.clearTimeout(t);
-  }, [saveStatus]);
-
-  useEffect(() => {
-    if (advSaveStatus !== 'success') return;
-    const t = window.setTimeout(() => setAdvSaveStatus('idle'), 1400);
-    return () => window.clearTimeout(t);
-  }, [advSaveStatus]);
+  const { fieldClass, triggerError, clearError, errorMessage } = useFieldShake<'ghToken'>();
+  const rootRef = useRef<HTMLDivElement>(null);
+  useCardStagger(rootRef, '.stagger-card', initialLoading ? 'loading' : 'ready');
 
   useEffect(() => {
     let active = true;
     Promise.all([
-      hubApi.getSettings(),
-      hubApi.getHealth(),
       hubApi.getGitHubStatus().catch(() => null),
-      hubApi.getGitHubAuthOptions().catch(() => null),
-      hubApi.getWatcherStatus().catch(() => null),
+      hubApi.getSettings().catch(() => null),
     ])
-      .then(([s, h, gh, authOpts, w]) => {
+      .then(([gh, settings]) => {
         if (!active) return;
-        setSettings(s);
-        setHealth(h);
-        if (gh) setGhStatus(gh);
-        if (authOpts) setGhAuthOpts(authOpts);
-        if (w) {
-          setWatcher(w);
-          onWatcherStatusChange?.(w);
+        if (gh) {
+          connectionsCache.ghStatus = gh;
+          setGhStatus(gh);
         }
-        setStaleDays(String(s.stale_days));
-        setRelayUrl(s.relay_url ?? '');
-        setT3ExportDir(s.t3_export_dir ?? '');
-        setOauthClientIdInput(s.github_oauth_client_id ?? '');
+        if (settings?.github_oauth_client_id !== undefined) {
+          const cid = settings.github_oauth_client_id ?? '';
+          connectionsCache.oauthClientId = cid;
+          setOauthClientIdInput(cid);
+        }
+
+        if (gh?.connected) {
+          if (!connectionsCache.firstRepoSlug) {
+            void hubApi
+              .listGitHubRepos(false)
+              .then((repos) => {
+                if (!active || repos.length === 0) return;
+                const slug = repos[0]?.full_name ?? '';
+                if (slug) {
+                  connectionsCache.firstRepoSlug = slug;
+                  setCachedRepoSlug(slug);
+                }
+              })
+              .catch(() => null);
+          }
+        } else {
+          void hubApi
+            .getGitHubAuthOptions()
+            .then((opts) => {
+              if (!active) return;
+              connectionsCache.ghAuthOpts = opts;
+              setGhAuthOpts(opts);
+            })
+            .catch(() => null);
+        }
       })
-      .catch((err) => {
-        if (!active) return;
-        setBanner({
-          kind: 'warn',
-          text: err instanceof Error ? err.message : tx('加载设置失败', 'Failed to load settings'),
-        });
+      .finally(() => {
+        if (active) setInitialLoading(false);
       });
+
     return () => {
       active = false;
     };
-  }, [onWatcherStatusChange, tx]);
+  }, []);
 
   // Poll active GitHub browser Device Flow ONLY while status === 'pending'
   useEffect(() => {
@@ -171,34 +158,36 @@ export function SettingsView({
     let active = true;
     const intervalMs = Math.max(2000, (ghFlow.interval_sec || 3) * 1000);
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       void hubApi
         .getGitHubOAuthStatus(ghFlow.flow_id)
         .then((next) => {
           if (!active) return;
           setGhFlow(next);
           if (next.status === 'completed') {
-            if (next.account) setGhStatus(next.account);
+            if (next.account) {
+              connectionsCache.ghStatus = next.account;
+              setGhStatus(next.account);
+            }
             const matchedMsg =
               next.matched_count && next.matched_count > 0
                 ? tx(` · 已匹配 ${next.matched_count} 个项目`, ` · matched ${next.matched_count}`)
                 : '';
-            onNotice(
+            toast.success(
               tx(
                 `GitHub 已连接 (@${next.account?.username ?? ''})${matchedMsg}`,
                 `GitHub connected (@${next.account?.username ?? ''})${matchedMsg}`,
               ),
             );
-            onRefresh();
+            onRefreshProjects();
             window.setTimeout(() => {
               if (active) setGhFlow(null);
             }, 900);
           } else if (next.status === 'failed' || next.status === 'expired') {
-            setBanner({
-              kind: 'warn',
-              text:
-                next.error ||
+            toast.error(
+              next.error ||
                 tx('GitHub 浏览器登录未完成，请重试', 'GitHub browser login did not complete'),
-            });
+            );
           }
         })
         .catch(() => {
@@ -210,17 +199,24 @@ export function SettingsView({
       active = false;
       window.clearInterval(timer);
     };
-  }, [ghFlow, onNotice, onRefresh, tx]);
+  }, [ghFlow, onRefreshProjects, tx]);
+
+  const defaultRepoSlug = useMemo(() => {
+    const fromMatch = ghMatchRes?.matched[0]?.github_repo?.trim();
+    if (fromMatch) return fromMatch;
+    const fromProjects = projects?.find((p) => Boolean(p.github_repo?.trim()))?.github_repo?.trim();
+    if (fromProjects) return fromProjects;
+    return cachedRepoSlug;
+  }, [cachedRepoSlug, ghMatchRes, projects]);
 
   const handleStartBrowserOAuth = async () => {
     setGhStartingOAuth(true);
-    setBanner(null);
     try {
       const flow = await hubApi.startGitHubOAuth({ open_browser: true });
       setGhFlow(flow);
       if (flow.user_code) {
         await navigator.clipboard?.writeText(flow.user_code).catch(() => undefined);
-        onNotice(
+        toast.success(
           tx(
             `已复制授权码 ${flow.user_code}，请在浏览器粘贴确认`,
             `Copied code ${flow.user_code}; confirm in browser`,
@@ -228,13 +224,11 @@ export function SettingsView({
         );
       }
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text:
-          err instanceof Error
-            ? err.message
-            : tx('启动浏览器登录失败', 'Failed to start browser login'),
-      });
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : tx('启动浏览器登录失败', 'Failed to start browser login'),
+      );
     } finally {
       setGhStartingOAuth(false);
     }
@@ -252,27 +246,25 @@ export function SettingsView({
 
   const handleConnectGhCli = async () => {
     setGhCliConnecting(true);
-    setBanner(null);
     try {
       const next = await hubApi.connectGitHubCli();
+      connectionsCache.ghStatus = next;
       setGhStatus(next);
       setGhFlow(null);
       setGhMatchRes(null);
-      onNotice(
+      toast.success(
         tx(
-          `已一键关联本机 @${next.username ?? ''}`,
-          `Connected local @${next.username ?? ''}`,
+          `已关联 @${next.username ?? ''}`,
+          `Connected @${next.username ?? ''}`,
         ),
       );
-      onRefresh();
+      onRefreshProjects();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text:
-          err instanceof Error
-            ? err.message
-            : tx('关联本机 GitHub 失败', 'Failed to import gh CLI session'),
-      });
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : tx('关联本机 GitHub 失败', 'Failed to import gh CLI session'),
+      );
     } finally {
       setGhCliConnecting(false);
     }
@@ -280,27 +272,30 @@ export function SettingsView({
 
   const handleSaveGitHubToken = async (e: FormEvent) => {
     e.preventDefault();
-    const tok = ghTokenInput.trim();
-    if (!tok) return;
+    const errMsg = validateGitHubToken(ghTokenInput, tx);
+    if (errMsg) {
+      triggerError('ghToken', errMsg);
+      return;
+    }
     setGhBusy(true);
-    setBanner(null);
     try {
-      const next = await hubApi.saveGitHubToken(tok);
+      const next = await hubApi.saveGitHubToken(ghTokenInput.trim());
+      connectionsCache.ghStatus = next;
       setGhStatus(next);
       setGhTokenInput('');
+      clearError('ghToken');
       setGhMatchRes(null);
-      onNotice(
+      toast.success(
         tx(
           `GitHub 已连接 (@${next.username ?? ''})`,
           `GitHub connected (@${next.username ?? ''})`,
         ),
       );
-      onRefresh();
+      onRefreshProjects();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('连接 GitHub 失败', 'GitHub connect failed'),
-      });
+      const msg =
+        err instanceof Error ? err.message : tx('连接 GitHub 失败', 'GitHub connect failed');
+      triggerError('ghToken', msg);
     } finally {
       setGhBusy(false);
     }
@@ -308,20 +303,20 @@ export function SettingsView({
 
   const handleSaveOAuthClientId = async () => {
     setGhBusy(true);
-    setBanner(null);
     try {
-      const updated = await hubApi.updateSettings({
-        github_oauth_client_id: oauthClientIdInput.trim(),
+      const trimmed = oauthClientIdInput.trim();
+      await hubApi.updateSettings({
+        github_oauth_client_id: trimmed,
       });
-      setSettings(updated);
+      connectionsCache.oauthClientId = trimmed;
       const opts = await hubApi.getGitHubAuthOptions().catch(() => null);
-      if (opts) setGhAuthOpts(opts);
-      onNotice(tx('OAuth Client ID 已保存', 'OAuth Client ID saved'));
+      if (opts) {
+        connectionsCache.ghAuthOpts = opts;
+        setGhAuthOpts(opts);
+      }
+      toast.success(tx('OAuth 应用 ID 已保存', 'OAuth Client ID saved'));
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('保存失败', 'Save failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('保存失败', 'Save failed'));
     } finally {
       setGhBusy(false);
     }
@@ -329,18 +324,24 @@ export function SettingsView({
 
   const handleDisconnectGitHub = async () => {
     setGhBusy(true);
-    setBanner(null);
     try {
       const next = await hubApi.clearGitHubToken();
+      connectionsCache.ghStatus = next;
+      connectionsCache.firstRepoSlug = '';
       setGhStatus(next);
+      setCachedRepoSlug('');
       setGhMatchRes(null);
       setGhFlow(null);
-      onNotice(tx('已断开 GitHub', 'GitHub disconnected'));
+      void hubApi
+        .getGitHubAuthOptions()
+        .then((opts) => {
+          connectionsCache.ghAuthOpts = opts;
+          setGhAuthOpts(opts);
+        })
+        .catch(() => null);
+      toast.success(tx('已断开 GitHub', 'GitHub disconnected'));
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('断开失败', 'Disconnect failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('断开失败', 'Disconnect failed'));
     } finally {
       setGhBusy(false);
     }
@@ -348,244 +349,80 @@ export function SettingsView({
 
   const handleAutoMatchGitHub = async () => {
     setGhMatching(true);
-    setBanner(null);
     try {
       const res = await hubApi.autoMatchGitHub();
       setGhMatchRes(res);
       const nextStatus = await hubApi.getGitHubStatus().catch(() => null);
-      if (nextStatus) setGhStatus(nextStatus);
-      onNotice(
+      if (nextStatus) {
+        connectionsCache.ghStatus = nextStatus;
+        setGhStatus(nextStatus);
+      }
+      toast.success(
         tx(
           `已匹配 ${res.matched.length} 个项目`,
           `Matched ${res.matched.length} project(s)`,
         ),
       );
-      onRefresh();
+      onRefreshProjects();
     } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('匹配项目失败', 'Auto-match failed'),
-      });
+      toast.error(err instanceof Error ? err.message : tx('匹配项目失败', 'Auto-match failed'));
     } finally {
       setGhMatching(false);
     }
   };
 
-  const handleTriggerSync = async () => {
-    setSyncingWatcher(true);
-    setBanner(null);
-    try {
-      const next = await hubApi.triggerAutoSync();
-      setWatcher(next);
-      onWatcherStatusChange?.(next);
-      onNotice(
-        tx(
-          `同步完成（${next.last_indexed_files} 条会话更新）`,
-          `Synced (${next.last_indexed_files} sessions updated)`,
-        ),
-      );
-      onRefresh();
-    } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('手动同步失败', 'Manual sync failed'),
-      });
-    } finally {
-      setSyncingWatcher(false);
-    }
-  };
-
-  const handleToggleWatcher = async () => {
-    setTogglingWatcher(true);
-    setBanner(null);
-    try {
-      const nextPaused = !(watcher?.paused ?? false);
-      const next = await hubApi.toggleAutoSyncWatcher(nextPaused);
-      setWatcher(next);
-      onWatcherStatusChange?.(next);
-      onNotice(
-        nextPaused
-          ? tx('已暂停自动监听', 'Auto-sync paused')
-          : tx('已恢复实时监听', 'Auto-sync resumed'),
-      );
-    } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('切换监听失败', 'Failed to toggle watcher'),
-      });
-    } finally {
-      setTogglingWatcher(false);
-    }
-  };
-
-  const handleSavePrefs = async (e: FormEvent) => {
-    e.preventDefault();
-    setSaveStatus('loading');
-    setBanner(null);
-    try {
-      const parsedDays = Math.max(1, Number.parseInt(staleDays, 10) || 7);
-      const updated = await hubApi.updateSettings({ stale_days: parsedDays });
-      setSettings(updated);
-      setSaveStatus('success');
-      onNotice(tx('偏好已保存', 'Preferences saved'));
-      onRefresh();
-    } catch (err) {
-      setSaveStatus('idle');
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('保存失败', 'Save failed'),
-      });
-    }
-  };
-
-  const handleSaveAdvanced = async (e: FormEvent) => {
-    e.preventDefault();
-    setAdvSaveStatus('loading');
-    setBanner(null);
-    try {
-      const updated = await hubApi.updateSettings({
-        relay_url: relayUrl.trim(),
-        t3_export_dir: t3ExportDir.trim(),
-      });
-      setSettings(updated);
-      setAdvSaveStatus('success');
-      onNotice(tx('高级设置已保存', 'Advanced settings saved'));
-      onRefresh();
-    } catch (err) {
-      setAdvSaveStatus('idle');
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('保存设置失败', 'Failed to save settings'),
-      });
-    }
-  };
-
-  const handleRelaySync = async (): Promise<boolean> => {
-    setBanner(null);
-    try {
-      const res = await hubApi.relaySyncNow();
-      setBanner({
-        kind: 'info',
-        text: tx(
-          `同步完成（${res.synced_at}）：拉取 ${res.pulled_ideas} 条灵感，推送 ${res.pushed_projects} 个项目。`,
-          `Synced at ${res.synced_at}: pulled ${res.pulled_ideas} ideas, pushed ${res.pushed_projects} projects.`,
-        ),
-      });
-      onNotice(tx('中继同步完成', 'Relay sync complete'));
-      onRefresh();
-      return true;
-    } catch (err) {
-      if (err instanceof ApiClientError && (err.status === 400 || err.status === 501)) {
-        setBanner({ kind: 'info', text: err.message });
-      } else {
-        setBanner({
-          kind: 'warn',
-          text: err instanceof Error ? err.message : tx('中继同步失败', 'Relay sync failed'),
-        });
-      }
-      return false;
-    }
-  };
-
-  const handleMcpRegister = async (): Promise<boolean> => {
-    const list = Array.from(mcpClients);
-    if (list.length === 0) return false;
-    setBanner(null);
-    try {
-      const res = await hubApi.registerMcp(list);
-      setMcpBackupId(res.backup_id);
-      setBanner({
-        kind: 'info',
-        text: tx(
-          `MCP 已安全写入 ${res.modified_files.length} 份客户端配置`,
-          `MCP registered in ${res.modified_files.length} config files`,
-        ),
-      });
-      onNotice(
-        tx(
-          `MCP 注册完成（${res.modified_files.length} 文件）`,
-          `MCP registered (${res.modified_files.length} files)`,
-        ),
-      );
-      return true;
-    } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('MCP 注册失败', 'MCP registration failed'),
-      });
-      return false;
-    }
-  };
-
-  const handleMcpRollback = async () => {
-    setBanner(null);
-    try {
-      const res = await hubApi.rollbackMcp(mcpBackupId);
-      setBanner({
-        kind: 'info',
-        text: tx(
-          `MCP 回滚已恢复 ${res.restored_files.length} 个配置文件`,
-          `MCP rollback restored ${res.restored_files.length} files`,
-        ),
-      });
-    } catch (err) {
-      setBanner({
-        kind: 'warn',
-        text: err instanceof Error ? err.message : tx('MCP 回滚失败', 'MCP rollback failed'),
-      });
-    }
-  };
-
-  const rssMb =
-    health && Number.isFinite(health.rss_bytes)
-      ? (health.rss_bytes / (1024 * 1024)).toFixed(1)
-      : '0.0';
-
-  const watcherPaused = Boolean(watcher?.paused || watcher?.enabled === false);
+  if (initialLoading) {
+    return (
+      <ViewSkeleton
+        variant="settings"
+        label={tx('正在加载连接配置…', 'Loading connections...')}
+      />
+    );
+  }
 
   return (
-    <div className="space-y-5">
+    <div ref={rootRef} className="space-y-5">
+      {/* Compact Header: Connections + Language Toggle */}
       <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[#0F172A]">
-          {tx('设置', 'Settings')}
-        </h1>
+        <div className="space-y-0.5">
+          <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[#0F172A]">
+            {tx('连接', 'Connections')}
+          </h1>
+          <p className="text-[13px] text-[#64748B]">
+            {tx(
+              '管理 GitHub 仓库关联与远程编译服务器。',
+              'Manage GitHub repository linking and remote build servers.',
+            )}
+          </p>
+        </div>
+
+        <Button
+          variant="secondary"
+          size="sm"
+          data-testid="lang-toggle"
+          onClick={toggleLang}
+          title={tx('切换语言', 'Switch language')}
+          leadingIcon={<Globe className="h-3.5 w-3.5" />}
+        >
+          {lang === 'zh' ? '中 / EN' : 'EN / 中'}
+        </Button>
       </div>
 
-      {banner && (
-        <div
-          className={`panel-enter flex items-center justify-between gap-2 rounded-xl border px-4 py-3 text-[13px] ${
-            banner.kind === 'warn'
-              ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#BE123C]'
-              : 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
-          }`}
-        >
-          <span className="min-w-0 break-words">{banner.text}</span>
-          <button
-            type="button"
-            onClick={() => setBanner(null)}
-            aria-label={tx('关闭', 'Dismiss')}
-            className="tactile-press shrink-0 rounded p-0.5"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      )}
-
-      {/* 1. Primary Top Card: GitHub Account Connection */}
+      {/* 1. First-Class Card: GitHub Connection */}
       <section
         data-testid="settings-github-card"
-        className="surface-card rounded-2xl p-6 space-y-4"
+        className="stagger-card surface-card space-y-4 rounded-2xl p-4 sm:p-6"
       >
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <GitBranch className="h-4.5 w-4.5 text-[#0F172A]" />
             <h2 className="text-[16px] font-semibold text-[#0F172A]">
-              {tx('GitHub 账号连接', 'GitHub Account')}
+              {tx('GitHub 连接', 'GitHub Connection')}
             </h2>
             {ghStatus?.connected ? (
               <span className="inline-flex items-center gap-1.5 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-0.5 text-[12px] font-semibold text-[#047857]">
                 <span>@{ghStatus.username || 'github'}</span>
-                <span className="text-[#059669]/75 tabular-nums">
+                <span className="text-[#059669]/80 tabular-nums">
                   · {tx(`${ghStatus.cached_repos_count} 仓库`, `${ghStatus.cached_repos_count} repos`)}
                 </span>
               </span>
@@ -608,7 +445,7 @@ export function SettingsView({
                   leadingIcon={<Sparkles className="h-3.5 w-3.5" />}
                   onClick={() => void handleAutoMatchGitHub()}
                 >
-                  {tx('自动匹配项目', 'Auto Match')}
+                  {tx('自动匹配', 'Auto Match')}
                 </Button>
                 <Button
                   type="button"
@@ -634,7 +471,7 @@ export function SettingsView({
                   leadingIcon={<ExternalLink className="h-3.5 w-3.5" />}
                   onClick={() => void handleStartBrowserOAuth()}
                 >
-                  {tx('打开浏览器登录', 'Browser Sign In')}
+                  {tx('连接 GitHub', 'Connect GitHub')}
                 </Button>
                 {ghAuthOpts?.gh_cli_logged_in && ghAuthOpts.gh_cli_username && (
                   <Button
@@ -662,7 +499,7 @@ export function SettingsView({
         {ghFlow && ghFlow.status === 'pending' && (
           <div
             data-testid="github-oauth-pending-box"
-            className="panel-enter rounded-xl border border-[#BFDBFE] bg-[#F5F9FF] p-4 space-y-3"
+            className="panel-enter space-y-3 rounded-xl border border-[#BFDBFE] bg-[#F5F9FF] p-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5">
@@ -681,7 +518,7 @@ export function SettingsView({
                 {ghFlow.user_code && (
                   <span
                     data-testid="github-oauth-user-code"
-                    className="rounded-lg border border-[#93C5FD] bg-white px-3.5 py-1.5 font-mono text-[18px] font-bold tracking-[0.12em] text-[#1D4ED8] select-all"
+                    className="select-all rounded-lg border border-[#93C5FD] bg-white px-3.5 py-1.5 font-mono text-[18px] font-bold tracking-[0.12em] text-[#1D4ED8] tabular-nums"
                   >
                     {ghFlow.user_code}
                   </span>
@@ -694,8 +531,10 @@ export function SettingsView({
                     leadingIcon={<Copy className="h-3.5 w-3.5" />}
                     onClick={() => {
                       if (ghFlow.user_code) {
-                        void navigator.clipboard?.writeText(ghFlow.user_code).catch(() => undefined);
-                        onNotice(tx('已复制授权码', 'Code copied'));
+                        void navigator.clipboard
+                          ?.writeText(ghFlow.user_code)
+                          .catch(() => undefined);
+                        toast.success(tx('已复制授权码', 'Code copied'));
                       }
                     }}
                   >
@@ -710,6 +549,10 @@ export function SettingsView({
                 href={ghFlow.verification_uri}
                 target="_blank"
                 rel="noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void openExternalUrl(ghFlow.verification_uri);
+                }}
                 className="inline-flex items-center gap-1 font-medium text-[#2563EB] hover:underline"
               >
                 <span>{ghFlow.verification_uri}</span>
@@ -729,8 +572,8 @@ export function SettingsView({
         )}
 
         {ghMatchRes && (
-          <div className="rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] px-3.5 py-2.5 text-[12.5px] space-y-1.5">
-            <div className="font-semibold text-[#0F172A]">
+          <div className="panel-enter space-y-1.5 rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] px-3.5 py-2.5 text-[12.5px]">
+            <div className="font-semibold text-[#0F172A] tabular-nums">
               {tx(
                 `新关联 ${ghMatchRes.matched.length} 项 · 已绑定 ${ghMatchRes.already_linked} 项 · 未匹配 ${ghMatchRes.unmatched} 项`,
                 `Linked ${ghMatchRes.matched.length} · Existing ${ghMatchRes.already_linked} · Unmatched ${ghMatchRes.unmatched}`,
@@ -741,7 +584,7 @@ export function SettingsView({
                 {ghMatchRes.matched.slice(0, 8).map((m) => (
                   <span
                     key={m.project_id}
-                    className="rounded-md border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11.5px] text-[#334155]"
+                    className="rounded-lg border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11.5px] text-[#334155]"
                   >
                     {m.project_name} →{' '}
                     <span className="font-mono font-semibold">{m.github_repo}</span>
@@ -752,370 +595,109 @@ export function SettingsView({
           </div>
         )}
 
-        {/* Collapsible PAT / custom OAuth Client ID fallback */}
+        {/* Progressive-disclosure manual credentials (default collapsed) */}
         <div className="border-t border-[#EEF2F7] pt-3">
-          <button
-            type="button"
+          <Button
+            size="sm"
+            variant="ghost"
             data-testid="github-advanced-toggle"
+            aria-expanded={ghAdvancedOpen}
+            aria-controls={ghAdvancedOpen ? 'settings-github-credentials' : undefined}
+            leadingIcon={ghAdvancedOpen ? <ChevronDown /> : <ChevronRight />}
             onClick={() => setGhAdvancedOpen((v) => !v)}
-            className="tactile-press inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[#64748B] hover:text-[#0F172A]"
           >
-            {ghAdvancedOpen ? (
-              <ChevronDown className="h-3.5 w-3.5" />
-            ) : (
-              <ChevronRight className="h-3.5 w-3.5" />
-            )}
-            <span>{tx('高级凭据', 'Credentials')}</span>
-          </button>
+            {tx('手动凭据配置', 'Manual Credentials')}
+          </Button>
 
           {ghAdvancedOpen && (
-            <div className="panel-enter mt-3 space-y-3 rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] p-4">
-              <form onSubmit={handleSaveGitHubToken} className="space-y-1.5">
-                <label className="text-[12px] font-semibold text-[#334155] block">
-                  {tx('手动 PAT 令牌', 'Personal Access Token')}
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="password"
-                    data-testid="github-token-input"
-                    value={ghTokenInput}
-                    onChange={(e) => setGhTokenInput(e.target.value)}
-                    placeholder={
-                      ghStatus?.token_masked
-                        ? tx(`已保存 (${ghStatus.token_masked})`, `Saved (${ghStatus.token_masked})`)
-                        : 'ghp_... / github_pat_...'
-                    }
-                    className="rubber-input min-w-[220px] flex-1 rounded-lg border border-[#D8DEE8] bg-white px-3 py-1.5 font-mono text-[13px] text-[#0F172A] focus:outline-none"
-                  />
-                  <Button
-                    type="submit"
-                    data-testid="github-connect-btn"
-                    variant="secondary"
-                    size="sm"
-                    loading={ghBusy}
-                    disabled={!ghTokenInput.trim() || ghBusy}
-                    leadingIcon={<Link2 className="h-3.5 w-3.5" />}
-                  >
-                    {ghStatus?.connected ? tx('更新令牌', 'Update') : tx('连接', 'Connect')}
-                  </Button>
-                </div>
+            <div
+              id="settings-github-credentials"
+              className="panel-enter mt-3 space-y-4 rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] p-3 sm:p-4"
+            >
+              <form noValidate onSubmit={handleSaveGitHubToken}>
+                <FormField
+                  label={tx('个人访问令牌（PAT）', 'Personal Access Token')}
+                  error={errorMessage('ghToken')}
+                >
+                  {(attrs) => (
+                    <div className="grid min-w-0 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                      <div className="wf-field-icon">
+                        <KeyRound />
+                        <input
+                          {...attrs}
+                          type="password"
+                          data-testid="github-token-input"
+                          value={ghTokenInput}
+                          onChange={(e) => {
+                            setGhTokenInput(e.target.value);
+                            clearError('ghToken');
+                          }}
+                          placeholder={
+                            ghStatus?.token_masked
+                              ? tx(
+                                  `已保存 (${ghStatus.token_masked})`,
+                                  `Saved (${ghStatus.token_masked})`,
+                                )
+                              : 'ghp_... / github_pat_...'
+                          }
+                          className={fieldClass('ghToken', 'wf-input font-mono')}
+                        />
+                      </div>
+                      <Button
+                        type="submit"
+                        data-testid="github-connect-btn"
+                        variant="secondary"
+                        size="md"
+                        loading={ghBusy}
+                        disabled={ghBusy}
+                        leadingIcon={<Link2 />}
+                        className="justify-self-start"
+                      >
+                        {ghStatus?.connected ? tx('更新令牌', 'Update') : tx('连接', 'Connect')}
+                      </Button>
+                    </div>
+                  )}
+                </FormField>
               </form>
 
-              <div className="space-y-1.5 pt-2 border-t border-[#E5E9F0]">
-                <label className="text-[12px] font-semibold text-[#334155] block">
-                  {tx('自定义 OAuth Client ID（可选）', 'Custom OAuth Client ID (Optional)')}
-                </label>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    data-testid="github-oauth-client-id-input"
-                    value={oauthClientIdInput}
-                    onChange={(e) => setOauthClientIdInput(e.target.value)}
-                    placeholder="Ov23li..."
-                    className="rubber-input min-w-[220px] flex-1 rounded-lg border border-[#D8DEE8] bg-white px-3 py-1.5 font-mono text-[13px] text-[#0F172A] focus:outline-none"
-                  />
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    disabled={ghBusy}
-                    onClick={() => void handleSaveOAuthClientId()}
-                  >
-                    {tx('保存', 'Save')}
-                  </Button>
-                </div>
+              <div className="border-t border-[#E5E9F0] pt-3">
+                <FormField
+                  label={tx('自定义 OAuth 应用 ID（可选）', 'Custom OAuth Client ID (Optional)')}
+                >
+                  {(attrs) => (
+                    <div className="grid min-w-0 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
+                      <input
+                        {...attrs}
+                        type="text"
+                        data-testid="github-oauth-client-id-input"
+                        value={oauthClientIdInput}
+                        onChange={(e) => setOauthClientIdInput(e.target.value)}
+                        placeholder="Ov23li..."
+                        className="wf-input font-mono"
+                      />
+                      <Button
+                        variant="secondary"
+                        size="md"
+                        disabled={ghBusy}
+                        onClick={() => void handleSaveOAuthClientId()}
+                        leadingIcon={<Save />}
+                        className="justify-self-start"
+                      >
+                        {tx('保存', 'Save')}
+                      </Button>
+                    </div>
+                  )}
+                </FormField>
               </div>
             </div>
           )}
         </div>
       </section>
 
-      {/* 2. Main Card: Auto-Sync & Preferences + MCP Registration */}
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <section className="surface-card rounded-2xl p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[16px] font-semibold text-[#0F172A]">
-              {tx('自动同步与偏好', 'Auto-Sync & Preferences')}
-            </h2>
-
-            <button
-              type="button"
-              data-testid="lang-toggle"
-              onClick={toggleLang}
-              className="tactile-press inline-flex items-center gap-1.5 rounded-lg border border-[#E5E9F0] bg-[#F4F6FA] px-2.5 py-1 text-[12.5px] font-semibold text-[#0F172A] hover:border-[#CBD5E1]"
-            >
-              <Globe className="h-3.5 w-3.5 text-[#2563EB]" />
-              <span>{lang === 'zh' ? '简体中文 · EN' : 'English · 中'}</span>
-            </button>
-          </div>
-
-          {/* Live Watcher Status Row */}
-          <div
-            data-testid="settings-watcher-status"
-            className="rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] p-3.5 space-y-2.5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-[13px]">
-                <span
-                  aria-hidden="true"
-                  className={`h-2 w-2 rounded-full shrink-0 ${
-                    watcherPaused ? 'bg-[#D97706]' : 'bg-[#10B981]'
-                  }`}
-                />
-                <span className="font-semibold text-[#0F172A]">
-                  {watcherPaused ? tx('监听已暂停', 'Watcher Paused') : tx('实时文件监听', 'Live Watcher')}
-                </span>
-                <span className="text-[12px] text-[#64748B] tabular-nums">
-                  · {tx(`${watcher?.watched_dirs.length ?? 0} 目录`, `${watcher?.watched_dirs.length ?? 0} dirs`)}
-                  {' · '}
-                  {formatSyncTime(watcher?.last_sync_at, lang)}
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1.5">
-                <Button
-                  type="button"
-                  data-testid="watcher-sync-now-btn"
-                  variant="secondary"
-                  size="xs"
-                  loading={syncingWatcher}
-                  leadingIcon={<RefreshCw className="h-3 w-3" />}
-                  onClick={() => void handleTriggerSync()}
-                >
-                  {tx('立即同步', 'Sync Now')}
-                </Button>
-                <Button
-                  type="button"
-                  data-testid="watcher-pause-toggle-btn"
-                  variant="ghost"
-                  size="xs"
-                  loading={togglingWatcher}
-                  leadingIcon={
-                    watcherPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />
-                  }
-                  onClick={() => void handleToggleWatcher()}
-                >
-                  {watcherPaused ? tx('恢复', 'Resume') : tx('暂停', 'Pause')}
-                </Button>
-              </div>
-            </div>
-          </div>
-
-          <form onSubmit={handleSavePrefs} className="flex flex-wrap items-end gap-3">
-            <label className="space-y-1.5 flex-1 min-w-[160px]">
-              <span className="text-[13px] font-semibold text-[#334155]">
-                {tx('停滞预警（天）', 'Stalled (days)')}
-              </span>
-              <input
-                type="number"
-                min={1}
-                max={365}
-                value={staleDays}
-                onChange={(e) => setStaleDays(e.target.value)}
-                className="rubber-input w-full rounded-lg border border-[#D8DEE8] bg-white px-3 py-1.5 text-[14px] text-[#0F172A] tabular-nums focus:outline-none"
-              />
-            </label>
-            <MorphButton
-              type="submit"
-              variant="primary"
-              size="sm"
-              status={saveStatus}
-              idleLabel={tx('保存', 'Save')}
-              loadingLabel={tx('保存中…', 'Saving...')}
-              successLabel={tx('已保存', 'Saved')}
-              idleIcon={<Save className="h-3.5 w-3.5" />}
-            />
-          </form>
-        </section>
-
-        {/* MCP Client Registration */}
-        <section className="surface-card rounded-2xl p-6 space-y-4 flex flex-col justify-between">
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="h-4.5 w-4.5 text-[#059669]" />
-                <h2 className="text-[16px] font-semibold text-[#0F172A]">
-                  {tx('MCP 注册', 'MCP Registration')}
-                </h2>
-              </div>
-            </div>
-            <p className="text-[12.5px] leading-relaxed text-[#64748B]">
-              {tx(
-                '让 Antigravity、Codex、Claude 在对话中直接读写 Work Flow 项目进度与记忆，自动写入本机绝对路径。',
-                'Allow Antigravity, Codex, and Claude to read and update Work Flow progress directly via local MCP.',
-              )}
-            </p>
-            <div className="flex flex-wrap gap-2 text-[13px]">
-              {MCP_CLIENTS.map((c) => {
-                const checked = mcpClients.has(c.id);
-                return (
-                  <StretchToggle
-                    key={c.id}
-                    checked={checked}
-                    label={c.label}
-                    onChange={() => {
-                      setMcpClients((prev) => {
-                        const next = new Set(prev);
-                        if (next.has(c.id)) next.delete(c.id);
-                        else next.add(c.id);
-                        return next;
-                      });
-                    }}
-                  />
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 pt-2">
-            <MorphButton
-              variant="primary"
-              size="sm"
-              idleLabel={tx('注册 MCP', 'Register MCP')}
-              loadingLabel={tx('注册中…', 'Registering...')}
-              successLabel={tx('已注册', 'Registered')}
-              onAction={handleMcpRegister}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => void handleMcpRollback()}
-            >
-              {tx('回滚 MCP', 'Rollback')}
-            </Button>
-          </div>
-        </section>
-      </div>
-
-      {/* 3. Default-Collapsed Section: Advanced & Diagnostics */}
-      <section className="surface-card rounded-2xl overflow-hidden">
-        <button
-          type="button"
-          data-testid="settings-advanced-toggle"
-          onClick={() => setAdvancedOpen((v) => !v)}
-          className="tactile-press w-full flex items-center justify-between gap-3 px-6 py-4 text-left hover:bg-[#FAFBFD]"
-        >
-          <div className="flex items-center gap-2">
-            {advancedOpen ? (
-              <ChevronDown className="h-4 w-4 text-[#64748B]" />
-            ) : (
-              <ChevronRight className="h-4 w-4 text-[#64748B]" />
-            )}
-            <span className="text-[14.5px] font-semibold text-[#0F172A]">
-              {tx('高级与诊断', 'Advanced')}
-            </span>
-          </div>
-          <span className="text-[12px] text-[#64748B] tabular-nums">
-            v{health?.version ?? '0.1.0'} · {rssMb} MB
-          </span>
-        </button>
-
-        {advancedOpen && (
-          <div className="panel-enter border-t border-[#E5E9F0] p-6 grid grid-cols-1 gap-6 lg:grid-cols-3">
-            <form onSubmit={handleSaveAdvanced} className="lg:col-span-2 space-y-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <label className="space-y-1.5 block">
-                  <span className="text-[13px] font-semibold text-[#334155]">
-                    {tx('中继地址', 'Relay URL')}
-                  </span>
-                  <input
-                    type="text"
-                    value={relayUrl}
-                    onChange={(e) => setRelayUrl(e.target.value)}
-                    placeholder="https://relay.example.com"
-                    className="rubber-input w-full rounded-lg border border-[#D8DEE8] bg-white px-3 py-2 text-[13.5px] text-[#0F172A] focus:outline-none"
-                  />
-                </label>
-
-                <label className="space-y-1.5 block">
-                  <span className="text-[13px] font-semibold text-[#334155]">
-                    {tx('T3 导出目录', 'T3 Export Directory')}
-                  </span>
-                  <input
-                    type="text"
-                    value={t3ExportDir}
-                    onChange={(e) => setT3ExportDir(e.target.value)}
-                    placeholder={tx('可选导出目录', 'Optional directory')}
-                    className="rubber-input w-full rounded-lg border border-[#D8DEE8] bg-white px-3 py-2 text-[13.5px] text-[#0F172A] focus:outline-none"
-                  />
-                </label>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2.5">
-                <MorphButton
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  status={advSaveStatus}
-                  idleLabel={tx('保存设置', 'Save')}
-                  loadingLabel={tx('保存中…', 'Saving...')}
-                  successLabel={tx('已保存', 'Saved')}
-                  idleIcon={<Save className="h-3.5 w-3.5" />}
-                />
-                <MorphButton
-                  variant="secondary"
-                  size="sm"
-                  idleLabel={tx('中继同步', 'Relay Sync')}
-                  loadingLabel={tx('同步中…', 'Syncing...')}
-                  successLabel={tx('已同步', 'Synced')}
-                  idleIcon={<RefreshCw className="h-3.5 w-3.5" />}
-                  onAction={handleRelaySync}
-                />
-                {onOpenMobileView && (
-                  <Button
-                    data-testid="settings-mobile-view-btn"
-                    variant="secondary"
-                    size="sm"
-                    leadingIcon={<Smartphone className="h-3.5 w-3.5 text-[#4F46E5]" />}
-                    onClick={onOpenMobileView}
-                  >
-                    {tx('移动视图 /m', 'Mobile /m')}
-                  </Button>
-                )}
-              </div>
-            </form>
-
-            <div className="rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Server className="h-4 w-4 text-[#059669]" />
-                <span className="text-[13.5px] font-semibold text-[#0F172A]">
-                  {tx('服务状态', 'Hub Status')}
-                </span>
-              </div>
-              <dl className="divide-y divide-[#EEF2F7] text-[12.5px]">
-                <div className="flex items-center justify-between gap-2 py-2 first:pt-0">
-                  <dt className="text-[#64748B]">{tx('状态', 'Status')}</dt>
-                  <dd className="font-semibold text-[#047857]">{health?.status ?? 'ok'}</dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2">
-                  <dt className="text-[#64748B]">{tx('端口', 'Port')}</dt>
-                  <dd className="font-semibold text-[#0F172A] tabular-nums">
-                    {settings?.port ?? 18420}
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2">
-                  <dt className="text-[#64748B]">{tx('运行时长', 'Uptime')}</dt>
-                  <dd className="font-semibold text-[#0F172A] tabular-nums">
-                    {health?.uptime_sec ?? 0}s
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2">
-                  <dt className="text-[#64748B]">{tx('内存', 'Memory')}</dt>
-                  <dd className="font-semibold text-[#0F172A] tabular-nums">{rssMb} MB</dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 py-2 last:pb-0">
-                  <dt className="text-[#64748B]">{tx('中继口令', 'Relay Token')}</dt>
-                  <dd className="font-semibold text-[#0F172A]">
-                    {settings?.relay_token_configured
-                      ? tx('已配置', 'Configured')
-                      : tx('未配置', 'Not set')}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-          </div>
-        )}
-      </section>
+      {/* 2. First-Class Card: Remote Servers (Promoted from collapsed Advanced) */}
+      <RemoteServersCard defaultRepoSlug={defaultRepoSlug} />
     </div>
   );
 }
+
+export default SettingsView;

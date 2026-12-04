@@ -7,25 +7,32 @@ use uuid::Uuid;
 
 use crate::config::path_or_ancestor_is_non_dir;
 use crate::db::execute_batch_with_retry;
-use crate::dto::common::ClientSource;
 use crate::dto::sync::SyncRollbackResponse;
 use crate::error::{WpError, WpResult};
+use crate::projects::canonicalize_best_effort;
 use crate::sync::managed_block::is_xdt_managed_marker_file;
-use crate::workspace::{atomic_write_bytes, strip_verbatim_prefix};
+use crate::workspace::{atomic_write_bytes, is_reparse_or_symlink, strip_verbatim_prefix};
 
 #[derive(Debug, Clone)]
 pub struct BackupTargetSpec {
-    pub client: ClientSource,
+    pub client: String,
     pub target_path: PathBuf,
 }
 
 struct BackupRecord {
     row_id: String,
-    client_str: &'static str,
+    client_str: String,
     target_str: String,
     bak_str: String,
     digest: Option<String>,
     existed_before: i64,
+}
+
+fn is_protected_xdt_target(path: &Path) -> bool {
+    is_xdt_managed_marker_file(path)
+        || canonicalize_best_effort(path)
+            .as_deref()
+            .is_some_and(is_xdt_managed_marker_file)
 }
 
 pub fn create_backup_batch(
@@ -46,7 +53,7 @@ pub fn create_backup_batch(
     let mut records: Vec<BackupRecord> = Vec::with_capacity(targets.len());
 
     for (idx, target) in targets.iter().enumerate() {
-        if is_xdt_managed_marker_file(&target.target_path) {
+        if is_protected_xdt_target(&target.target_path) {
             return Err(WpError::PathSafety(format!(
                 "refusing to backup or modify protected file '{}'",
                 target.target_path.display()
@@ -56,7 +63,42 @@ pub fn create_backup_batch(
         let row_id = Uuid::new_v4().to_string();
         let target_str = strip_verbatim_prefix(&target.target_path);
 
-        if target.target_path.exists() {
+        let existed = match std::fs::symlink_metadata(&target.target_path) {
+            Ok(smeta) => {
+                let target_meta = std::fs::metadata(&target.target_path);
+                if smeta.is_dir() || target_meta.as_ref().is_ok_and(|m| m.is_dir()) {
+                    return Err(WpError::Validation(format!(
+                        "backup target '{}' exists and is a directory",
+                        target.target_path.display()
+                    )));
+                }
+                if target_meta.is_err() {
+                    return Err(WpError::Validation(format!(
+                        "backup target '{}' is a dangling symlink or reparse point",
+                        target.target_path.display()
+                    )));
+                }
+                if is_reparse_or_symlink(&smeta) {
+                    return Err(WpError::PathSafety(format!(
+                        "backup target '{}' cannot be a symlink or reparse point",
+                        target.target_path.display()
+                    )));
+                }
+                true
+            }
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    || target
+                        .target_path
+                        .parent()
+                        .is_some_and(path_or_ancestor_is_non_dir) =>
+            {
+                false
+            }
+            Err(err) => return Err(err.into()),
+        };
+
+        if existed {
             let raw_bytes = std::fs::read(&target.target_path)?;
             let mut hasher = Sha256::new();
             hasher.update(&raw_bytes);
@@ -82,7 +124,7 @@ pub fn create_backup_batch(
 
             records.push(BackupRecord {
                 row_id,
-                client_str: target.client.as_str(),
+                client_str: target.client.clone(),
                 target_str,
                 bak_str: strip_verbatim_prefix(&bak_path),
                 digest: Some(digest),
@@ -91,7 +133,7 @@ pub fn create_backup_batch(
         } else {
             records.push(BackupRecord {
                 row_id,
-                client_str: target.client.as_str(),
+                client_str: target.client.clone(),
                 target_str,
                 bak_str: String::new(),
                 digest: None,
@@ -141,6 +183,15 @@ pub fn rollback_batch(
     operation_filter: Option<&str>,
     requested_backup_id: Option<&str>,
 ) -> WpResult<SyncRollbackResponse> {
+    let (resp, _) = rollback_batch_with_id(conn, operation_filter, requested_backup_id)?;
+    Ok(resp)
+}
+
+pub fn rollback_batch_with_id(
+    conn: &Connection,
+    operation_filter: Option<&str>,
+    requested_backup_id: Option<&str>,
+) -> WpResult<(SyncRollbackResponse, String)> {
     let requested = match requested_backup_id {
         Some(raw) => {
             let trimmed = raw.trim();
@@ -228,7 +279,7 @@ pub fn rollback_batch(
     let mut verified_bytes: Vec<Option<Vec<u8>>> = Vec::with_capacity(rows.len());
     for (_, target_str, backup_str, orig_sha, existed_before) in &rows {
         let target_path = Path::new(target_str);
-        if is_xdt_managed_marker_file(target_path) {
+        if is_protected_xdt_target(target_path) {
             return Err(WpError::PathSafety(format!(
                 "refusing to rollback protected file '{}'",
                 target_path.display()
@@ -290,7 +341,7 @@ pub fn rollback_batch(
         }
     }
 
-    Ok(SyncRollbackResponse { restored_files })
+    Ok((SyncRollbackResponse { restored_files }, target_batch_id))
 }
 
 fn validate_rollback_target_path(target_path: &Path, will_write: bool) -> WpResult<()> {
@@ -315,6 +366,12 @@ fn validate_rollback_target_path(target_path: &Path, will_write: bool) -> WpResu
         if will_write && target_meta.is_err() {
             return Err(WpError::Validation(format!(
                 "rollback target '{}' is a dangling symlink or reparse point",
+                target_path.display()
+            )));
+        }
+        if is_reparse_or_symlink(&smeta) {
+            return Err(WpError::PathSafety(format!(
+                "rollback target '{}' cannot be a symlink or reparse point",
                 target_path.display()
             )));
         }
@@ -358,7 +415,7 @@ pub fn rollback_partial_batch(
     for (row_id, target_str, backup_str, orig_sha, existed_before) in written_rows.iter().rev() {
         let res = (|| -> WpResult<()> {
             let target_path = Path::new(target_str);
-            if is_xdt_managed_marker_file(target_path) {
+            if is_protected_xdt_target(target_path) {
                 return Err(WpError::PathSafety(format!(
                     "refusing to rollback protected file '{}'",
                     target_path.display()

@@ -289,6 +289,94 @@ def t3_pair_42(ctx: TestContext) -> None:
     assert r_copy.get("actions", {}).get("narrow_960x640_zero_overflow") is True
 
 
+def t3_pair_43(ctx: TestContext) -> None:
+    """[R01+R02] ECPA 配置面板 + EasyMode + RoutingMap in Light & Dark with unified Work Flow /icon.svg."""
+    ws = ctx.clone_workspace(init_git=False)
+    seed_full_usage_sandbox(ws.cpa_data_dir, ws.cockpit_tools_dir, mirrored_dedup=True)
+    hub_url = ensure_sandbox_hub(ctx, ws)
+    hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+    create_project(hub, "Pair43 R01 R02", local_path=str(ws.project_dir))
+
+    r_cfg = run_ui_smoke(ctx, hub_url, "ecpa-config-all-tabs", timeout_s=120.0)
+    assert r_cfg.get("actions", {}).get("ecpa_7tabs_light_verified") is True
+    assert r_cfg.get("actions", {}).get("ecpa_dark_isolation_verified") is True
+    r_ico = run_ui_smoke(ctx, hub_url, "icons-brand-audit", timeout_s=120.0)
+    assert r_ico.get("actions", {}).get("zero_dom_logo_jpg") is True
+    assert r_ico.get("actions", {}).get("ecpa_brand_uses_workflow_icon") is True
+    assert r_ico.get("actions", {}).get("easymode_brand_uses_workflow_icon") is True
+
+
+def t3_pair_44(ctx: TestContext) -> None:
+    """[R01+R03] ConfigManagement toggles/dialogs + UsageRecords 7 subtabs + Overview charts/transitions."""
+    ws = ctx.clone_workspace(init_git=False)
+    seed_full_usage_sandbox(ws.cpa_data_dir, ws.cockpit_tools_dir, mirrored_dedup=True)
+    hub_url = ensure_sandbox_hub(ctx, ws)
+    hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+    create_project(hub, "Pair44 R01 R03", local_path=str(ws.project_dir))
+
+    r_cfg = run_ui_smoke(ctx, hub_url, "ecpa-config-all-tabs", timeout_s=120.0)
+    assert r_cfg.get("actions", {}).get("ecpa_switch_footer_verified") is True
+    assert r_cfg.get("actions", {}).get("ecpa_apikeys_modal_verified") is True
+    r_mot = run_ui_smoke(ctx, hub_url, "motion-visual-effects", timeout_s=120.0)
+    assert r_mot.get("actions", {}).get("overview_visual_effects_ok") is True
+    assert r_mot.get("actions", {}).get("ecpa_visual_surfaces_ok") is True
+
+
+def t3_pair_45(ctx: TestContext) -> None:
+    """[R02+R03] Work Flow & ECPA brand/Lottie/OSS icons alongside animated status panels & micro-motion."""
+    ws = ctx.clone_workspace(init_git=False)
+    seed_full_usage_sandbox(ws.cpa_data_dir, ws.cockpit_tools_dir, mirrored_dedup=True)
+    hub_url = ensure_sandbox_hub(ctx, ws)
+    hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+    create_project(hub, "Pair45 R02 R03", local_path=str(ws.project_dir))
+
+    r_mot = run_ui_smoke(ctx, hub_url, "motion-visual-effects", timeout_s=120.0)
+    assert r_mot.get("actions", {}).get("overview_micro_motion_ok") is True
+    r_ico = run_ui_smoke(ctx, hub_url, "icons-brand-audit", timeout_s=120.0)
+    assert r_ico.get("actions", {}).get("zero_broken_images_or_empty_svgs") is True
+    assert r_ico.get("actions", {}).get("ecpa_brand_uses_workflow_icon") is True
+
+
+def t3_pair_46(ctx: TestContext) -> None:
+    """[R01+Responsive] ConfigManagement + McpSkillsPage (dark SyncView) + SettingsView across 1440/960/390."""
+    ws = ctx.clone_workspace(init_git=False)
+    hub_url = ensure_sandbox_hub(ctx, ws)
+    hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+    create_project(hub, "Pair46 Responsive", local_path=str(ws.project_dir))
+
+    r_cfg = run_ui_smoke(ctx, hub_url, "ecpa-config-all-tabs", timeout_s=120.0)
+    assert r_cfg.get("actions", {}).get("ecpa_config_responsive_verified") is True
+    r_oth = run_ui_smoke(ctx, hub_url, "ecpa-other-panels", timeout_s=120.0)
+    assert r_oth.get("actions", {}).get("ecpa_dark_syncview_verified") is True
+    assert r_oth.get("actions", {}).get("workflow_settings_verified") is True
+
+
+def t3_pair_47(ctx: TestContext) -> None:
+    """[R03+ReducedMotion] End-to-end navigation, modals & overview/ECPA visual panels under reduced-motion."""
+    ws = ctx.clone_workspace(init_git=False)
+    seed_full_usage_sandbox(ws.cpa_data_dir, ws.cockpit_tools_dir, mirrored_dedup=True)
+    hub_url = ensure_sandbox_hub(ctx, ws)
+    hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+    create_project(hub, "Pair47 Reduced Motion", local_path=str(ws.project_dir))
+
+    r_mot = run_ui_smoke(ctx, hub_url, "motion-visual-effects", timeout_s=120.0)
+    assert r_mot.get("actions", {}).get("reduced_motion_ok") is True
+    assert r_mot.get("actions", {}).get("modal_escape_timings_ok") is True
+
+
+def t3_pair_48(ctx: TestContext) -> None:
+    """[R01+CommandPalette] Ctrl+K deep-links (nav-usage, nav-sync, nav-sessions->agent-usage) + dark ECPA layout."""
+    ws = ctx.clone_workspace(init_git=False)
+    seed_full_usage_sandbox(ws.cpa_data_dir, ws.cockpit_tools_dir, mirrored_dedup=True)
+    hub_url = ensure_sandbox_hub(ctx, ws)
+    hub = HttpClient(hub_url, timeout=ctx.config.timeout_s)
+    create_project(hub, "Pair48 CommandPalette", local_path=str(ws.project_dir))
+
+    r_oth = run_ui_smoke(ctx, hub_url, "ecpa-other-panels", timeout_s=120.0)
+    assert r_oth.get("actions", {}).get("command_palette_ecpa_deeplinks_verified") is True
+    assert r_oth.get("actions", {}).get("ecpa_dark_syncview_verified") is True
+
+
 def get_tier3_tests() -> list[TestCase]:
     return [
         TestCase("T3-PAIR-31", 3, "E01", "[F1+F8] Batch delete UI satisfies compact copy & zero overflow in ZH/EN", ["hub", "ui", "playwright", "workspace"], t3_pair_31),
@@ -303,4 +391,10 @@ def get_tier3_tests() -> list[TestCase]:
         TestCase("T3-PAIR-40", 3, "E06", "[F6+F4/F5] 2-step idea persists alongside UsageView aggregation", ["hub", "workspace"], t3_pair_40),
         TestCase("T3-PAIR-41", 3, "E03", "[F1+F3] Batch delete + ZIP export preserve host paths across hub restart", ["hub", "workspace"], t3_pair_41),
         TestCase("T3-PAIR-42", 3, "E05", "[F5+F6] Topbar hosts nav-usage & topbar-quick-idea with zero masthead jank", ["hub", "ui", "playwright", "workspace"], t3_pair_42),
+        TestCase("T3-PAIR-43", 3, "R02", "[R01+R02] ECPA 配置面板 + EasyMode in light/dark with unified Work Flow /icon.svg", ["hub", "ui", "playwright", "workspace"], t3_pair_43),
+        TestCase("T3-PAIR-44", 3, "R01", "[R01+R03] ConfigManagement controls + UsageRecords 7 subtabs + Overview charts", ["hub", "ui", "playwright", "workspace"], t3_pair_44),
+        TestCase("T3-PAIR-45", 3, "R02", "[R02+R03] Work Flow & ECPA brand/Lottie/OSS icons alongside animated panels", ["hub", "ui", "playwright", "workspace"], t3_pair_45),
+        TestCase("T3-PAIR-46", 3, "R01", "[R01+Responsive] ConfigManagement + dark SyncView + SettingsView at 1440/960/390", ["hub", "ui", "playwright", "workspace"], t3_pair_46),
+        TestCase("T3-PAIR-47", 3, "R03", "[R03+ReducedMotion] Full navigation, modals & visual panels under reduced-motion", ["hub", "ui", "playwright", "workspace"], t3_pair_47),
+        TestCase("T3-PAIR-48", 3, "R01", "[R01+CommandPalette] Ctrl+K deep-links (usage, sync, agent-usage) + dark ECPA", ["hub", "ui", "playwright", "workspace"], t3_pair_48),
     ]

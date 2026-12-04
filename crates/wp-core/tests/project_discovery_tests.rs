@@ -570,8 +570,9 @@ fn multi_client_project_discovery_merges_dedupes_filters_noise_and_imports_idemp
             "Enriched ProjectDto with 7-day sparklines".to_string(),
         ],
         next_action: Some("Wire UI modal".to_string()),
-        client_source: ClientSource::Claude,
+        client_source: ClientSource::Claude.as_str().to_string(),
         decision: None,
+        context: None,
     })
     .unwrap();
 
@@ -734,6 +735,99 @@ fn codex_jsonl_fallback_discovery_works_without_sqlite() {
         disc.projects[0].recent_titles,
         vec!["Fallback rollout title".to_string()]
     );
+}
+
+#[test]
+fn discovery_filters_agent_worktrees_and_excludes_missing_dirs_from_unimported_badge() {
+    let tmp = TempDir::new().unwrap();
+    let real_proj = tmp.path().join("real-app");
+    let gone_proj = tmp.path().join("gone-project"); // intentionally NOT created
+    std::fs::create_dir_all(&real_proj).unwrap();
+
+    // Create actual directories on disk for worktree / agent-internal paths to prove
+    // is_noise_path rejects them even when the folders exist.
+    let ag_wt = tmp
+        .path()
+        .join(".gemini")
+        .join("antigravity")
+        .join("worktrees")
+        .join("4702ee34")
+        .join("swarm-core-features");
+    let repo_dir = tmp.path().join("repo");
+    let git_wt = repo_dir.join(".git").join("worktrees").join("wt-1");
+    let dot_wt = repo_dir.join(".worktrees").join("wt-2");
+    let swarm_wt = tmp.path().join("worktrees").join("swarm-ui-1");
+    let sys_gen = real_proj.join(".system_generated").join("steps");
+    for d in [&ag_wt, &git_wt, &dot_wt, &swarm_wt, &sys_gen] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+
+    let codex_home = tmp.path().join("clients").join(".codex");
+    let sess_dir = codex_home.join("sessions").join("2026").join("11");
+    std::fs::create_dir_all(&sess_dir).unwrap();
+    let now_str = Utc::now().to_rfc3339();
+
+    let candidates = [
+        ("s-real", real_proj.to_string_lossy().into_owned()),
+        ("s-gone", gone_proj.to_string_lossy().into_owned()),
+        ("s-ag-wt", ag_wt.to_string_lossy().into_owned()),
+        ("s-git-wt", git_wt.to_string_lossy().into_owned()),
+        ("s-dot-wt", dot_wt.to_string_lossy().into_owned()),
+        ("s-swarm-wt", swarm_wt.to_string_lossy().into_owned()),
+        ("s-sys-gen", sys_gen.to_string_lossy().into_owned()),
+        (
+            "s-cpa",
+            "C:/Users/Demo/AppData/Roaming/com.cpa.gui".to_string(),
+        ),
+        (
+            "s-cli-proxy",
+            "C:/Users/Demo/AppData/Roaming/cli-proxy-api".to_string(),
+        ),
+        (
+            "s-programs",
+            "C:/Users/Demo/AppData/Local/Programs/TestApp".to_string(),
+        ),
+    ];
+
+    for (sid, cwd) in candidates {
+        std::fs::write(
+            sess_dir.join(format!("rollout-{sid}.jsonl")),
+            format!(
+                "{}\n{}\n",
+                serde_json::json!({
+                    "timestamp": now_str,
+                    "type": "session_meta",
+                    "payload": { "id": sid, "cwd": cwd }
+                }),
+                serde_json::json!({
+                    "timestamp": now_str,
+                    "type": "response_item",
+                    "payload": {
+                        "role": "user",
+                        "content": [{ "type": "input_text", "text": format!("Task {sid}") }]
+                    }
+                })
+            ),
+        )
+        .unwrap();
+    }
+
+    let roots = ClientRootsConfig {
+        use_system_defaults: false,
+        codex_home: Some(codex_home.to_string_lossy().into_owned()),
+        ..ClientRootsConfig::isolated_empty()
+    };
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+
+    let disc = core.discover_client_projects().unwrap();
+    let names: Vec<&str> = disc.projects.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(disc.total_discovered, 2, "leaked noise: {names:?}");
+    assert!(names.contains(&"real-app"));
+    assert!(names.contains(&"gone-project"));
+
+    // Watcher / topbar unimported badge MUST only count existing unimported directories on disk
+    let sync = core.sync_tracked_projects_activity().unwrap();
+    assert_eq!(sync.unimported_projects_count, 1);
 }
 
 #[test]

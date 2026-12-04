@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use serde::Serialize;
 use serde_json::{json, Value};
 use wp_core::dto::mcp::{
-    CaptureIdeaInput, GetProjectContextInput, HandoffUpdateInput, SearchMemoryInput,
+    CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput, HandoffUpdateInput,
+    RecordVerificationInput, SearchMemoryInput, WorkflowGetForProjectInput, WorkflowGetInput,
+    WorkflowListInput,
 };
 use wp_core::WpCore;
 
@@ -58,6 +60,42 @@ impl McpBridge {
 
     pub fn execute_search_memory(&mut self, input: SearchMemoryInput) -> ToolCallOutcome {
         self.dispatch_tool("search_memory", input, |core, req| core.search_memory(req))
+    }
+
+    pub fn execute_get_workflow_brief(&mut self, input: GetWorkflowBriefInput) -> ToolCallOutcome {
+        self.dispatch_tool("get_workflow_brief", input, |core, req| {
+            core.get_workflow_brief(req)
+        })
+    }
+
+    pub fn execute_workflow_list(&mut self, input: WorkflowListInput) -> ToolCallOutcome {
+        self.dispatch_tool("workflow_list", input, |core, req| {
+            core.mcp_workflow_list(req)
+        })
+    }
+
+    pub fn execute_workflow_get(&mut self, input: WorkflowGetInput) -> ToolCallOutcome {
+        self.dispatch_tool("workflow_get", input, |core, req| {
+            core.mcp_workflow_get(req)
+        })
+    }
+
+    pub fn execute_workflow_get_for_project(
+        &mut self,
+        input: WorkflowGetForProjectInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("workflow_get_for_project", input, |core, req| {
+            core.mcp_workflow_get_for_project(req)
+        })
+    }
+
+    pub fn execute_record_verification(
+        &mut self,
+        input: RecordVerificationInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("project_record_verification", input, |core, req| {
+            core.mcp_record_verification(req)
+        })
     }
 
     fn dispatch_tool<Req, Resp, F>(

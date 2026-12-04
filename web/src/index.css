@@ -1,9 +1,9 @@
 @import "tailwindcss";
+@import "./styles/work-flow-controls.css";
 
 :root {
   --bg-canvas: #F7F8FA;
   --bg-surface: #FFFFFF;
-  --bg-surface-glass: rgb(255 255 255 / 0.96);
   --bg-subtle: #F4F6FA;
   --border-hairline: #E5E9F0;
   --border-strong: #CBD5E1;
@@ -20,14 +20,19 @@
   --accent-rose: #E11D48;
   --accent-tint: #EFF6FF;
 
+  /* Concentric radius scale */
+  --radius-card: 16px;
+  --radius-node: 12px;
+  --radius-badge: 8px;
+
   /* Motion curves & timing */
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --dur-press: 130ms;
-  --dur-ui: 180ms;
-  --dur-panel: 200ms;
+  --dur-press: 120ms;
+  --dur-ui: 160ms;
+  --dur-panel: 180ms;
 
   /* Refined editorial elevation & hairline shadows */
   --shadow-btn-secondary:
@@ -81,7 +86,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid rgb(37 99 235 / 0.55);
+    outline: 2px solid rgb(37 99 235 / 0.6);
     outline-offset: 2px;
   }
 
@@ -112,7 +117,6 @@
   line-height: 1.72;
 }
 
-/* Museum-grade calm neutral canvas with whisper zenith illumination */
 .workbench-canvas {
   background-color: var(--bg-canvas);
   background-image:
@@ -123,11 +127,12 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Crisp architectural card surface */
-.surface-card {
-  background: var(--bg-surface);
-  border: 1px solid var(--border-hairline);
-  box-shadow: var(--shadow-card);
+@layer components {
+  .surface-card {
+    background: var(--bg-surface);
+    border: 1px solid var(--border-hairline);
+    box-shadow: var(--shadow-card);
+  }
 }
 
 .ui-transition {
@@ -140,24 +145,24 @@
 .tactile-press {
   transition:
     transform var(--dur-press) var(--ease-out),
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease,
-    box-shadow 180ms ease,
-    opacity 150ms ease;
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease,
+    box-shadow 160ms ease,
+    opacity 140ms ease;
   touch-action: manipulation;
   user-select: none;
 }
 
 .tactile-press:active:not(:disabled) {
-  transform: scale(0.965);
+  transform: scale(0.985);
 }
 
 .tactile-card-press {
   transition:
     transform var(--dur-ui) var(--ease-out),
-    border-color 180ms ease,
-    box-shadow 210ms var(--ease-out);
+    border-color 160ms ease,
+    box-shadow 200ms var(--ease-out);
   box-shadow: var(--shadow-card);
 }
 
@@ -169,8 +174,8 @@
   box-shadow: var(--shadow-card);
   transition:
     transform var(--dur-ui) var(--ease-out),
-    border-color 180ms ease,
-    box-shadow 210ms var(--ease-out);
+    border-color 160ms ease,
+    box-shadow 200ms var(--ease-out);
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -208,14 +213,14 @@
 @starting-style {
   .panel-enter {
     opacity: 0;
-    transform: scale(0.982) translateY(6px);
+    transform: scale(0.985) translateY(5px);
   }
 }
 
 /* Silky view transition (transform: none at rest so fixed/sticky descendants never trap) */
 .tab-fade {
   opacity: 1;
-  transition: opacity 170ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: opacity 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @starting-style {
@@ -224,16 +229,15 @@
   }
 }
 
-/* Rubber search focus expansion */
 .rubber-search-wrap {
   position: relative;
 }
 
 .rubber-input {
   transition:
-    border-color 160ms ease,
-    box-shadow 200ms var(--ease-out),
-    background-color 160ms ease;
+    border-color 150ms ease,
+    box-shadow 180ms var(--ease-out),
+    background-color 150ms ease;
 }
 
 .rubber-input:focus {
@@ -243,46 +247,40 @@
 
 .rubber-search-icon {
   transition:
-    transform 180ms var(--ease-out),
-    color 160ms ease;
+    transform 160ms var(--ease-out),
+    color 150ms ease;
 }
 
 .rubber-search-wrap:focus-within .rubber-search-icon {
   color: var(--accent-primary);
-  transform: scale(1.1);
+  transform: scale(1.08);
 }
 
-/* Blur-masked icon/text crossfade */
 .blur-swap {
   transition:
-    filter 160ms var(--ease-out),
-    opacity 160ms var(--ease-out),
-    transform 160ms var(--ease-out);
+    opacity 150ms var(--ease-out),
+    transform 150ms var(--ease-out);
 }
 
 @keyframes morphCheckPop {
   0% {
     opacity: 0;
-    transform: scale(0.72);
-    filter: blur(2px);
+    transform: scale(0.76);
   }
   70% {
     opacity: 1;
-    transform: scale(1.14);
-    filter: blur(0);
+    transform: scale(1.1);
   }
   100% {
     opacity: 1;
     transform: scale(1);
-    filter: blur(0);
   }
 }
 
 .morph-check-pop {
-  animation: morphCheckPop 240ms var(--ease-out) forwards;
+  animation: morphCheckPop 220ms var(--ease-out) forwards;
 }
 
-/* Restrained ripple burst for RippleChip */
 @keyframes chipRippleWave {
   0% {
     opacity: 0.34;
@@ -301,14 +299,13 @@
   background: radial-gradient(circle, rgb(37 99 235 / 0.28) 0%, rgb(37 99 235 / 0) 70%);
   width: 64px;
   height: 64px;
-  animation: chipRippleWave 420ms var(--ease-out) forwards;
+  animation: chipRippleWave 400ms var(--ease-out) forwards;
 }
 
-/* Animated strike-through */
 .strike-label {
   position: relative;
   display: inline;
-  transition: color 180ms ease;
+  transition: color 160ms ease;
 }
 
 .strike-label--done {
@@ -318,65 +315,17 @@
   text-decoration-thickness: 1.5px;
 }
 
-/* ============================================================================
-   STATIC STATUS ACCENT BARS & INTERACTION-ONLY VISUAL FEEDBACK
-   Zero continuous resting animations; subtle micro-transitions only on active interaction.
-   ============================================================================ */
+/* Static status accent bars */
+.status-bar-in_progress { background: #2563EB; }
+.status-bar-incubating { background: #7C3AED; }
+.status-bar-completed { background: #059669; }
+.status-bar-paused { background: #D97706; }
+.status-bar-archived { background: #64748B; opacity: 0.72; }
 
-/* 1. IN_PROGRESS — Crisp Architectural Blue */
-.status-bar-in_progress {
-  background: #2563EB;
-}
-
-/* 2. INCUBATING — Muted Violet */
-.status-bar-incubating {
-  background: #7C3AED;
-}
-
-/* 3. COMPLETED — Emerald */
-.status-bar-completed {
-  background: #059669;
-}
-
-/* 4. PAUSED — Warm Amber */
-.status-bar-paused {
-  background: #D97706;
-}
-
-/* 5. ARCHIVED — Slate */
-.status-bar-archived {
-  background: #64748B;
-  opacity: 0.72;
-}
-
-/* Status switch spring burst feedback (finite 420ms on user status change only) */
-@keyframes statusSwitchBurst {
-  0% {
-    transform: scale(0.985);
-    box-shadow: 0 0 0 0 rgb(37 99 235 / 0.35);
-  }
-  45% {
-    transform: scale(1.012);
-    box-shadow: 0 0 0 8px rgb(37 99 235 / 0);
-  }
-  100% {
-    transform: scale(1);
-    box-shadow: var(--shadow-card);
-  }
-}
-
-.status-switch-burst {
-  animation: statusSwitchBurst 420ms var(--ease-spring);
-}
-
-/* Discovery scan placeholder (finite 2-pass sweep inside open modal only) */
+/* Finite 2-pass discovery scan sweep inside open modal only */
 @keyframes scanSweep {
-  0% {
-    transform: translateX(-100%);
-  }
-  100% {
-    transform: translateX(250%);
-  }
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(250%); }
 }
 
 .scan-shimmer::after {
@@ -388,12 +337,11 @@
   animation: scanSweep 1.25s ease-in-out 2 forwards;
 }
 
-/* SVG chart transitions */
 .chart-bar-fill {
   transition:
-    opacity 180ms ease,
-    filter 150ms ease,
-    transform 280ms var(--ease-out);
+    opacity 160ms ease,
+    filter 140ms ease,
+    transform 240ms var(--ease-out);
 }
 
 .chart-bar-h {
@@ -408,79 +356,18 @@
   }
 }
 
-.chart-bar-v {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-}
-
-@starting-style {
-  .chart-bar-v {
-    transform: scaleY(0.18);
-    opacity: 0.35;
-  }
-}
-
-.donut-segment {
-  transition:
-    stroke-width 200ms var(--ease-out),
-    opacity 180ms ease,
-    filter 180ms ease;
-}
-
-/* Smooth line chart SVG path draw-in using normalized pathLength=100 */
-@keyframes chatLineDraw {
-  from {
-    stroke-dashoffset: 102;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-.chat-line-draw {
-  stroke-dasharray: 102;
-  stroke-dashoffset: 0;
-  animation: chatLineDraw 620ms var(--ease-out) both;
-}
-
-@keyframes chatNodePop {
-  0% {
-    opacity: 0;
-    transform: scale(0.4);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-.chat-node-dot {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: chatNodePop 340ms var(--ease-spring) both;
-}
-
-/* Project portrait hover float */
 .portrait-emblem {
   transition:
-    transform 240ms var(--ease-spring),
-    box-shadow 220ms var(--ease-out);
+    transform 220ms var(--ease-spring),
+    box-shadow 200ms var(--ease-out);
 }
 
-@media (hover: hover) and (pointer: fine) {
-  .showcase-card:hover .portrait-emblem {
-    transform: translateY(-1.5px) scale(1.05) rotate(-1.5deg);
-    box-shadow: 0 8px 18px -5px rgb(37 99 235 / 0.34);
-  }
-}
-
-/* Right detail drawer spring slide-in */
 .drawer-slide-in {
   opacity: 1;
   transform: translateX(0);
   transition:
-    opacity 220ms var(--ease-out),
-    transform 260ms var(--ease-drawer);
+    opacity 200ms var(--ease-out),
+    transform 240ms var(--ease-drawer);
 }
 
 @starting-style {
@@ -490,36 +377,64 @@
   }
 }
 
+/* Static skeleton silhouettes (zero infinite animations at rest) */
+.wp-skeleton {
+  background-color: #E2E8F0;
+  background-image: linear-gradient(110deg, #E2E8F0 0%, #EEF2F6 48%, #E2E8F0 96%);
+}
+
+@keyframes wpInputShake {
+  0% { transform: translateX(0); }
+  16% { transform: translateX(-6px); }
+  33% { transform: translateX(6px); }
+  50% { transform: translateX(-4px); }
+  68% { transform: translateX(4px); }
+  84% { transform: translateX(-2px); }
+  100% { transform: translateX(0); }
+}
+
+.wp-input-shake {
+  animation: wpInputShake 360ms var(--ease-out) 1 both;
+}
+
+.wp-input-error {
+  border-color: #E11D48 !important;
+  box-shadow: 0 0 0 3px rgb(225 29 72 / 0.14) !important;
+}
+
+.wp-input-error:focus {
+  border-color: #E11D48 !important;
+  box-shadow: 0 0 0 3px rgb(225 29 72 / 0.22) !important;
+}
+
+.wp-sticky-header-scrolled {
+  box-shadow:
+    0 4px 16px -6px rgb(15 23 42 / 0.10),
+    0 1px 0 rgb(203 213 225 / 0.7);
+}
+
 /* Accessibility: respect reduced motion */
 @media (prefers-reduced-motion: reduce) {
   .tactile-press:active:not(:disabled),
   .tactile-card-press:active,
   .tactile-card-press:hover,
   .card-interactive:hover,
-  .showcase-card:hover .portrait-emblem,
   .rubber-search-wrap:focus-within .rubber-search-icon {
     transform: none !important;
   }
 
   .panel-enter,
   .drawer-slide-in,
-  .tab-fade {
+  .tab-fade,
+  .chart-bar-h {
     transform: none !important;
-    transition: opacity 140ms ease !important;
-  }
-
-  .chart-bar-h,
-  .chart-bar-v {
-    transform: none !important;
-    transition: opacity 140ms ease !important;
+    transition: opacity 120ms ease !important;
   }
 
   .morph-check-pop,
   .chip-ripple-wave,
-  .chat-line-draw,
-  .chat-node-dot,
-  .status-switch-burst,
-  .scan-shimmer::after {
+  .scan-shimmer::after,
+  .wp-input-shake {
     animation: none !important;
   }
 }

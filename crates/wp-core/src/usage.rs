@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -356,7 +356,9 @@ pub(crate) fn open_external_sqlite_readonly(db_path: &Path) -> Option<Connection
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         if let Ok(conn) = Connection::open_with_flags(db_path, flags) {
             let _ = conn.busy_timeout(Duration::from_millis(250));
-            let _ = conn.execute_batch("PRAGMA query_only = ON;");
+            let _ = conn.execute_batch(
+                "PRAGMA query_only = ON; PRAGMA mmap_size = 0; PRAGMA cache_size = -4096; PRAGMA temp_store = FILE;",
+            );
             if probe_sqlite_readable(&conn) {
                 return Some(conn);
             }
@@ -371,7 +373,9 @@ pub(crate) fn open_external_sqlite_readonly(db_path: &Path) -> Option<Connection
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()?;
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    let _ = conn.execute_batch(
+        "PRAGMA query_only = ON; PRAGMA mmap_size = 0; PRAGMA cache_size = -4096; PRAGMA temp_store = FILE;",
+    );
     if probe_sqlite_readable(&conn) {
         Some(conn)
     } else {
@@ -421,6 +425,55 @@ fn percent_encode_uri_path(s: &str) -> String {
     out
 }
 
+fn load_cpa_model_prices(conn: &Connection, prices: &mut HashMap<String, ModelPrice>) {
+    if !sqlite_has_table(conn, "model_prices") {
+        return;
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT
+            COALESCE(model, ''),
+            COALESCE(prompt_per_1m, 0.0),
+            COALESCE(completion_per_1m, 0.0),
+            COALESCE(cache_per_1m, 0.0),
+            COALESCE(cache_read_per_1m, 0.0),
+            COALESCE(cache_creation_per_1m, 0.0),
+            COALESCE(cache_read_configured, 0)
+         FROM model_prices",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            let model: String = row.get(0)?;
+            let prompt: f64 = row.get(1)?;
+            let completion: f64 = row.get(2)?;
+            let cache_fallback: f64 = row.get(3)?;
+            let cache_read: f64 = row.get(4)?;
+            let cache_create: f64 = row.get(5)?;
+            let cache_read_cfg: i64 = row.get(6)?;
+            Ok((
+                model,
+                ModelPrice {
+                    prompt_per_1m: sanitize_rate(prompt),
+                    completion_per_1m: sanitize_rate(completion),
+                    cache_read_per_1m: if cache_read_cfg != 0 || cache_read > 0.0 {
+                        sanitize_rate(cache_read)
+                    } else {
+                        sanitize_rate(cache_fallback)
+                    },
+                    cache_creation_per_1m: sanitize_rate(cache_create),
+                },
+            ))
+        }) {
+            for row in rows.flatten() {
+                let (model, price) = row;
+                let trimmed = model.trim();
+                if !trimmed.is_empty() {
+                    prices.insert(trimmed.to_ascii_lowercase(), price.clone());
+                    prices.insert(trimmed.to_string(), price);
+                }
+            }
+        }
+    }
+}
+
 fn read_cpa_usage_db(
     db_path: &Path,
     cutoff_ms: Option<i64>,
@@ -431,51 +484,7 @@ fn read_cpa_usage_db(
         return false;
     };
 
-    if sqlite_has_table(&conn, "model_prices") {
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT
-                COALESCE(model, ''),
-                COALESCE(prompt_per_1m, 0.0),
-                COALESCE(completion_per_1m, 0.0),
-                COALESCE(cache_per_1m, 0.0),
-                COALESCE(cache_read_per_1m, 0.0),
-                COALESCE(cache_creation_per_1m, 0.0),
-                COALESCE(cache_read_configured, 0)
-             FROM model_prices",
-        ) {
-            if let Ok(rows) = stmt.query_map([], |row| {
-                let model: String = row.get(0)?;
-                let prompt: f64 = row.get(1)?;
-                let completion: f64 = row.get(2)?;
-                let cache_fallback: f64 = row.get(3)?;
-                let cache_read: f64 = row.get(4)?;
-                let cache_create: f64 = row.get(5)?;
-                let cache_read_cfg: i64 = row.get(6)?;
-                Ok((
-                    model,
-                    ModelPrice {
-                        prompt_per_1m: sanitize_rate(prompt),
-                        completion_per_1m: sanitize_rate(completion),
-                        cache_read_per_1m: if cache_read_cfg != 0 || cache_read > 0.0 {
-                            sanitize_rate(cache_read)
-                        } else {
-                            sanitize_rate(cache_fallback)
-                        },
-                        cache_creation_per_1m: sanitize_rate(cache_create),
-                    },
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let (model, price) = row;
-                    let trimmed = model.trim();
-                    if !trimmed.is_empty() {
-                        prices.insert(trimmed.to_ascii_lowercase(), price.clone());
-                        prices.insert(trimmed.to_string(), price);
-                    }
-                }
-            }
-        }
-    }
+    load_cpa_model_prices(&conn, prices);
 
     if !sqlite_has_table(&conn, "usage_events") {
         return false;
@@ -1078,6 +1087,311 @@ fn estimate_cost_usd(
     } else {
         0.0
     }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct UsageModelRoiAgg {
+    pub model: String,
+    pub provider: String,
+    pub requests: u64,
+    pub failed: u64,
+    pub avg_latency_ms: u64,
+    pub avg_ttft_ms: u64,
+    pub input_tokens: u64,
+    pub cache_read_tokens: u64,
+    pub total_tokens: u64,
+    pub estimated_cost_usd: f64,
+}
+
+/// Read-only map of Antigravity `conversation_id -> (model -> turn_count, total_tokens)`
+/// extracted from Cockpit Tools `antigravity_token_usage/scan-cache-v3-*.json`.
+#[allow(dead_code)]
+pub(crate) fn collect_antigravity_conv_models(
+    sources: &UsageSourcesConfig,
+) -> HashMap<String, (BTreeMap<String, u64>, u64)> {
+    let mut out: HashMap<String, (BTreeMap<String, u64>, u64)> = HashMap::new();
+    let mut seen_hashes: HashSet<[u8; 32]> = HashSet::new();
+
+    for ct_dir in &sources.cockpit_tools_dirs {
+        let scan_dir = ct_dir.join("antigravity_token_usage");
+        let Ok(rd) = std::fs::read_dir(&scan_dir) else {
+            continue;
+        };
+        let mut files: Vec<PathBuf> = rd
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("scan-cache-v3-") && n.ends_with(".json"))
+            })
+            .collect();
+        files.sort();
+
+        for fpath in files {
+            let Ok(bytes) = std::fs::read(&fpath) else {
+                continue;
+            };
+            if bytes.is_empty() || !seen_hashes.insert(sha256_bytes(&bytes)) {
+                continue;
+            }
+            let Ok(parsed) = serde_json::from_slice::<ScanCacheV3File>(&bytes) else {
+                continue;
+            };
+            if parsed.schema_version != 3 {
+                continue;
+            }
+            for (conv_id, entry) in parsed.entries {
+                let target = out.entry(conv_id).or_default();
+                for g in &entry.g {
+                    if g.len() < 12 {
+                        continue;
+                    }
+                    let model_raw = resolve_pool_string(&parsed.string_pool, g[3])
+                        .or_else(|| resolve_pool_string(&parsed.string_pool, g[2]))
+                        .or_else(|| resolve_pool_string(&parsed.string_pool, g[1]))
+                        .unwrap_or("unknown");
+                    let model = sanitize_non_pii_name(model_raw, "unknown");
+                    let raw_in = non_neg_u64(g[7]);
+                    let raw_out = non_neg_u64(g[8]);
+                    let est_in = non_neg_u64(g.get(12).copied().unwrap_or(0));
+                    let est_out = non_neg_u64(g.get(13).copied().unwrap_or(0));
+                    let (inp, out_t) = if raw_in == 0 && raw_out == 0 {
+                        (est_in, est_out)
+                    } else {
+                        (raw_in, raw_out)
+                    };
+                    let total = inp
+                        .saturating_add(out_t)
+                        .saturating_add(non_neg_u64(g[9]))
+                        .saturating_add(non_neg_u64(g[10]))
+                        .saturating_add(non_neg_u64(g[11]));
+                    let turns = non_neg_u64(g[5]).saturating_add(non_neg_u64(g[6])).max(1);
+                    if model != "unknown" {
+                        *target.0.entry(model).or_insert(0) += turns;
+                    }
+                    target.1 = target.1.saturating_add(total);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sqlite_table_columns(conn: &Connection, table_name: &str) -> HashSet<String> {
+    let mut cols = HashSet::new();
+    let sql = format!("PRAGMA table_info({table_name})");
+    if let Ok(mut stmt) = conn.prepare(&sql) {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(1)) {
+            for col in rows.flatten() {
+                cols.insert(col.to_ascii_lowercase());
+            }
+        }
+    }
+    cols
+}
+
+/// Read-only per-model ROI & reliability breakdown across ECPA `usage.db` and `agent_usage.db`.
+pub(crate) fn collect_model_roi_metrics(
+    sources: &UsageSourcesConfig,
+    window_days: Option<u32>,
+) -> Vec<UsageModelRoiAgg> {
+    let now = Utc::now();
+    let (cutoff_ms, cutoff_day) = match window_days {
+        Some(days) => {
+            let clamped = days.clamp(1, 3650);
+            let cutoff_dt = now - chrono::Duration::days(i64::from(clamped));
+            (
+                Some(cutoff_dt.timestamp_millis()),
+                Some(cutoff_dt.format("%Y-%m-%d").to_string()),
+            )
+        }
+        None => (None, None),
+    };
+
+    let mut seen_db_paths: HashSet<String> = HashSet::new();
+    let mut prices: HashMap<String, ModelPrice> = HashMap::new();
+    #[derive(Default)]
+    struct RoiAcc {
+        requests: u64,
+        failed: u64,
+        latency_sum: u64,
+        latency_cnt: u64,
+        ttft_sum: u64,
+        ttft_cnt: u64,
+        input_tokens: u64,
+        cache_read_tokens: u64,
+        total_tokens: u64,
+        cost_usd: f64,
+    }
+    let mut map: HashMap<(String, String), RoiAcc> = HashMap::new();
+
+    for cpa_dir in &sources.cpa_data_dirs {
+        let usage_db = cpa_dir.join("usage-records").join("usage.db");
+        if !mark_unseen_path(&usage_db, &mut seen_db_paths) {
+            continue;
+        }
+        let Some(conn) = open_external_sqlite_readonly(&usage_db) else {
+            continue;
+        };
+        load_cpa_model_prices(&conn, &mut prices);
+        if !sqlite_has_table(&conn, "usage_events") {
+            continue;
+        }
+        let cols = sqlite_table_columns(&conn, "usage_events");
+        let lat_expr = if cols.contains("latency_ms") {
+            "SUM(CASE WHEN COALESCE(latency_ms, 0) > 0 THEN latency_ms ELSE 0 END), SUM(CASE WHEN COALESCE(latency_ms, 0) > 0 THEN 1 ELSE 0 END)"
+        } else {
+            "0, 0"
+        };
+        let ttft_expr = if cols.contains("ttft_ms") {
+            "SUM(CASE WHEN COALESCE(ttft_ms, 0) > 0 THEN ttft_ms ELSE 0 END), SUM(CASE WHEN COALESCE(ttft_ms, 0) > 0 THEN 1 ELSE 0 END)"
+        } else {
+            "0, 0"
+        };
+        let sql = format!(
+            "SELECT
+                COALESCE(model, ''),
+                COALESCE(provider, ''),
+                COUNT(*),
+                SUM(CASE WHEN COALESCE(failed, 0) != 0 THEN 1 ELSE 0 END),
+                {lat_expr},
+                {ttft_expr},
+                SUM(MAX(0, COALESCE(input_tokens, 0))),
+                SUM(MAX(0, COALESCE(output_tokens, 0))),
+                SUM(MAX(0, COALESCE(cache_read_tokens, cached_tokens, 0))),
+                SUM(MAX(0, COALESCE(cache_creation_tokens, 0))),
+                SUM(MAX(0, COALESCE(total_tokens, 0)))
+             FROM usage_events
+             WHERE (?1 IS NULL OR COALESCE(timestamp_ms, 0) >= ?1)
+             GROUP BY 1, 2"
+        );
+        if let Ok(mut stmt) = conn.prepare(&sql) {
+            if let Ok(rows) = stmt.query_map([cutoff_ms], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                    row.get::<_, i64>(8)?,
+                    row.get::<_, i64>(9)?,
+                    row.get::<_, i64>(10)?,
+                    row.get::<_, i64>(11)?,
+                    row.get::<_, i64>(12)?,
+                ))
+            }) {
+                for r in rows.flatten() {
+                    let model = sanitize_non_pii_name(&r.0, "unknown");
+                    let provider = sanitize_non_pii_name(&r.1, "unknown");
+                    let inp = non_neg_u64(r.8);
+                    let out_t = non_neg_u64(r.9);
+                    let cr = non_neg_u64(r.10);
+                    let cc = non_neg_u64(r.11);
+                    let tot = non_neg_u64(r.12);
+                    let cost = estimate_cost_usd(&model, inp, out_t, cr, cc, &prices);
+                    let entry = map.entry((model, provider)).or_default();
+                    entry.requests = entry.requests.saturating_add(non_neg_u64(r.2));
+                    entry.failed = entry.failed.saturating_add(non_neg_u64(r.3));
+                    entry.latency_sum = entry.latency_sum.saturating_add(non_neg_u64(r.4));
+                    entry.latency_cnt = entry.latency_cnt.saturating_add(non_neg_u64(r.5));
+                    entry.ttft_sum = entry.ttft_sum.saturating_add(non_neg_u64(r.6));
+                    entry.ttft_cnt = entry.ttft_cnt.saturating_add(non_neg_u64(r.7));
+                    entry.input_tokens = entry.input_tokens.saturating_add(inp);
+                    entry.cache_read_tokens = entry.cache_read_tokens.saturating_add(cr);
+                    entry.total_tokens = entry.total_tokens.saturating_add(tot);
+                    entry.cost_usd += cost;
+                }
+            }
+        };
+    }
+
+    for cpa_dir in &sources.cpa_data_dirs {
+        let agent_db = cpa_dir.join("agent-usage").join("agent_usage.db");
+        if !mark_unseen_path(&agent_db, &mut seen_db_paths) {
+            continue;
+        }
+        let Some(conn) = open_external_sqlite_readonly(&agent_db) else {
+            continue;
+        };
+        if !sqlite_has_table(&conn, "agent_usage_daily") {
+            continue;
+        }
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT
+                COALESCE(model, ''),
+                COALESCE(source, ''),
+                SUM(MAX(0, COALESCE(samples, 0))),
+                SUM(MAX(0, COALESCE(input_tokens, 0))),
+                SUM(MAX(0, COALESCE(output_tokens, 0))),
+                SUM(MAX(0, COALESCE(cache_read_tokens, 0))),
+                SUM(MAX(0, COALESCE(cache_creation_tokens, 0))),
+                SUM(MAX(0, COALESCE(total_tokens, 0)))
+             FROM agent_usage_daily
+             WHERE (?1 IS NULL OR day >= ?1)
+             GROUP BY 1, 2",
+        ) {
+            if let Ok(rows) = stmt.query_map([cutoff_day.as_deref()], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                    row.get::<_, i64>(6)?,
+                    row.get::<_, i64>(7)?,
+                ))
+            }) {
+                for r in rows.flatten() {
+                    let model = sanitize_non_pii_name(&r.0, "unknown");
+                    let provider = sanitize_non_pii_name(&r.1, "unknown");
+                    if model == "unknown" {
+                        continue;
+                    }
+                    let inp = non_neg_u64(r.3);
+                    let out_t = non_neg_u64(r.4);
+                    let cr = non_neg_u64(r.5);
+                    let cc = non_neg_u64(r.6);
+                    let tot = non_neg_u64(r.7);
+                    let cost = estimate_cost_usd(&model, inp, out_t, cr, cc, &prices);
+                    let entry = map.entry((model, provider)).or_default();
+                    entry.requests = entry.requests.saturating_add(non_neg_u64(r.2));
+                    entry.input_tokens = entry.input_tokens.saturating_add(inp);
+                    entry.cache_read_tokens = entry.cache_read_tokens.saturating_add(cr);
+                    entry.total_tokens = entry.total_tokens.saturating_add(tot);
+                    entry.cost_usd += cost;
+                }
+            }
+        };
+    }
+
+    let mut out: Vec<UsageModelRoiAgg> = map
+        .into_iter()
+        .map(|((model, provider), acc)| UsageModelRoiAgg {
+            model,
+            provider,
+            requests: acc.requests,
+            failed: acc.failed,
+            avg_latency_ms: acc.latency_sum.checked_div(acc.latency_cnt).unwrap_or(0),
+            avg_ttft_ms: acc.ttft_sum.checked_div(acc.ttft_cnt).unwrap_or(0),
+            input_tokens: acc.input_tokens,
+            cache_read_tokens: acc.cache_read_tokens,
+            total_tokens: acc.total_tokens,
+            estimated_cost_usd: round_usd(acc.cost_usd),
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        b.total_tokens
+            .cmp(&a.total_tokens)
+            .then_with(|| b.requests.cmp(&a.requests))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+    out
 }
 
 #[cfg(test)]

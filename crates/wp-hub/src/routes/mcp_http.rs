@@ -18,9 +18,13 @@ use tokio_stream::Stream;
 use uuid::Uuid;
 use wp_core::dto::common::HubEvent;
 use wp_core::dto::mcp::{
-    CaptureIdeaInput, CaptureIdeaOutput, GetProjectContextInput, GetProjectContextOutput,
-    HandoffUpdateInput, HandoffUpdateOutput, SearchMemoryInput, SearchMemoryOutput,
+    mcp_tools_schema, CaptureIdeaInput, CaptureIdeaOutput, GetProjectContextInput,
+    GetProjectContextOutput, GetWorkflowBriefInput, GetWorkflowBriefOutput, HandoffUpdateInput,
+    HandoffUpdateOutput, RecordVerificationInput, SearchMemoryInput, SearchMemoryOutput,
+    WorkflowGetForProjectInput, WorkflowGetForProjectOutput, WorkflowGetInput, WorkflowGetOutput,
+    WorkflowListInput, WorkflowListOutput,
 };
+use wp_core::dto::progress::CommitVerificationDto;
 
 use crate::error::{ApiError, AppJson};
 use crate::state::AppState;
@@ -57,12 +61,18 @@ pub async fn exec_handoff_update(
     state: &AppState,
     input: HandoffUpdateInput,
 ) -> Result<HandoffUpdateOutput, ApiError> {
-    let (project_id, client_source, out) = state
+    let (project_id, client_source, client_label, out) = state
         .run_core(move |core| {
             let project = core.resolve_project(&input.project_slug_or_path)?;
-            let client_source = input.client_source;
+            let (client_source, parsed_label) =
+                wp_core::handoffs::parse_handoff_client_source(&input.client_source)?;
+            let client_label = if parsed_label == client_source.as_str() {
+                None
+            } else {
+                Some(parsed_label)
+            };
             let out = core.handoff_update(input)?;
-            Ok((project.id, client_source, out))
+            Ok((project.id, client_source, client_label, out))
         })
         .await?;
 
@@ -70,6 +80,7 @@ pub async fn exec_handoff_update(
         handoff_id: out.handoff_id.clone(),
         project_id,
         client_source,
+        client_label,
     });
     if !out.synced_targets.is_empty() {
         state.emit_event(HubEvent::SyncCompleted {
@@ -85,6 +96,61 @@ pub async fn exec_search_memory(
     input: SearchMemoryInput,
 ) -> Result<SearchMemoryOutput, ApiError> {
     state.run_core(move |core| core.search_memory(input)).await
+}
+
+pub async fn exec_get_workflow_brief(
+    state: &AppState,
+    input: GetWorkflowBriefInput,
+) -> Result<GetWorkflowBriefOutput, ApiError> {
+    state
+        .run_core(move |core| core.get_workflow_brief(input))
+        .await
+}
+
+pub async fn exec_workflow_list(
+    state: &AppState,
+    input: WorkflowListInput,
+) -> Result<WorkflowListOutput, ApiError> {
+    state
+        .run_core(move |core| core.mcp_workflow_list(input))
+        .await
+}
+
+pub async fn exec_workflow_get(
+    state: &AppState,
+    input: WorkflowGetInput,
+) -> Result<WorkflowGetOutput, ApiError> {
+    state
+        .run_core(move |core| core.mcp_workflow_get(input))
+        .await
+}
+
+pub async fn exec_workflow_get_for_project(
+    state: &AppState,
+    input: WorkflowGetForProjectInput,
+) -> Result<WorkflowGetForProjectOutput, ApiError> {
+    state
+        .run_core(move |core| core.mcp_workflow_get_for_project(input))
+        .await
+}
+
+pub async fn exec_record_verification(
+    state: &AppState,
+    input: RecordVerificationInput,
+) -> Result<CommitVerificationDto, ApiError> {
+    let (item, proj) = state
+        .run_core(move |core| {
+            let item = core.mcp_record_verification(input)?;
+            let proj = core.resolve_project(&item.project_id)?;
+            Ok((item, proj))
+        })
+        .await?;
+    state.emit_event(HubEvent::ProjectUpdated {
+        project_id: proj.id,
+        slug: proj.slug,
+        status: proj.status,
+    });
+    Ok(item)
 }
 
 // --- Internal Bridge Endpoints for wp-mcp ---
@@ -115,6 +181,41 @@ pub async fn internal_search_memory(
     AppJson(input): AppJson<SearchMemoryInput>,
 ) -> Result<Json<SearchMemoryOutput>, ApiError> {
     Ok(Json(exec_search_memory(&state, input).await?))
+}
+
+pub async fn internal_get_workflow_brief(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<GetWorkflowBriefInput>,
+) -> Result<Json<GetWorkflowBriefOutput>, ApiError> {
+    Ok(Json(exec_get_workflow_brief(&state, input).await?))
+}
+
+pub async fn internal_workflow_list(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<WorkflowListInput>,
+) -> Result<Json<WorkflowListOutput>, ApiError> {
+    Ok(Json(exec_workflow_list(&state, input).await?))
+}
+
+pub async fn internal_workflow_get(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<WorkflowGetInput>,
+) -> Result<Json<WorkflowGetOutput>, ApiError> {
+    Ok(Json(exec_workflow_get(&state, input).await?))
+}
+
+pub async fn internal_workflow_get_for_project(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<WorkflowGetForProjectInput>,
+) -> Result<Json<WorkflowGetForProjectOutput>, ApiError> {
+    Ok(Json(exec_workflow_get_for_project(&state, input).await?))
+}
+
+pub async fn internal_record_verification(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<RecordVerificationInput>,
+) -> Result<Json<CommitVerificationDto>, ApiError> {
+    Ok(Json(exec_record_verification(&state, input).await?))
 }
 
 // --- Streamable HTTP (/mcp) & Legacy SSE (/sse + /mcp/message) ---
@@ -389,7 +490,7 @@ async fn dispatch_single_object(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    if !jsonrpc_ok || method_opt.is_none() {
+    let Some(method) = method_opt.filter(|_| jsonrpc_ok) else {
         return (
             Some(jsonrpc_error(
                 id_opt.unwrap_or(Value::Null),
@@ -398,9 +499,7 @@ async fn dispatch_single_object(
             )),
             None,
         );
-    }
-
-    let method = method_opt.unwrap();
+    };
     let params = obj.get("params").cloned();
 
     // Notification (no "id" key present): never emit a response
@@ -531,6 +630,56 @@ async fn handle_tools_call(
                 Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
             }
         }
+        "get_workflow_brief" => {
+            let input: GetWorkflowBriefInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_get_workflow_brief(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "workflow_list" => {
+            let input: WorkflowListInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_workflow_list(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "workflow_get" => {
+            let input: WorkflowGetInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_workflow_get(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "workflow_get_for_project" => {
+            let input: WorkflowGetForProjectInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_workflow_get_for_project(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "project_record_verification" => {
+            let input: RecordVerificationInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_record_verification(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
         unknown => jsonrpc_error(req_id, -32602, format!("unknown tool: {unknown}")),
     }
 }
@@ -587,79 +736,4 @@ fn jsonrpc_error(id: Value, code: i32, message: impl Into<String>) -> Value {
             "message": message.into()
         }
     })
-}
-
-pub fn mcp_tools_schema() -> Vec<Value> {
-    vec![
-        json!({
-            "name": "capture_idea",
-            "description": "Capture a new idea into the Work Platform Idea Inbox.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["title"],
-                "properties": {
-                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                    "body": { "type": "string" },
-                    "tags": { "type": "array", "items": { "type": "string" } },
-                    "project_hint": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "get_project_context",
-            "description": "Fetch active STATUS.md, recent handoffs, uncommitted git warning, and context budget for a project.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path"],
-                "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "handoff_update",
-            "description": "Record a 3-5 line cross-client handoff summary, update STATUS.md, and sync managed blocks.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path", "summary_lines", "client_source"],
-                "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 },
-                    "summary_lines": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "minItems": 3,
-                        "maxItems": 5
-                    },
-                    "next_action": { "type": "string" },
-                    "client_source": {
-                        "type": "string",
-                        "enum": ["antigravity", "codex", "cindy", "t3", "claude", "manual"]
-                    },
-                    "decision": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "search_memory",
-            "description": "Search across project MEMORY.md, DECISIONS.md, indexed sessions, and ideas.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string", "minLength": 1 },
-                    "scope": {
-                        "type": "string",
-                        "enum": ["all", "memory", "decisions", "sessions", "ideas"],
-                        "default": "all"
-                    },
-                    "project_id": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
-                }
-            }
-        }),
-    ]
 }

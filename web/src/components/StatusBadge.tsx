@@ -5,9 +5,9 @@ import {
   Compass,
   PauseCircle,
   Sparkles,
-} from 'lucide-react';
+} from '../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
-import type { ClientSource, DriftStatus, IdeaStatus, ProjectStatus } from '../types/api';
+import type { ClientSource, IdeaStatus, ProjectStatus } from '../types/api';
 
 export interface StatusTheme {
   hex: string;
@@ -197,13 +197,15 @@ export function ProjectStatusBadge({ status }: { status: ProjectStatus }) {
 
 export function ClientSourceBadge({
   source,
+  label,
   compact = false,
 }: {
-  source: ClientSource;
+  source: ClientSource | string;
+  label?: string | null;
   compact?: boolean;
 }) {
   const { clientLabel } = useI18n();
-  const theme = CLIENT_BRAND_THEMES[source] ?? CLIENT_BRAND_THEMES.manual;
+  const theme = CLIENT_BRAND_THEMES[source as ClientSource] ?? CLIENT_BRAND_THEMES.manual;
 
   return (
     <span
@@ -212,36 +214,16 @@ export function ClientSourceBadge({
       } ${theme.pillCls}`}
     >
       <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${theme.dotCls}`} />
-      <span>{clientLabel(source)}</span>
+      <span>{clientLabel(source, label)}</span>
     </span>
   );
 }
-
-const DRIFT_STYLES: Record<DriftStatus, string> = {
-  in_sync: 'bg-[#ECFDF5] text-[#047857] border-[#6EE7B7]',
-  drifted: 'bg-[#FFF1F2] text-[#BE123C] border-[#FDA4AF]',
-  missing_target: 'bg-[#FFFBEB] text-[#B45309] border-[#FCD34D]',
-  corrupted_marker: 'bg-[#FFF1F2] text-[#BE123C] border-[#FDA4AF]',
-  size_exceeded: 'bg-[#FFF1F2] text-[#BE123C] border-[#FDA4AF]',
-};
 
 const IDEA_STATUS_STYLES: Record<IdeaStatus, string> = {
   inbox: 'bg-[#EFF6FF] text-[#1D4ED8] border-[#93C5FD]',
   incubated: 'bg-[#ECFDF5] text-[#047857] border-[#6EE7B7]',
   archived: 'bg-[#F1F5F9] text-[#475569] border-[#CBD5E1]',
 };
-
-export function DriftStatusBadge({ status }: { status: DriftStatus }) {
-  const { driftLabel } = useI18n();
-  const cls = DRIFT_STYLES[status] ?? DRIFT_STYLES.drifted;
-  return (
-    <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[12px] font-semibold leading-tight whitespace-nowrap ${cls}`}
-    >
-      {driftLabel(status)}
-    </span>
-  );
-}
 
 export function IdeaStatusBadge({ status }: { status: IdeaStatus }) {
   const { ideaStatusLabel } = useI18n();

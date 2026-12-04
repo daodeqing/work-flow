@@ -8,8 +8,9 @@ use wp_core::dto::mcp::{
     GetProjectContextInput, GetProjectContextOutput, HandoffUpdateInput, HandoffUpdateOutput,
 };
 use wp_core::dto::progress::{
-    ApplyMilestoneTemplateRequest, CreateMilestoneRequest, GlobalShippedPulseDto,
-    ProjectMilestoneDto, ProjectProgressDetailDto, UpdateMilestoneRequest,
+    ApplyMilestoneTemplateRequest, CommitVerificationDto, CreateMilestoneRequest,
+    GlobalShippedPulseDto, ProjectMilestoneDto, ProjectProgressDetailDto,
+    ProjectVerificationsResponse, RecordVerificationRequest, UpdateMilestoneRequest,
 };
 use wp_core::dto::projects::{
     CreateProjectRequest, DiscoverProjectsQuery, HandoffDto, ImportProjectsRequest,
@@ -44,6 +45,7 @@ pub struct ProgressDetailQuery {
 pub struct RecentAchievementsQuery {
     pub days: Option<u32>,
     pub limit: Option<usize>,
+    pub refresh: Option<bool>,
 }
 
 pub async fn list_projects(
@@ -255,8 +257,9 @@ pub async fn global_shipped_pulse(
     State(state): State<AppState>,
     AppQuery(q): AppQuery<RecentAchievementsQuery>,
 ) -> Result<Json<GlobalShippedPulseDto>, ApiError> {
+    let refresh = q.refresh.unwrap_or(false);
     let pulse = state
-        .run_core(move |core| core.get_global_shipped_pulse(q.days, q.limit))
+        .run_core(move |core| core.get_global_shipped_pulse_with_refresh(q.days, q.limit, refresh))
         .await?;
     Ok(Json(pulse))
 }
@@ -380,4 +383,35 @@ pub async fn delete_milestone(
         .run_core(move |core| core.delete_project_milestone(&id))
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn list_verifications(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AppQuery(q): AppQuery<LimitQuery>,
+) -> Result<Json<ProjectVerificationsResponse>, ApiError> {
+    let res = state
+        .run_core(move |core| core.list_project_verifications(&id, q.limit))
+        .await?;
+    Ok(Json(res))
+}
+
+pub async fn record_verification(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AppJson(req): AppJson<RecordVerificationRequest>,
+) -> Result<(StatusCode, Json<CommitVerificationDto>), ApiError> {
+    let (item, proj) = state
+        .run_core(move |core| {
+            let item = core.record_commit_verification(&id, req)?;
+            let proj = core.resolve_project(&item.project_id)?;
+            Ok((item, proj))
+        })
+        .await?;
+    state.emit_event(HubEvent::ProjectUpdated {
+        project_id: proj.id,
+        slug: proj.slug,
+        status: proj.status,
+    });
+    Ok((StatusCode::CREATED, Json(item)))
 }

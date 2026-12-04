@@ -100,14 +100,61 @@ pub fn format_capsule(
 
     let mut summary_header = String::from("Latest: (no handoffs yet)");
     let mut summary_bullets: Vec<String> = Vec::new();
+    let mut context_rows: Vec<String> = Vec::new();
     if let Some(h) = latest_handoff {
         let clean_date = sanitize_single_line(&h.created_at);
         let date = clean_date.get(..10).unwrap_or(&clean_date);
-        summary_header = format!("Latest ({} @ {date}):", h.client_source.as_str());
+        summary_header = format!("Latest ({} @ {date}):", h.effective_client_label());
         for line in h.summary_lines.iter().take(5) {
             let clean = sanitize_single_line(line);
             if !clean.is_empty() {
                 summary_bullets.push(format!("- {clean}"));
+            }
+        }
+        if let Some(ctx) = h.context.as_ref() {
+            if let Some(branch) = ctx
+                .branch
+                .as_deref()
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty())
+            {
+                context_rows.push(format!("Branch: {}", truncate_chars(&branch, 120)));
+            }
+            let cmd = ctx
+                .last_test_command
+                .as_deref()
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty());
+            let res = ctx
+                .last_test_result
+                .as_deref()
+                .map(sanitize_single_line)
+                .filter(|s| !s.is_empty());
+            match (cmd, res) {
+                (Some(c), Some(r)) => {
+                    context_rows.push(format!(
+                        "Last Test: {} => {}",
+                        truncate_chars(&c, 120),
+                        truncate_chars(&r, 100)
+                    ));
+                }
+                (Some(c), None) => {
+                    context_rows.push(format!("Last Test Cmd: {}", truncate_chars(&c, 140)));
+                }
+                (None, Some(r)) => {
+                    context_rows.push(format!("Last Test: {}", truncate_chars(&r, 140)));
+                }
+                (None, None) => {}
+            }
+            let files: Vec<String> = ctx
+                .changed_files
+                .iter()
+                .map(|f| sanitize_single_line(f))
+                .filter(|s| !s.is_empty())
+                .take(5)
+                .collect();
+            if !files.is_empty() {
+                context_rows.push(format!("Files: {}", truncate_chars(&files.join(", "), 180)));
             }
         }
     }
@@ -138,6 +185,7 @@ pub fn format_capsule(
             summary_header.clone(),
         ];
         lines.extend(bullets.iter().cloned());
+        lines.extend(context_rows.iter().cloned());
         lines.push(git_row.clone());
         if let Some(ref cmd) = cmd_row {
             lines.push(cmd.clone());

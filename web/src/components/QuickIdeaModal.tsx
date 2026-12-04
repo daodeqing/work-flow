@@ -1,55 +1,79 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { FolderKanban, Lightbulb, X } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent, type ReactElement } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { toast } from 'sonner';
 import { hubApi } from '../api/client';
+import { FolderKanban, Lightbulb, X } from '../assets/work-flow-action-icons';
+import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
-import type { ProjectDto } from '../types/api';
-import { Button } from './ui/Button';
+import {
+  IDEA_MODAL_DRAFT_KEY,
+  clearIdeaDraft,
+  getCachedIdeas,
+  loadIdeaDraft,
+  saveIdeaDraft,
+  setCachedIdeas,
+  type ProjectSummary,
+} from '../lib/ideasDraft';
+import { Button, IconButton } from './ui/Button';
+import { FormField } from './ui/FormField';
 import { useModalLayer } from './ui/modalStack';
+import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
-interface QuickIdeaModalProps {
+export interface QuickIdeaModalProps {
   open: boolean;
-  projects: ProjectDto[];
+  projects: ProjectSummary[];
+  defaultProjectId?: string | null;
   onClose: () => void;
   onCreated: () => void;
-  onNotice: (msg: string) => void;
 }
 
 export function QuickIdeaModal({
   open,
   projects,
+  defaultProjectId,
   onClose,
   onCreated,
-  onNotice,
-}: QuickIdeaModalProps) {
-  if (!open) return null;
+}: QuickIdeaModalProps): ReactElement | null {
   return (
-    <QuickIdeaDialog
-      projects={projects}
-      onClose={onClose}
-      onCreated={onCreated}
-      onNotice={onNotice}
-    />
+    <AnimatePresence>
+      {open && (
+        <QuickIdeaDialog
+          key="quick-idea-dialog"
+          projects={projects}
+          defaultProjectId={defaultProjectId}
+          onClose={onClose}
+          onCreated={onCreated}
+        />
+      )}
+    </AnimatePresence>
   );
 }
 
 function QuickIdeaDialog({
   projects,
+  defaultProjectId,
   onClose,
   onCreated,
-  onNotice,
 }: Omit<QuickIdeaModalProps, 'open'>) {
   const { tx } = useI18n();
-  const [content, setContent] = useState('');
-  const [projectId, setProjectId] = useState('');
+  const reduceMotion = useReducedMotion();
+  const initialDraft = loadIdeaDraft(IDEA_MODAL_DRAFT_KEY);
+
+  const [content, setContent] = useState(() => initialDraft?.content ?? '');
+  const [projectId, setProjectId] = useState(
+    () => initialDraft?.projectId || defaultProjectId || '',
+  );
+  const [draftSaved, setDraftSaved] = useState(() => Boolean(initialDraft?.content));
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const { triggerError, clearError, fieldClass, errorMessage } = useFieldShake<'content'>();
 
-  useEffect(() => {
-    textareaRef.current?.focus();
-  }, []);
-
-  useModalLayer('quick-idea-modal', onClose);
+  useModalLayer('quick-idea-modal', onClose, {
+    dialogRef,
+    initialFocusRef: textareaRef,
+  });
 
   useEffect(() => {
     if (projectId && !projects.some((p) => p.id === projectId)) {
@@ -57,28 +81,55 @@ function QuickIdeaDialog({
     }
   }, [projects, projectId]);
 
+  useEffect(() => {
+    const saved = saveIdeaDraft(IDEA_MODAL_DRAFT_KEY, { content, projectId });
+    setDraftSaved(saved && content.trim().length > 0);
+  }, [content, projectId]);
+
+  const handleClearDraft = () => {
+    setContent('');
+    setProjectId(defaultProjectId ?? '');
+    clearIdeaDraft(IDEA_MODAL_DRAFT_KEY);
+    setDraftSaved(false);
+    clearError('content');
+    textareaRef.current?.focus();
+  };
+
   const submitIdea = async () => {
+    if (submitting) return;
     const trimmed = content.trim();
-    if (!trimmed || submitting) return;
+    if (!trimmed) {
+      const msg = tx('请先写下灵感内容', 'Please enter your idea');
+      triggerError('content', msg);
+      textareaRef.current?.focus();
+      return;
+    }
     setSubmitting(true);
-    setErrorMsg(null);
+    clearError('content');
     try {
       const linked = projectId ? projects.find((p) => p.id === projectId) : undefined;
-      await hubApi.createIdea({
+      const created = await hubApi.createIdea({
         content: trimmed,
         project_id: projectId || null,
         project_hint: linked?.name,
         source: 'topbar',
       });
+      clearIdeaDraft(IDEA_MODAL_DRAFT_KEY);
+      const cached = getCachedIdeas();
+      if (cached) {
+        setCachedIdeas([created, ...cached.filter((i) => i.id !== created.id)]);
+      }
       onCreated();
-      onNotice(
+      toast.success(
         linked
           ? tx(`已记入「${linked.name}」`, `Saved to "${linked.name}"`)
           : tx('灵感已保存', 'Idea saved'),
       );
       onClose();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('保存失败', 'Save failed'));
+      const msg = err instanceof Error ? err.message : tx('保存失败', 'Save failed');
+      triggerError('content', msg);
+      textareaRef.current?.focus();
     } finally {
       setSubmitting(false);
     }
@@ -90,73 +141,124 @@ function QuickIdeaDialog({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-[#0F172A]/40 px-4 pt-20 sm:pt-24"
+    <motion.div
+      initial={reduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+      className="wf-dialog-overlay fixed inset-0 z-[1050] flex items-start justify-center px-3 sm:px-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div
+      <motion.div
+        ref={dialogRef}
         data-testid="quick-idea-modal"
         role="dialog"
         aria-modal="true"
         aria-label={tx('记灵感', 'Quick Idea')}
-        className="panel-enter w-full max-w-lg rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_60px_-16px_rgb(15_23_42/0.25)] overflow-hidden"
+        tabIndex={-1}
+        initial={reduceMotion ? false : { opacity: 0, scale: 0.96, y: -8 }}
+        animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
+        exit={
+          reduceMotion
+            ? { opacity: 0, transition: FAST_EXIT_TRANSITION }
+            : { opacity: 0, scale: 0.97, y: -4, transition: FAST_EXIT_TRANSITION }
+        }
+        className="wf-dialog"
       >
-        <div className="flex items-center justify-between border-b border-[#E3E8F0] px-5 py-3.5">
+        <div className="wf-dialog__header flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-[15px] font-semibold text-[#0F172A]">
-            <Lightbulb className="h-4 w-4 text-[#4F46E5]" />
+            <Lightbulb className="h-4 w-4 text-[#4F46E5]" aria-hidden="true" />
             <span>{tx('记灵感', 'Quick Idea')}</span>
+            {draftSaved && (
+              <span
+                data-testid="quick-idea-draft-badge"
+                className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-medium text-[#64748B]"
+              >
+                {tx('草稿已保存', 'Draft saved')}
+              </span>
+            )}
           </div>
-          <button
-            type="button"
+          <IconButton
             onClick={onClose}
-            aria-label={tx('关闭', 'Close')}
-            className="tactile-press rounded-lg p-1.5 text-[#526074] hover:bg-[#F1F4F9] hover:text-[#0F172A]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+            label={tx('关闭', 'Close')}
+            icon={<X />}
+          />
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
-          <textarea
-            ref={textareaRef}
-            data-testid="quick-idea-content"
-            rows={3}
-            value={content}
-            onChange={(e) => setContent(e.target.value)}
-            onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && content.trim() && !submitting) {
-                e.preventDefault();
-                void submitIdea();
-              }
-            }}
-            placeholder={tx('写下你的灵感…', 'Write your idea...')}
-            className="w-full resize-y rounded-xl border border-[#D6DCE6] bg-[#FAFBFD] px-3.5 py-2.5 text-[14.5px] leading-relaxed text-[#0F172A] placeholder:text-[#526074] transition-colors focus:border-[#93C5FD] focus:bg-white focus:ring-2 focus:ring-[#2563EB]/12 focus:outline-none"
-          />
+        <form noValidate onSubmit={handleSubmit} className="flex min-h-0 flex-col">
+          <div className="wf-dialog__body space-y-4 px-4 py-4">
+            <FormField
+              label={tx('灵感内容', 'Idea')}
+              error={errorMessage('content')}
+            >
+              {(attrs) => (
+                <textarea
+                  {...attrs}
+                  ref={textareaRef}
+                  data-testid="quick-idea-content"
+                  rows={3}
+                  value={content}
+                  onChange={(e) => {
+                    setContent(e.target.value);
+                    clearError('content');
+                  }}
+                  onKeyDown={(e) => {
+                    if (
+                      (e.ctrlKey || e.metaKey) &&
+                      e.key === 'Enter' &&
+                      !submitting &&
+                      !e.nativeEvent.isComposing
+                    ) {
+                      e.preventDefault();
+                      void submitIdea();
+                    }
+                  }}
+                  placeholder={tx('写下你的灵感… (Ctrl+Enter 保存)', 'Write your idea... (Ctrl+Enter to save)')}
+                  className={fieldClass('content', 'wf-input')}
+                />
+              )}
+            </FormField>
+            <FormField label={tx('关联项目', 'Project')}>
+              {(attrs) => (
+                <div className="wf-field-icon">
+                  <FolderKanban aria-hidden="true" />
+                  <select
+                    {...attrs}
+                    data-testid="quick-idea-project"
+                    value={projectId}
+                    onChange={(e) => setProjectId(e.target.value)}
+                    className="wf-input"
+                  >
+                    <option value="">{tx('通用（暂不绑定项目）', 'General (Unlinked)')}</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </FormField>
+          </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-[#D6DCE6] bg-white px-3 py-1.5">
-              <FolderKanban className="h-4 w-4 shrink-0 text-[#4F46E5]" />
-              <select
-                data-testid="quick-idea-project"
-                aria-label={tx('关联项目', 'Project')}
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="min-w-0 flex-1 bg-transparent text-[13.5px] font-semibold text-[#0F172A] focus:outline-none"
-              >
-                <option value="">{tx('通用', 'General')}</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+          <div className="wf-dialog__footer flex flex-wrap items-center justify-between gap-2">
+            <div>
+              {content.length > 0 && (
+                <Button
+                  type="button"
+                  data-testid="quick-idea-clear-draft"
+                  variant="ghost"
+                  size="sm"
+                  onClick={handleClearDraft}
+                >
+                  {tx('清空', 'Clear')}
+                </Button>
+              )}
             </div>
-
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2">
               <Button type="button" variant="secondary" size="md" onClick={onClose}>
                 {tx('取消', 'Cancel')}
               </Button>
@@ -168,14 +270,14 @@ function QuickIdeaDialog({
                 loading={submitting}
                 disabled={!content.trim() || submitting}
               >
-                {tx('保存', 'Save')}
+                {submitting ? tx('保存中…', 'Saving…') : tx('保存', 'Save')}
               </Button>
             </div>
           </div>
-
-          {errorMsg && <div className="text-[13px] text-[#BE123C]">{errorMsg}</div>}
         </form>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
+
+export default QuickIdeaModal;

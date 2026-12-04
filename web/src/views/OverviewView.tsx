@@ -1,94 +1,149 @@
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { toast } from 'sonner';
 import {
-  Activity,
   AlertTriangle,
-  ArrowUpDown,
-  Flag,
-  FolderKanban,
+  Clock,
+  Copy,
+  ExternalLink,
+  FolderOpen,
+  GitBranch,
   GitPullRequest,
-  Layers,
+  Lightbulb,
   Radar,
+  RefreshCw,
   Sparkles,
-  Tag,
-} from 'lucide-react';
-import { hubApi } from '../api/client';
+  X,
+} from '../assets/work-flow-action-icons';
+import { hubApi, openExternalUrl } from '../api/client';
+import { intelligenceApi } from '../api/intelligence';
 import {
   AchievementBadge,
   formatAchievementRefBadge,
   formatAchievementShortDate,
 } from '../components/AchievementVisuals';
 import {
-  ActivityTimelineChart,
-  ClientActivityChart,
-  StatusDistributionChart,
-} from '../components/Charts';
-import { ProjectShowcaseCard } from '../components/ProjectShowcaseCard';
-import {
   ClientSourceBadge,
-  PROJECT_STATUS_THEMES,
   ProjectStatusBadge,
   StalledBadge,
-  StatusAnimatedIcon,
 } from '../components/StatusBadge';
-import { Button, OdometerNumber } from '../components/ui/Button';
-import { useSlidingPill } from '../components/ui/SlidingPill';
-import { useCardStagger } from '../components/ui/motion';
+import { Button, IconButton } from '../components/ui/Button';
+import { ViewSkeleton } from '../components/ui/Skeleton';
+import { useModalLayer } from '../components/ui/modalStack';
+import { FAST_EXIT_TRANSITION, SPRING_DRAWER_TRANSITION } from '../components/ui/motion';
+import {
+  WorkflowFlowMap,
+  type DeliveryCategory,
+} from '../components/visuals/WorkflowFlowMap';
 import { useI18n } from '../i18n';
+import { formatSyncAgo } from '../lib/uiPrefs';
+import { createSeqGuard, getSwr, setSwr } from '../lib/uxRuntime';
 import type {
-  AchievementKind,
+  GlobalAchievementItemDto,
   GlobalAnalyticsDto,
   GlobalShippedPulseDto,
   ProjectDto,
+  ProjectHoverTagDto,
   ProjectStatus,
 } from '../types/api';
 import {
   buildProjectDisambiguationMap,
   sortProjects,
-  type ProjectSortMode,
+  sumRecent7dChats,
 } from '../utils/projects';
+import './OverviewView.css';
 
-const FILTER_STATUSES: ('all' | ProjectStatus)[] = [
-  'all',
-  'in_progress',
-  'incubating',
-  'completed',
-  'paused',
-  'archived',
-];
-
-interface OverviewViewProps {
-  analytics: GlobalAnalyticsDto | null;
+export interface OverviewViewProps {
   projects: ProjectDto[];
-  shippedPulse?: GlobalShippedPulseDto | null;
-  onOpenProject: (project: ProjectDto) => void;
-  onGoBoard: () => void;
+  loading: boolean;
+  refreshing: boolean;
+  lastUpdatedAt: number | null;
+  onRefresh: (opts?: { force?: boolean }) => Promise<void> | void;
+  onProjectsMutated: (nextProjects: ProjectDto[]) => void;
+  onOpenIdeas: (projectId?: string) => void;
   onOpenDiscovery: () => void;
-  onRefresh: () => void;
-  onNotice: (msg: string) => void;
+  onOpenConnections: () => void;
+  selectedProjectId?: string | null;
+  onClearSelectedProject?: () => void;
 }
 
+const SWR_ANALYTICS_KEY = 'overview:analytics';
+const SWR_PULSE_KEY = 'overview:shipped-pulse';
+
+const QUICK_STATUS_OPTIONS: ProjectStatus[] = ['incubating', 'in_progress', 'completed'];
+
 export function OverviewView({
-  analytics,
   projects,
-  shippedPulse,
-  onOpenProject,
-  onGoBoard,
-  onOpenDiscovery,
+  loading,
+  refreshing,
+  lastUpdatedAt,
   onRefresh,
-  onNotice,
+  onProjectsMutated,
+  onOpenIdeas,
+  onOpenDiscovery,
+  onOpenConnections,
+  selectedProjectId,
+  onClearSelectedProject,
 }: OverviewViewProps) {
   const { tx, lang, statusLabel } = useI18n();
-  const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
-  const [sortMode, setSortMode] = useState<ProjectSortMode>('smart');
-  const [pulseFilter, setPulseFilter] = useState<'all' | AchievementKind>('all');
+  const [analytics, setAnalytics] = useState<GlobalAnalyticsDto | null>(
+    () => getSwr<GlobalAnalyticsDto>(SWR_ANALYTICS_KEY)?.data ?? null,
+  );
+  const [shippedPulse, setShippedPulse] = useState<GlobalShippedPulseDto | null>(
+    () => getSwr<GlobalShippedPulseDto>(SWR_PULSE_KEY)?.data ?? null,
+  );
+  const [projectTags, setProjectTags] = useState<Record<string, ProjectHoverTagDto>>({});
+  const [localRefreshing, setLocalRefreshing] = useState(false);
 
-  const rootRef = useRef<HTMLDivElement>(null);
-  const filterNavRef = useRef<HTMLDivElement>(null);
-  const showcaseRef = useRef<HTMLDivElement>(null);
+  const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(
+    selectedProjectId ?? null,
+  );
+  const [inspectedDelivery, setInspectedDelivery] = useState<DeliveryCategory | null>(null);
 
-  const filterPill = useSlidingPill(filterNavRef, `${statusFilter}-${lang}`);
-  useCardStagger(rootRef, '.stagger-card', 'overview');
-  useCardStagger(showcaseRef, '.showcase-card', `${statusFilter}-${sortMode}-${projects.length}`);
+  const hoverTagsLoadedRef = useRef(false);
+  const seqGuardRef = useRef(createSeqGuard());
+
+  // Sync externally focused project (e.g., from CommandPalette)
+  useEffect(() => {
+    if (selectedProjectId) {
+      setInspectedDelivery(null);
+      setInspectedProjectId(selectedProjectId);
+    }
+  }, [selectedProjectId]);
+
+  const fetchOverviewExtras = useCallback(async (force = false) => {
+    const seq = seqGuardRef.current.next();
+    const [gAnalytics, pulse] = await Promise.all([
+      hubApi.getGlobalAnalytics().catch(() => null),
+      hubApi
+        .getRecentAchievements({ days: 14, limit: 18, refresh: force })
+        .catch(() => null),
+    ]);
+    if (!seqGuardRef.current.isLatest(seq)) return;
+    if (gAnalytics) {
+      setSwr(SWR_ANALYTICS_KEY, gAnalytics);
+      setAnalytics(gAnalytics);
+    }
+    if (pulse) {
+      setSwr(SWR_PULSE_KEY, pulse);
+      setShippedPulse(pulse);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchOverviewExtras(false);
+  }, [fetchOverviewExtras, lastUpdatedAt]);
+
+  const handleHoverProjectNode = useCallback(() => {
+    if (hoverTagsLoadedRef.current) return;
+    hoverTagsLoadedRef.current = true;
+    void intelligenceApi
+      .getProjectHoverTags()
+      .then(setProjectTags)
+      .catch(() => {
+        hoverTagsLoadedRef.current = false;
+      });
+  }, []);
 
   const disambiguationMap = useMemo(
     () => buildProjectDisambiguationMap(projects),
@@ -103,600 +158,727 @@ export function OverviewView({
       paused: 0,
       archived: 0,
     };
-    if (analytics?.projects_by_status && analytics.projects_by_status.length > 0) {
-      for (const row of analytics.projects_by_status) {
-        map[row.status] = row.count;
-      }
-    } else {
-      for (const p of projects) {
-        map[p.status] = (map[p.status] ?? 0) + 1;
-      }
+    for (const p of projects) {
+      map[p.status] = (map[p.status] ?? 0) + 1;
     }
     return map;
-  }, [analytics?.projects_by_status, projects]);
-
-  const totalProjects = analytics?.total_projects ?? projects.length;
-  const stalledProjects =
-    analytics?.stalled_projects ?? projects.filter((p) => p.stalled).length;
-  const inboxIdeas = analytics?.inbox_ideas ?? 0;
+  }, [projects]);
 
   const stalledList = useMemo(
     () => sortProjects(projects.filter((p) => p.stalled), 'smart'),
     [projects],
   );
+  const stalledProjects = stalledList.length;
+  const inboxIdeas = analytics?.inbox_ideas ?? 0;
 
-  const filteredProjects = useMemo(() => {
-    const base =
-      statusFilter === 'all'
-        ? projects
-        : projects.filter((p) => p.status === statusFilter);
-    return sortProjects(base, sortMode);
-  }, [projects, sortMode, statusFilter]);
+  const has14dClientActivity = useMemo(
+    () => (analytics?.client_activity_14d ?? []).some((row) => row.total > 0),
+    [analytics?.client_activity_14d],
+  );
+  const activeClientRange: '14d' | 'all' = has14dClientActivity ? '14d' : 'all';
+  const activeClientItems = useMemo(() => {
+    if (activeClientRange === '14d' && analytics?.client_activity_14d) {
+      return analytics.client_activity_14d;
+    }
+    return analytics?.client_activity ?? [];
+  }, [activeClientRange, analytics?.client_activity, analytics?.client_activity_14d]);
 
-  const handleStatusChange = async (project: ProjectDto, next: ProjectStatus) => {
+  const { openPrItems, openPrCount, shippedItems } = useMemo(() => {
+    if (!shippedPulse) {
+      return {
+        openPrItems: [] as GlobalAchievementItemDto[],
+        openPrCount: 0,
+        shippedItems: [] as GlobalAchievementItemDto[],
+      };
+    }
+    const seen = new Set<string>();
+    const opens: GlobalAchievementItemDto[] = [];
+    const pushOpen = (row: GlobalAchievementItemDto) => {
+      const key = `${row.project_id}:${row.item.id}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      opens.push(row);
+    };
+    for (const row of shippedPulse.open_prs ?? []) pushOpen(row);
+    for (const row of shippedPulse.recent_achievements) {
+      if (row.item.kind === 'pr_open') pushOpen(row);
+    }
+    opens.sort((a, b) => b.item.timestamp.localeCompare(a.item.timestamp));
+
+    const shipped: GlobalAchievementItemDto[] = [];
+    for (const row of shippedPulse.recent_achievements) {
+      const key = `${row.project_id}:${row.item.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      shipped.push(row);
+    }
+    return {
+      openPrItems: opens,
+      openPrCount: Math.max(shippedPulse.stats.open_prs_count ?? 0, opens.length),
+      shippedItems: shipped,
+    };
+  }, [shippedPulse]);
+
+  const inspectedProject = useMemo(
+    () => (inspectedProjectId ? projects.find((p) => p.id === inspectedProjectId) ?? null : null),
+    [inspectedProjectId, projects],
+  );
+
+  const closeInspector = useCallback(() => {
+    setInspectedProjectId(null);
+    setInspectedDelivery(null);
+    onClearSelectedProject?.();
+  }, [onClearSelectedProject]);
+
+  const handleSelectProject = useCallback((project: ProjectDto) => {
+    setInspectedDelivery(null);
+    setInspectedProjectId(project.id);
+  }, []);
+
+  const handleSelectDelivery = useCallback(
+    (category: DeliveryCategory) => {
+      setInspectedProjectId(null);
+      onClearSelectedProject?.();
+      setInspectedDelivery(category);
+    },
+    [onClearSelectedProject],
+  );
+
+  const handleManualRefresh = async () => {
+    if (localRefreshing) return;
+    setLocalRefreshing(true);
     try {
-      await hubApi.updateProject(project.id, { status: next });
-      onNotice(
-        tx(
-          `「${project.name}」已切换为${statusLabel(next)}`,
-          `"${project.name}" marked ${statusLabel(next)}`,
-        ),
-      );
-      onRefresh();
+      await Promise.all([
+        hubApi.triggerAutoSync().catch(() => null),
+        onRefresh({ force: true }),
+        fetchOverviewExtras(true),
+      ]);
+      toast.success(tx('总览数据已刷新', 'Overview refreshed'));
     } catch (err) {
-      onNotice(err instanceof Error ? err.message : tx('更新状态失败', 'Status update failed'));
+      toast.error(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
+    } finally {
+      setLocalRefreshing(false);
     }
   };
 
-  const sharePct = (count: number) =>
-    totalProjects > 0 ? `${Math.round((count / totalProjects) * 100)}%` : '0%';
+  const handleStatusChange = useCallback(
+    async (project: ProjectDto, nextStatus: ProjectStatus) => {
+      if (project.status === nextStatus) return;
+      const prevStatus = project.status;
+      const optimistic = projects.map((item) =>
+        item.id === project.id ? { ...item, status: nextStatus } : item,
+      );
+      onProjectsMutated(optimistic);
+
+      try {
+        await hubApi.updateProject(project.id, { status: nextStatus });
+        toast.success(
+          tx(
+            `已更新为「${statusLabel(nextStatus)}」`,
+            `Updated to ${statusLabel(nextStatus)}`,
+          ),
+          {
+            duration: 5000,
+            action: {
+              label: tx('撤销', 'Undo'),
+              onClick: () => {
+                const reverted = optimistic.map((item) =>
+                  item.id === project.id ? { ...item, status: prevStatus } : item,
+                );
+                onProjectsMutated(reverted);
+                void hubApi
+                  .updateProject(project.id, { status: prevStatus })
+                  .catch(() => {
+                    void onRefresh({ force: true });
+                  });
+              },
+            },
+          },
+        );
+      } catch (err) {
+        onProjectsMutated(projects);
+        toast.error(
+          err instanceof Error ? err.message : tx('状态更新失败', 'Failed to update status'),
+        );
+      }
+    },
+    [onProjectsMutated, onRefresh, projects, statusLabel, tx],
+  );
+
+  const handleOpenFolder = useCallback(
+    async (project: ProjectDto) => {
+      try {
+        const res = await hubApi.openProjectDir(project.id);
+        if (res?.opened) {
+          toast.success(tx('已打开项目目录', 'Opened project folder'));
+          return;
+        }
+      } catch {
+        // Fall through to copy path fallback in browser mode
+      }
+      const pathText = project.local_path?.trim();
+      if (pathText) {
+        await navigator.clipboard?.writeText(pathText).catch(() => undefined);
+        toast.info(tx('已复制目录路径', 'Copied folder path'));
+      } else {
+        toast.error(tx('该项目未记录本地路径', 'No local path recorded'));
+      }
+    },
+    [tx],
+  );
+
+  const handleCopyCapsule = useCallback(
+    async (project: ProjectDto) => {
+      try {
+        const res = await hubApi.getProjectCapsule(project.id);
+        await navigator.clipboard?.writeText(res.capsule_text).catch(() => undefined);
+        toast.success(
+          tx(`已复制交接胶囊（${res.line_count} 行）`, `Copied handoff (${res.line_count} lines)`),
+        );
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : tx('复制交接胶囊失败', 'Failed to copy handoff'),
+        );
+      }
+    },
+    [tx],
+  );
+
+  if (loading && projects.length === 0) {
+    return (
+      <ViewSkeleton
+        variant="overview"
+        label={tx('正在加载工作台总览…', 'Loading Overview...')}
+      />
+    );
+  }
+
+  const syncTimestamp = lastUpdatedAt ?? shippedPulse?.generated_at ?? null;
+  const syncLabel = formatSyncAgo(syncTimestamp, lang);
 
   return (
-    <div ref={rootRef} className="space-y-6">
-      {/* Unified Single-Row Masthead */}
-      <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[#0F172A]">
-            {tx('总览', 'Overview')}
-          </h1>
-          <span className="hidden sm:inline-block rounded-full border border-[#E3E8F0] bg-white px-2.5 py-0.5 text-[12px] font-medium text-[#475569] tabular-nums">
-            {tx(
-              `${totalProjects} 项目 · ${inboxIdeas} 灵感`,
-              `${totalProjects} projects · ${inboxIdeas} ideas`,
-            )}
+    <div className="wf-overview">
+      <header className="wf-overview__header">
+        <div className="wf-overview__title-group">
+          <h1>{tx('总览', 'Overview')}</h1>
+          {refreshing && (
+            <span
+              data-testid="overview-syncing-badge"
+              className="wf-overview__syncing"
+              role="status"
+            >
+              {tx('正在同步', 'Syncing')}
+            </span>
+          )}
+        </div>
+        <div className="wf-overview__header-actions">
+          <span className="wf-overview__sync" role="status">
+            <Clock size={15} />
+            <span>{syncLabel}</span>
           </span>
-        </div>
-
-        <div className="flex items-center gap-2">
           <Button
-            data-testid="overview-discover-btn"
+            data-testid="overview-refresh-btn"
             variant="secondary"
             size="sm"
-            leadingIcon={<Radar className="h-3.5 w-3.5 text-[#2563EB]" />}
-            onClick={onOpenDiscovery}
+            loading={localRefreshing}
+            leadingIcon={<RefreshCw size={15} />}
+            onClick={() => void handleManualRefresh()}
           >
-            {tx('扫描项目', 'Discover')}
-          </Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            leadingIcon={<FolderKanban className="h-3.5 w-3.5 text-[#475569]" />}
-            onClick={onGoBoard}
-          >
-            {tx('项目', 'Projects')}
+            {tx('刷新', 'Refresh')}
           </Button>
         </div>
-      </div>
+      </header>
 
-      {/* 5 Clean Architectural KPI Tiles */}
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-5">
-        <div
-          onClick={() => setStatusFilter('all')}
-          className={`stagger-card surface-card card-interactive relative overflow-hidden cursor-pointer rounded-2xl border p-5 ${
-            statusFilter === 'all' ? 'border-[#2563EB] ring-1 ring-[#2563EB]/25' : 'border-[#E3E8F0]'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[#475569]">
-              {tx('全部项目', 'All Projects')}
-            </span>
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#F1F4F9] text-[#2563EB]">
-              <Layers className="h-3.5 w-3.5" />
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-[#0F172A]">
-              <OdometerNumber value={totalProjects} />
-            </span>
-            <span className="text-[12px] font-medium text-[#526074] tabular-nums">
-              {tx('100%', '100%')}
-            </span>
-          </div>
-        </div>
-
-        <div
-          onClick={() => setStatusFilter((s) => (s === 'in_progress' ? 'all' : 'in_progress'))}
-          className={`stagger-card surface-card card-interactive relative overflow-hidden cursor-pointer rounded-2xl border p-5 ${
-            statusFilter === 'in_progress'
-              ? 'border-[#2563EB] ring-1 ring-[#2563EB]/25'
-              : 'border-[#E3E8F0]'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[#475569]">
-              {statusLabel('in_progress')}
-            </span>
-            <span
-              className={`flex h-7 w-7 items-center justify-center rounded-lg ${PROJECT_STATUS_THEMES.in_progress.iconBg}`}
-            >
-              <StatusAnimatedIcon status="in_progress" size="sm" />
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-[#0F172A]">
-              <OdometerNumber value={statusCounts.in_progress} />
-            </span>
-            <span className="text-[12px] font-medium text-[#1D4ED8] tabular-nums">
-              {sharePct(statusCounts.in_progress)}
-            </span>
-          </div>
-        </div>
-
-        <div
-          onClick={() => setStatusFilter((s) => (s === 'incubating' ? 'all' : 'incubating'))}
-          className={`stagger-card surface-card card-interactive relative overflow-hidden cursor-pointer rounded-2xl border p-5 ${
-            statusFilter === 'incubating'
-              ? 'border-[#7C3AED] ring-1 ring-[#7C3AED]/25'
-              : 'border-[#E3E8F0]'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[#475569]">
-              {statusLabel('incubating')}
-            </span>
-            <span
-              className={`flex h-7 w-7 items-center justify-center rounded-lg ${PROJECT_STATUS_THEMES.incubating.iconBg}`}
-            >
-              <StatusAnimatedIcon status="incubating" size="sm" />
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-[#0F172A]">
-              <OdometerNumber value={statusCounts.incubating} />
-            </span>
-            <span className="text-[12px] font-medium text-[#6D28D9] tabular-nums">
-              {sharePct(statusCounts.incubating)}
-            </span>
-          </div>
-        </div>
-
-        <div
-          onClick={() => setStatusFilter((s) => (s === 'completed' ? 'all' : 'completed'))}
-          className={`stagger-card surface-card card-interactive relative overflow-hidden cursor-pointer rounded-2xl border p-5 ${
-            statusFilter === 'completed'
-              ? 'border-[#059669] ring-1 ring-[#059669]/25'
-              : 'border-[#E3E8F0]'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[#475569]">
-              {statusLabel('completed')}
-            </span>
-            <span
-              className={`flex h-7 w-7 items-center justify-center rounded-lg ${PROJECT_STATUS_THEMES.completed.iconBg}`}
-            >
-              <StatusAnimatedIcon status="completed" size="sm" />
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span className="text-[30px] font-semibold leading-none tracking-[-0.03em] text-[#0F172A]">
-              <OdometerNumber value={statusCounts.completed} />
-            </span>
-            <span className="text-[12px] font-medium text-[#047857] tabular-nums">
-              {sharePct(statusCounts.completed)}
-            </span>
-          </div>
-        </div>
-
-        <div
-          className={`stagger-card surface-card card-interactive relative overflow-hidden rounded-2xl border p-5 col-span-2 sm:col-span-1 ${
-            stalledProjects > 0 ? 'border-[#FDA4AF]' : 'border-[#E3E8F0]'
-          }`}
-        >
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[13px] font-medium text-[#475569]">
-              {stalledProjects > 0 ? tx('停滞', 'Stalled') : tx('灵感', 'Ideas')}
-            </span>
-            <span
-              className={`flex h-7 w-7 items-center justify-center rounded-lg border ${
-                stalledProjects > 0
-                  ? 'border-[#FECDD3] bg-[#FFF1F2] text-[#E11D48]'
-                  : 'border-[#DDD6FE] bg-[#F5F3FF] text-[#6D28D9]'
-              }`}
-            >
-              {stalledProjects > 0 ? (
-                <AlertTriangle className="h-3.5 w-3.5" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5" />
+      {projects.length === 0 ? (
+        <section data-testid="overview-empty-state" className="wf-overview__onboard">
+          <span className="wf-overview__onboard-icon" aria-hidden="true">
+            <FolderOpen size={28} />
+          </span>
+          <div className="wf-overview__onboard-copy">
+            <h2>{tx('把本地项目接入协作总览图', 'Connect your workspace')}</h2>
+            <p>
+              {tx(
+                '扫描本机 AI 编程客户端中的项目，或先连接 GitHub 仓库。',
+                'Discover local projects from your AI coding clients or connect GitHub.',
               )}
-            </span>
-          </div>
-          <div className="mt-3 flex items-baseline justify-between gap-2">
-            <span
-              className={`text-[30px] font-semibold leading-none tracking-[-0.03em] ${
-                stalledProjects > 0 ? 'text-[#BE123C]' : 'text-[#0F172A]'
-              }`}
-            >
-              <OdometerNumber value={stalledProjects > 0 ? stalledProjects : inboxIdeas} />
-            </span>
-            <span className="text-[12px] font-medium text-[#526074] tabular-nums">
-              {stalledProjects > 0 ? tx('预警', 'Alert') : tx('待处理', 'Inbox')}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* 3 Cohesive Analytical Charts */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-        <section className="stagger-card surface-card relative overflow-hidden rounded-2xl p-5 min-w-0 xl:col-span-4 flex flex-col">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
-              {tx('状态分布', 'Status')}
-            </h2>
-            {statusFilter !== 'all' && (
-              <Button variant="subtle" size="xs" onClick={() => setStatusFilter('all')}>
-                {tx('重置', 'Reset')}
-              </Button>
-            )}
-          </div>
-          <div className="mt-4 flex-1 flex items-center">
-            <div className="w-full">
-              <StatusDistributionChart
-                items={analytics?.projects_by_status ?? []}
-                selectedStatus={statusFilter}
-                onSelectStatus={setStatusFilter}
-              />
-            </div>
-          </div>
-        </section>
-
-        <section className="stagger-card surface-card relative overflow-hidden rounded-2xl p-5 min-w-0 xl:col-span-5 flex flex-col">
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
-              {tx('14 天对话趋势', '14d Chat Trend')}
-            </h2>
-            <Activity className="h-4 w-4 text-[#526074] shrink-0" />
-          </div>
-          <div className="mt-3 flex-1 flex items-center">
-            <div className="w-full">
-              <ActivityTimelineChart
-                dailyChats={analytics?.daily_client_chats}
-                series={analytics?.activity_over_time ?? []}
-              />
-            </div>
-          </div>
-        </section>
-
-        <section className="stagger-card surface-card relative overflow-hidden rounded-2xl p-5 min-w-0 xl:col-span-3 flex flex-col">
-          <h2 className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#0F172A]">
-            {tx('客户端分布', 'Clients')}
-          </h2>
-          <div className="mt-4 flex-1 flex items-center">
-            <div className="w-full">
-              <ClientActivityChart items={analytics?.client_activity ?? []} />
-            </div>
-          </div>
-        </section>
-      </div>
-
-      {/* Shipped Pulse: Recent Merged PRs, Releases, Milestones & Features */}
-      {shippedPulse && (projects.length > 0 || shippedPulse.recent_achievements.length > 0) && (
-        <section
-          data-testid="overview-shipped-pulse"
-          className="surface-card rounded-2xl p-5 space-y-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3 min-w-0">
-              <h2 className="text-[16px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-                {tx('近期成果', 'Recent Shipped')}
-              </h2>
-              <div className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-[#475569] tabular-nums">
-                <span className="inline-flex items-center gap-1 text-[#6D28D9]">
-                  <GitPullRequest className="h-3.5 w-3.5" />
-                  <span>{tx(`PR ${shippedPulse.stats.merged_prs_14d}`, `${shippedPulse.stats.merged_prs_14d} PRs`)}</span>
-                </span>
-                <span className="text-[#CBD5E1]">·</span>
-                <span className="inline-flex items-center gap-1 text-[#1D4ED8]">
-                  <Tag className="h-3.5 w-3.5" />
-                  <span>{tx(`版本 ${shippedPulse.stats.releases_14d}`, `${shippedPulse.stats.releases_14d} tags`)}</span>
-                </span>
-                <span className="text-[#CBD5E1]">·</span>
-                <span className="inline-flex items-center gap-1 text-[#047857]">
-                  <Flag className="h-3.5 w-3.5" />
-                  <span>{tx(`里程碑 ${shippedPulse.stats.milestones_done_14d}`, `${shippedPulse.stats.milestones_done_14d} milestones`)}</span>
-                </span>
-              </div>
-            </div>
-
-            <div className="inline-flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1">
-              {(
-                [
-                  { id: 'all', zh: '全部', en: 'All' },
-                  { id: 'pr_merged', zh: 'PR', en: 'PR' },
-                  { id: 'release', zh: '版本', en: 'Release' },
-                  { id: 'milestone_done', zh: '里程碑', en: 'Stage' },
-                  { id: 'feature_commit', zh: '功能', en: 'Feat' },
-                ] as const
-              ).map((tabOpt) => (
-                <button
-                  key={tabOpt.id}
-                  type="button"
-                  onClick={() => setPulseFilter(tabOpt.id)}
-                  className={`tactile-press rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                    pulseFilter === tabOpt.id
-                      ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                      : 'text-[#475569] hover:text-[#0F172A]'
-                  }`}
-                >
-                  {tx(tabOpt.zh, tabOpt.en)}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {(() => {
-            const visibleItems = shippedPulse.recent_achievements
-              .filter((row) => pulseFilter === 'all' || row.item.kind === pulseFilter)
-              .slice(0, 6);
-            if (visibleItems.length === 0) {
-              return (
-                <div className="py-4 text-[13px] text-[#526074]">
-                  {tx('暂无近期交付', 'No shipped items yet')}
-                </div>
-              );
-            }
-            return (
-              <div className="divide-y divide-[#EEF2F7]">
-                {visibleItems.map((row) => {
-                  const refBadge = formatAchievementRefBadge(row.item);
-                  const dateLabel = formatAchievementShortDate(row.item.timestamp);
-                  const matchedProject = projects.find((p) => p.id === row.project_id);
-                  return (
-                    <div
-                      key={`${row.project_id}:${row.item.id}`}
-                      className="flex flex-wrap items-center justify-between gap-2.5 py-2.5"
-                    >
-                      <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
-                        <AchievementBadge kind={row.item.kind} />
-                        {refBadge && (
-                          <span className="rounded bg-[#F1F4F9] px-1.5 py-0.5 font-mono text-[11.5px] font-semibold text-[#334155]">
-                            {refBadge}
-                          </span>
-                        )}
-                        <span className="text-[13.5px] font-medium text-[#0F172A] truncate">
-                          {row.item.title}
-                        </span>
-                        <span className="rounded-md border border-[#E3E8F0] bg-[#FAFBFD] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] truncate max-w-[160px]">
-                          {row.project_name}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-2.5 shrink-0">
-                        {(row.item.additions !== null || row.item.deletions !== null) && (
-                          <span className="font-mono text-[11.5px] tabular-nums">
-                            {row.item.additions !== null && (
-                              <span className="text-[#059669]">+{row.item.additions}</span>
-                            )}
-                            {row.item.deletions !== null && (
-                              <span className="ml-1 text-[#DC2626]">-{row.item.deletions}</span>
-                            )}
-                          </span>
-                        )}
-                        {dateLabel && (
-                          <span className="text-[12px] text-[#526074] tabular-nums">
-                            {dateLabel}
-                          </span>
-                        )}
-                        {matchedProject && (
-                          <Button
-                            variant="subtle"
-                            size="xs"
-                            onClick={() => onOpenProject(matchedProject)}
-                          >
-                            {tx('查看', 'Open')}
-                          </Button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            );
-          })()}
-        </section>
-      )}
-
-      {/* High-Density Smart-Sorted Project Portrait Grid */}
-      <section className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-[#0F172A]">
-              {tx('项目', 'Projects')}
-            </h2>
-            <span className="rounded-full border border-[#E3E8F0] bg-white px-2.5 py-0.5 text-[12px] font-medium text-[#475569] tabular-nums">
-              {filteredProjects.length} / {projects.length}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Smart Sort Segmented Pill */}
-            <div
-              data-testid="overview-sort-control"
-              role="group"
-              aria-label={tx('排序', 'Sort')}
-              className="inline-flex items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
-            >
-              <ArrowUpDown className="ml-1.5 mr-0.5 h-3.5 w-3.5 text-[#526074]" />
-              {(
-                [
-                  { id: 'smart', zh: '智能', en: 'Smart' },
-                  { id: 'recent', zh: '活跃', en: 'Recent' },
-                  { id: 'chats', zh: '聊天', en: 'Chats' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setSortMode(opt.id)}
-                  className={`tactile-press rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                    sortMode === opt.id
-                      ? 'bg-white text-[#0F172A] shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
-                      : 'text-[#475569] hover:text-[#0F172A]'
-                  }`}
-                >
-                  {tx(opt.zh, opt.en)}
-                </button>
-              ))}
-            </div>
-
-            {/* Status Filter Sliding Pill */}
-            <div
-              ref={filterNavRef}
-              role="group"
-              aria-label={tx('状态筛选', 'Status filter')}
-              className="relative flex flex-wrap items-center gap-0.5 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
-            >
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute left-0 top-0 rounded-lg border border-[#E2E8F0] bg-white shadow-[0_1px_2px_rgb(15_23_42/0.07)] transition-[transform,width,height,opacity] duration-200 ease-[var(--ease-out)]"
-                style={{
-                  opacity: filterPill.ready ? 1 : 0,
-                  width: filterPill.width,
-                  height: filterPill.height,
-                  transform: `translate3d(${filterPill.left}px, ${filterPill.top}px, 0)`,
-                }}
-              />
-              {FILTER_STATUSES.map((st) => {
-                const active = statusFilter === st;
-                const count = st === 'all' ? projects.length : statusCounts[st] ?? 0;
-                return (
-                  <button
-                    key={st}
-                    type="button"
-                    data-pill-key={`${st}-${lang}`}
-                    aria-pressed={active}
-                    onClick={() => setStatusFilter(st)}
-                    className={`tactile-press relative z-10 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[12px] font-semibold ${
-                      active
-                        ? `${filterPill.ready ? 'bg-transparent' : 'bg-white'} text-[#0F172A]`
-                        : 'text-[#475569] hover:text-[#0F172A]'
-                    }`}
-                  >
-                    <span>{st === 'all' ? tx('全部', 'All') : statusLabel(st)}</span>
-                    <span className="text-[11.5px] text-[#526074] tabular-nums">{count}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {projects.length === 0 ? (
-          <div className="surface-card rounded-2xl p-8 text-center space-y-4">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#2563EB] text-white shadow-[var(--shadow-btn-primary)]">
-              <Radar className="h-6 w-6" />
-            </div>
-            <div>
-              <h3 className="text-[17px] font-semibold text-[#0F172A]">
-                {tx('发现本地项目', 'Discover Local Projects')}
-              </h3>
-            </div>
-            <div className="flex flex-wrap items-center justify-center gap-2">
+            </p>
+            <div className="wf-overview__clients">
               <ClientSourceBadge source="antigravity" />
               <ClientSourceBadge source="codex" />
               <ClientSourceBadge source="claude" />
               <ClientSourceBadge source="t3" />
             </div>
-            <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
-              <Button
-                variant="primary"
-                size="md"
-                leadingIcon={<Radar className="h-4 w-4" />}
-                onClick={onOpenDiscovery}
-              >
-                {tx('扫描项目', 'Discover')}
-              </Button>
-              <Button variant="secondary" size="md" onClick={onGoBoard}>
-                {tx('新建', 'Create')}
-              </Button>
-            </div>
           </div>
-        ) : filteredProjects.length === 0 ? (
-          <div className="surface-card rounded-2xl p-8 text-center space-y-3">
-            <div className="text-[14px] font-semibold text-[#0F172A]">
-              {tx('暂无项目', 'No projects')}
-            </div>
-            <Button variant="subtle" size="sm" onClick={() => setStatusFilter('all')}>
-              {tx('全部', 'All')}
+          <div className="wf-overview__onboard-actions">
+            <Button
+              variant="primary"
+              data-testid="overview-empty-scan-btn"
+              leadingIcon={<Radar size={16} />}
+              onClick={onOpenDiscovery}
+            >
+              {tx('发现本地项目', 'Discover projects')}
+            </Button>
+            <Button
+              variant="secondary"
+              data-testid="overview-empty-github-btn"
+              leadingIcon={<GitBranch size={16} />}
+              onClick={onOpenConnections}
+            >
+              {tx('连接 GitHub', 'Connect GitHub')}
             </Button>
           </div>
-        ) : (
-          <div
-            ref={showcaseRef}
-            className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4"
-          >
-            {filteredProjects.map((p) => (
-              <ProjectShowcaseCard
-                key={p.id}
-                project={p}
-                progress={shippedPulse?.project_summaries?.[p.id]}
-                subtitleHint={disambiguationMap.get(p.id)}
-                testId={`overview-project-card-${p.slug}`}
-                onInspect={onOpenProject}
-                onStatusChange={handleStatusChange}
-              />
-            ))}
-          </div>
-        )}
-      </section>
-
-      {/* Compact Stalled Strip */}
-      {stalledList.length > 0 && (
-        <section className="surface-card relative overflow-hidden rounded-2xl border border-[#FECDD3] p-5">
-          <div className="flex items-center justify-between gap-2 pb-2">
-            <h2 className="text-[15px] font-semibold text-[#0F172A]">
-              {tx('停滞项目', 'Stalled')}
-            </h2>
-            <span className="rounded-full bg-[#FFF1F2] border border-[#FECDD3] px-2.5 py-0.5 text-[12px] font-semibold text-[#BE123C] tabular-nums">
-              {tx(`${stalledList.length} 项`, `${stalledList.length}`)}
-            </span>
-          </div>
-          <div className="divide-y divide-[#EEF2F7]">
-            {stalledList.slice(0, 5).map((p) => (
-              <div
-                key={p.id}
-                className="flex flex-wrap items-center justify-between gap-2 py-2.5"
-              >
-                <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                  <span className="font-semibold text-[13.5px] text-[#0F172A] truncate">
-                    {p.name}
-                  </span>
-                  <ProjectStatusBadge status={p.status} />
-                  <StalledBadge staleDays={p.stale_days} />
-                </div>
-                <Button
-                  variant="subtle"
-                  size="xs"
-                  className="shrink-0"
-                  onClick={() => onOpenProject(p)}
-                >
-                  {tx('查看', 'Open')}
-                </Button>
-              </div>
-            ))}
-          </div>
         </section>
+      ) : (
+        <WorkflowFlowMap
+          projects={projects}
+          disambiguationMap={disambiguationMap}
+          projectTags={projectTags}
+          statusCounts={statusCounts}
+          inboxIdeas={inboxIdeas}
+          stalledProjects={stalledProjects}
+          stalledList={stalledList}
+          clientItems={activeClientItems}
+          clientRange={activeClientRange}
+          shippedPulse={shippedPulse}
+          openPrItems={openPrItems}
+          openPrCount={openPrCount}
+          selectedProjectId={inspectedProject?.id ?? null}
+          selectedDelivery={inspectedDelivery}
+          onSelectProject={handleSelectProject}
+          onSelectDelivery={handleSelectDelivery}
+          onHoverProjectNode={handleHoverProjectNode}
+          onOpenIdeas={() => onOpenIdeas()}
+          onOpenDiscovery={onOpenDiscovery}
+        />
       )}
+
+      <AnimatePresence>
+        {(inspectedProject || inspectedDelivery) && (
+          <QuickInspectorDrawer
+            key={inspectedProject ? `proj:${inspectedProject.id}` : `del:${inspectedDelivery}`}
+            project={inspectedProject}
+            deliveryCategory={inspectedDelivery}
+            projects={projects}
+            shippedPulse={shippedPulse}
+            openPrItems={openPrItems}
+            shippedItems={shippedItems}
+            stalledList={stalledList}
+            onClose={closeInspector}
+            onSelectProject={handleSelectProject}
+            onStatusChange={handleStatusChange}
+            onOpenFolder={handleOpenFolder}
+            onCopyCapsule={handleCopyCapsule}
+            onOpenIdeas={onOpenIdeas}
+          />
+        )}
+      </AnimatePresence>
     </div>
+  );
+}
+
+interface QuickInspectorDrawerProps {
+  project: ProjectDto | null;
+  deliveryCategory: DeliveryCategory | null;
+  projects: ProjectDto[];
+  shippedPulse: GlobalShippedPulseDto | null;
+  openPrItems: GlobalAchievementItemDto[];
+  shippedItems: GlobalAchievementItemDto[];
+  stalledList: ProjectDto[];
+  onClose: () => void;
+  onSelectProject: (project: ProjectDto) => void;
+  onStatusChange: (project: ProjectDto, nextStatus: ProjectStatus) => Promise<void>;
+  onOpenFolder: (project: ProjectDto) => Promise<void>;
+  onCopyCapsule: (project: ProjectDto) => Promise<void>;
+  onOpenIdeas: (projectId?: string) => void;
+}
+
+function QuickInspectorDrawer({
+  project,
+  deliveryCategory,
+  projects,
+  shippedPulse,
+  openPrItems,
+  shippedItems,
+  stalledList,
+  onClose,
+  onSelectProject,
+  onStatusChange,
+  onOpenFolder,
+  onCopyCapsule,
+  onOpenIdeas,
+}: QuickInspectorDrawerProps) {
+  const { tx, statusLabel } = useI18n();
+  const reduceMotion = useReducedMotion();
+  const drawerRef = useRef<HTMLDivElement>(null);
+
+  useModalLayer('overview-quick-inspector', onClose, {
+    dialogRef: drawerRef,
+  });
+
+  const projectOpenPrs = useMemo(
+    () => (project ? openPrItems.filter((item) => item.project_id === project.id) : []),
+    [openPrItems, project],
+  );
+  const projectSummary = project ? shippedPulse?.project_summaries?.[project.id] : undefined;
+  const chats7d = project ? sumRecent7dChats(project) : 0;
+  const githubRepoUrl = project?.github_repo
+    ? project.github_repo.startsWith('http')
+      ? project.github_repo
+      : `https://github.com/${project.github_repo}`
+    : null;
+
+  const deliveryTitle =
+    deliveryCategory === 'open_pr'
+      ? tx('待合并 PR', 'Open PRs')
+      : deliveryCategory === 'shipped'
+        ? tx('14 天交付', '14d Shipped')
+        : tx('停滞预警', 'Stalled Alert');
+
+  return (
+    <motion.div
+      initial={reduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+      className="wf-inspector-backdrop"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <motion.aside
+        ref={drawerRef}
+        data-testid="overview-quick-inspector"
+        role="dialog"
+        aria-modal="true"
+        aria-label={project ? project.name : deliveryTitle}
+        tabIndex={-1}
+        initial={reduceMotion ? false : { opacity: 0, x: 24 }}
+        animate={{ opacity: 1, x: 0, transition: SPRING_DRAWER_TRANSITION }}
+        exit={
+          reduceMotion
+            ? { opacity: 0, transition: FAST_EXIT_TRANSITION }
+            : { opacity: 0, x: 18, transition: FAST_EXIT_TRANSITION }
+        }
+        className="wf-inspector"
+      >
+        <div className="wf-inspector__header">
+          <div className="min-w-0 flex-1">
+            {project ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-[16px] font-semibold text-[#0F172A]">
+                  {project.name}
+                </h2>
+                <ProjectStatusBadge status={project.status} />
+                {project.stalled && <StalledBadge staleDays={project.stale_days} />}
+              </div>
+            ) : (
+              <h2 className="flex items-center gap-2 text-[16px] font-semibold text-[#0F172A]">
+                {deliveryCategory === 'open_pr' ? (
+                  <GitPullRequest className="h-4 w-4 text-[#059669]" />
+                ) : deliveryCategory === 'shipped' ? (
+                  <Sparkles className="h-4 w-4 text-[#2563EB]" />
+                ) : (
+                  <AlertTriangle className="h-4 w-4 text-[#E11D48]" />
+                )}
+                <span>{deliveryTitle}</span>
+              </h2>
+            )}
+            {project?.local_path && (
+              <p className="mt-1 truncate font-mono text-[11.5px] text-[#64748B]" title={project.local_path}>
+                {project.local_path}
+              </p>
+            )}
+          </div>
+          <IconButton
+            onClick={onClose}
+            label={tx('关闭', 'Close')}
+            icon={<X />}
+          />
+        </div>
+
+        <div className="wf-inspector__body">
+          {project ? (
+            <>
+              {/* Status pills with optimistic update + 5s Undo */}
+              <section className="wf-inspector__section">
+                <h3>{tx('项目状态', 'Status')}</h3>
+                <div className="wf-inspector__pills" role="group" aria-label={tx('切换状态', 'Change status')}>
+                  {QUICK_STATUS_OPTIONS.map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      data-testid={`inspector-status-${st}`}
+                      aria-pressed={project.status === st}
+                      onClick={() => void onStatusChange(project, st)}
+                      className="wf-inspector__pill"
+                    >
+                      {statusLabel(st)}
+                    </button>
+                  ))}
+                </div>
+              </section>
+
+              {/* Quick actions */}
+              <section className="wf-inspector__section">
+                <h3>{tx('快捷操作', 'Quick Actions')}</h3>
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="inspector-open-folder"
+                    leadingIcon={<FolderOpen size={15} />}
+                    onClick={() => void onOpenFolder(project)}
+                  >
+                    {tx('打开目录', 'Open folder')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="inspector-copy-capsule"
+                    leadingIcon={<Copy size={15} />}
+                    onClick={() => void onCopyCapsule(project)}
+                  >
+                    {tx('复制交接胶囊', 'Copy handoff')}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="inspector-view-ideas"
+                    leadingIcon={<Lightbulb size={15} />}
+                    onClick={() => {
+                      onClose();
+                      onOpenIdeas(project.id);
+                    }}
+                  >
+                    {tx('查看灵感', 'View ideas')}
+                  </Button>
+                  {githubRepoUrl && (
+                    <Button
+                      variant="subtle"
+                      size="sm"
+                      data-testid="inspector-github-repo"
+                      leadingIcon={<ExternalLink size={15} />}
+                      onClick={() => void openExternalUrl(githubRepoUrl)}
+                    >
+                      {tx('打开仓库', 'Open repo')}
+                    </Button>
+                  )}
+                </div>
+              </section>
+
+              {/* 7d Activity Summary */}
+              <section className="wf-inspector__section">
+                <h3>{tx('近 7 天活跃', '7d Activity')}</h3>
+                <div className="wf-inspector__stats">
+                  <div className="wf-inspector__stat">
+                    <span>{tx('7天对话', '7d chats')}</span>
+                    <strong>{chats7d}</strong>
+                  </div>
+                  <div className="wf-inspector__stat">
+                    <span>{tx('累计会话', 'Sessions')}</span>
+                    <strong>{project.session_count ?? 0}</strong>
+                  </div>
+                  <div className="wf-inspector__stat">
+                    <span>{tx('待合并 PR', 'Open PRs')}</span>
+                    <strong>{projectOpenPrs.length}</strong>
+                  </div>
+                </div>
+                {projectSummary?.git?.branch && (
+                  <p className="mt-2 inline-flex items-center gap-1.5 font-mono text-[12px] text-[#475569]">
+                    <GitBranch className="h-3.5 w-3.5 text-[#64748B]" />
+                    <span>{projectSummary.git.branch}</span>
+                  </p>
+                )}
+                {(project.next_action || project.latest_handoff_summary) && (
+                  <p className="mt-2 rounded-xl border border-[#E5E9F0] bg-[#F8FAFC] p-3 text-[13px] text-[#334155]">
+                    {project.next_action || project.latest_handoff_summary}
+                  </p>
+                )}
+              </section>
+
+              {/* Open PRs for this project */}
+              {projectOpenPrs.length > 0 && (
+                <section className="wf-inspector__section">
+                  <h3>{tx('待合并 PR', 'Open Pull Requests')}</h3>
+                  <ul className="wf-inspector__list">
+                    {projectOpenPrs.map((row) => (
+                      <li key={`${row.project_id}:${row.item.id}`} className="wf-inspector__list-item">
+                        <div className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] font-semibold text-[#0F172A]">
+                            {row.item.title}
+                          </span>
+                          <span className="text-[11.5px] text-[#64748B] tabular-nums">
+                            {formatAchievementRefBadge(row.item)} · {formatAchievementShortDate(row.item.timestamp)}
+                          </span>
+                        </div>
+                        {row.item.url && (
+                          <Button
+                            variant="subtle"
+                            size="xs"
+                            leadingIcon={<ExternalLink size={13} />}
+                            onClick={() => void openExternalUrl(row.item.url!)}
+                          >
+                            {tx('查看', 'Open')}
+                          </Button>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          ) : deliveryCategory === 'open_pr' ? (
+            <section className="wf-inspector__section">
+              {openPrItems.length === 0 ? (
+                <p className="text-[13px] text-[#64748B]">
+                  {tx('当前没有待合并 PR。', 'No open pull requests right now.')}
+                </p>
+              ) : (
+                <ul className="wf-inspector__list">
+                  {openPrItems.map((row) => {
+                    const matched = projects.find((p) => p.id === row.project_id);
+                    return (
+                      <li key={`${row.project_id}:${row.item.id}`} className="wf-inspector__list-item">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <AchievementBadge kind={row.item.kind} scope={row.item.scope} />
+                            <span className="rounded-lg border border-[#E5E9F0] bg-[#FAFBFD] px-1.5 py-0.5 text-[11px] font-medium text-[#475569]">
+                              {row.project_name}
+                            </span>
+                          </div>
+                          <p className="truncate text-[13px] font-semibold text-[#0F172A]">
+                            {row.item.title}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {row.item.url && (
+                            <Button
+                              variant="subtle"
+                              size="xs"
+                              leadingIcon={<ExternalLink size={13} />}
+                              onClick={() => void openExternalUrl(row.item.url!)}
+                            >
+                              {tx('PR', 'PR')}
+                            </Button>
+                          )}
+                          {matched && (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => onSelectProject(matched)}
+                            >
+                              {tx('详情', 'Inspect')}
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          ) : deliveryCategory === 'shipped' ? (
+            <section className="wf-inspector__section">
+              {shippedItems.length === 0 ? (
+                <p className="text-[13px] text-[#64748B]">
+                  {tx('近 14 天暂无交付记录。', 'No deliveries recorded in the last 14 days.')}
+                </p>
+              ) : (
+                <ul className="wf-inspector__list">
+                  {shippedItems.map((row) => {
+                    const matched = projects.find((p) => p.id === row.project_id);
+                    const dateLabel = formatAchievementShortDate(row.item.timestamp);
+                    return (
+                      <li key={`${row.project_id}:${row.item.id}`} className="wf-inspector__list-item">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <AchievementBadge kind={row.item.kind} scope={row.item.scope} />
+                            <span className="rounded-lg border border-[#E5E9F0] bg-[#FAFBFD] px-1.5 py-0.5 text-[11px] font-medium text-[#475569]">
+                              {row.project_name}
+                            </span>
+                            {dateLabel && (
+                              <span className="text-[11px] text-[#64748B] tabular-nums">{dateLabel}</span>
+                            )}
+                          </div>
+                          <p className="truncate text-[13px] font-semibold text-[#0F172A]">
+                            {row.item.title}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {row.item.url && (
+                            <Button
+                              variant="subtle"
+                              size="xs"
+                              leadingIcon={<ExternalLink size={13} />}
+                              onClick={() => void openExternalUrl(row.item.url!)}
+                            >
+                              {tx('链接', 'Link')}
+                            </Button>
+                          )}
+                          {matched && (
+                            <Button
+                              variant="secondary"
+                              size="xs"
+                              onClick={() => onSelectProject(matched)}
+                            >
+                              {tx('详情', 'Inspect')}
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          ) : (
+            <section className="wf-inspector__section">
+              {stalledList.length === 0 ? (
+                <div className="space-y-3">
+                  <p className="text-[13px] text-[#475569]">
+                    {tx('当前没有停滞项目，所有项目推进顺畅。', 'No stalled projects right now.')}
+                  </p>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<Lightbulb size={15} />}
+                    onClick={() => {
+                      onClose();
+                      onOpenIdeas();
+                    }}
+                  >
+                    {tx('查看灵感', 'View ideas')}
+                  </Button>
+                </div>
+              ) : (
+                <ul className="wf-inspector__list">
+                  {stalledList.map((p) => (
+                    <li key={p.id} className="wf-inspector__list-item">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[13.5px] font-semibold text-[#0F172A]">
+                            {p.name}
+                          </span>
+                          <StalledBadge staleDays={p.stale_days} />
+                        </div>
+                        {p.next_action && (
+                          <p className="truncate text-[12px] text-[#64748B]">{p.next_action}</p>
+                        )}
+                      </div>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        onClick={() => onSelectProject(p)}
+                      >
+                        {tx('详情', 'Inspect')}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+        </div>
+      </motion.aside>
+    </motion.div>
   );
 }

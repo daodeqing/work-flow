@@ -1,9 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{Local, TimeZone, Timelike, Utc};
 use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use serde_json::Value;
@@ -27,10 +27,15 @@ use crate::workspace::strip_verbatim_prefix;
 const MAX_LINE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_DETAIL_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DETAIL_FILE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 1024 * 1024;
 const MAX_PREVIEW_CHARS: usize = 300;
 const MAX_TITLE_CHARS: usize = 120;
-const CURRENT_SESSION_PARSER_VERSION: i64 = 3;
+const CURRENT_SESSION_PARSER_VERSION: i64 = 4;
+const MAX_SNIPPETS_PER_SESSION: usize = 8;
+const MAX_SNIPPET_CHARS: usize = 1200;
+const FLUSH_BATCH_RECORDS: usize = 25;
+const FLUSH_BATCH_BODY_BYTES: usize = 4 * 1024 * 1024;
+const STREAM_BUF_CAPACITY: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionSourceRoots {
@@ -90,6 +95,8 @@ struct ExistingSessionMeta {
     title: String,
     preview: String,
     parser_version: i64,
+    session_updated_at: Option<String>,
+    message_count: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -106,6 +113,218 @@ struct PendingSessionRecord {
     preview: String,
     body_text: String,
     session_updated_at: Option<String>,
+    primary_model: Option<String>,
+    models_map: BTreeMap<String, u64>,
+    skills_used: Vec<String>,
+    git_branch: Option<String>,
+    active_hour: Option<i64>,
+    token_estimate: i64,
+}
+
+/// Streaming single-pass SHA-256 reader wrapper so parsing and hashing share one file read.
+struct HashingReader<R: Read> {
+    inner: R,
+    hasher: Sha256,
+}
+
+impl<R: Read> HashingReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    /// Drains any unread trailing bytes so the returned hex digest always matches full-file SHA-256.
+    fn finish_hex(mut self) -> WpResult<String> {
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = self.inner.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            self.hasher.update(&buf[..n]);
+        }
+        Ok(hex::encode(self.hasher.finalize()))
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.hasher.update(&buf[..n]);
+        }
+        Ok(n)
+    }
+}
+
+struct CandidateFile {
+    path: PathBuf,
+    mtime: i64,
+    size: i64,
+}
+
+struct SessionFlushSink<'a> {
+    conn: &'a Connection,
+    buffer: Vec<PendingSessionRecord>,
+    buffered_body_bytes: usize,
+    indexed_files: usize,
+    indexed_messages: usize,
+    skipped_unchanged: usize,
+    upgrade_budget_remaining: Option<usize>,
+}
+
+impl<'a> SessionFlushSink<'a> {
+    fn new(conn: &'a Connection, max_upgrade_files: Option<usize>) -> Self {
+        Self {
+            conn,
+            buffer: Vec::with_capacity(FLUSH_BATCH_RECORDS),
+            buffered_body_bytes: 0,
+            indexed_files: 0,
+            indexed_messages: 0,
+            skipped_unchanged: 0,
+            upgrade_budget_remaining: max_upgrade_files,
+        }
+    }
+
+    fn try_consume_upgrade_budget(&mut self) -> bool {
+        match self.upgrade_budget_remaining {
+            None => true,
+            Some(0) => false,
+            Some(rem) => {
+                self.upgrade_budget_remaining = Some(rem - 1);
+                true
+            }
+        }
+    }
+
+    fn push(&mut self, rec: PendingSessionRecord) -> WpResult<()> {
+        self.buffered_body_bytes = self.buffered_body_bytes.saturating_add(rec.body_text.len());
+        self.buffer.push(rec);
+        if self.buffer.len() >= FLUSH_BATCH_RECORDS
+            || self.buffered_body_bytes >= FLUSH_BATCH_BODY_BYTES
+        {
+            self.flush()?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> WpResult<()> {
+        if self.buffer.is_empty() {
+            return Ok(());
+        }
+        let now = Utc::now().to_rfc3339();
+        let mut batch_files = 0usize;
+        let mut batch_messages = 0usize;
+
+        execute_batch_with_retry(self.conn, "BEGIN IMMEDIATE;")?;
+        let res = (|| -> WpResult<()> {
+            let mut stmt = self.conn.prepare(
+                "INSERT INTO sessions (
+                    id, client, external_session_id, title, workspace_path,
+                    source_path, source_mtime, source_size, source_sha256,
+                    message_count, preview, body_text, session_updated_at, indexed_at, parser_version,
+                    primary_model, models_json, skills_used_json, git_branch, active_hour, token_estimate
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+                ON CONFLICT(source_path) DO UPDATE SET
+                    client = excluded.client,
+                    external_session_id = excluded.external_session_id,
+                    title = excluded.title,
+                    workspace_path = excluded.workspace_path,
+                    source_mtime = excluded.source_mtime,
+                    source_size = excluded.source_size,
+                    source_sha256 = excluded.source_sha256,
+                    message_count = excluded.message_count,
+                    preview = excluded.preview,
+                    body_text = excluded.body_text,
+                    session_updated_at = excluded.session_updated_at,
+                    indexed_at = excluded.indexed_at,
+                    parser_version = excluded.parser_version,
+                    primary_model = excluded.primary_model,
+                    models_json = excluded.models_json,
+                    skills_used_json = excluded.skills_used_json,
+                    git_branch = excluded.git_branch,
+                    active_hour = excluded.active_hour,
+                    token_estimate = excluded.token_estimate
+                RETURNING id",
+            )?;
+            let mut del_snip = self
+                .conn
+                .prepare("DELETE FROM session_snippets WHERE session_id = ?1")?;
+            let mut ins_snip = self.conn.prepare(
+                "INSERT INTO session_snippets (
+                    id, session_id, client, workspace_path, language, kind, content, session_updated_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )?;
+            for rec in &self.buffer {
+                let id = Uuid::new_v4().to_string();
+                let models_json =
+                    serde_json::to_string(&rec.models_map).unwrap_or_else(|_| "{}".to_string());
+                let skills_json =
+                    serde_json::to_string(&rec.skills_used).unwrap_or_else(|_| "[]".to_string());
+                let persisted_id: String = stmt.query_row(
+                    params![
+                        id,
+                        rec.client.as_str(),
+                        rec.external_session_id,
+                        rec.title,
+                        rec.workspace_path,
+                        rec.source_path,
+                        rec.source_mtime,
+                        rec.source_size,
+                        rec.source_sha256,
+                        rec.message_count,
+                        rec.preview,
+                        rec.body_text,
+                        rec.session_updated_at,
+                        now,
+                        CURRENT_SESSION_PARSER_VERSION,
+                        rec.primary_model,
+                        models_json,
+                        skills_json,
+                        rec.git_branch,
+                        rec.active_hour,
+                        rec.token_estimate,
+                    ],
+                    |r| r.get(0),
+                )?;
+                let _ = del_snip.execute([&persisted_id]);
+                for (lang, kind, content) in extract_session_snippets(&rec.body_text) {
+                    let sid = Uuid::new_v4().to_string();
+                    let _ = ins_snip.execute(params![
+                        sid,
+                        persisted_id,
+                        rec.client.as_str(),
+                        rec.workspace_path,
+                        lang,
+                        kind,
+                        content,
+                        rec.session_updated_at,
+                    ]);
+                }
+                batch_files += 1;
+                batch_messages += rec.message_count.max(0) as usize;
+            }
+            Ok(())
+        })();
+
+        match res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;")?;
+                self.indexed_files += batch_files;
+                self.indexed_messages += batch_messages;
+                self.buffer.clear();
+                self.buffer.shrink_to(FLUSH_BATCH_RECORDS);
+                self.buffered_body_bytes = 0;
+                Ok(())
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(err)
+            }
+        }
+    }
 }
 
 pub(crate) enum BoundedLine {
@@ -181,118 +400,38 @@ pub fn index_sessions(
         |c: ClientSource| -> bool { client_filter.as_ref().is_none_or(|set| set.contains(&c)) };
 
     let existing_map = load_existing_sessions_map(conn)?;
-    let mut pending: Vec<PendingSessionRecord> = Vec::new();
-    let mut skipped_unchanged = 0usize;
+    let mut sink = SessionFlushSink::new(conn, req.max_upgrade_files);
 
     if should_scan(ClientSource::Codex) {
         if let Some(ref codex_home) = roots.codex_home {
-            collect_codex_sessions(
-                codex_home,
-                &existing_map,
-                &mut pending,
-                &mut skipped_unchanged,
-            )?;
+            collect_codex_sessions(codex_home, &existing_map, &mut sink)?;
         }
     }
 
     if should_scan(ClientSource::Cindy) {
         for cindy_home in &roots.cindy_homes {
-            collect_cindy_sessions(
-                cindy_home,
-                &existing_map,
-                &mut pending,
-                &mut skipped_unchanged,
-            )?;
+            collect_cindy_sessions(cindy_home, &existing_map, &mut sink)?;
         }
     }
 
     if should_scan(ClientSource::Antigravity) {
         if let Some(ref ag_root) = roots.antigravity_root {
-            collect_antigravity_sessions(
-                ag_root,
-                &existing_map,
-                &mut pending,
-                &mut skipped_unchanged,
-            )?;
+            collect_antigravity_sessions(ag_root, &existing_map, &mut sink)?;
         }
     }
 
     if should_scan(ClientSource::Claude) {
         if let Some(ref claude_root) = roots.claude_root {
-            collect_claude_sessions(
-                claude_root,
-                &existing_map,
-                &mut pending,
-                &mut skipped_unchanged,
-            )?;
+            collect_claude_sessions(claude_root, &existing_map, &mut sink)?;
         }
     }
 
-    let indexed_files = pending.len();
-    let mut indexed_messages = 0usize;
-
-    if !pending.is_empty() {
-        let now = Utc::now().to_rfc3339();
-        execute_batch_with_retry(conn, "BEGIN IMMEDIATE;")?;
-        let res = (|| -> WpResult<()> {
-            let mut stmt = conn.prepare(
-                "INSERT INTO sessions (
-                    id, client, external_session_id, title, workspace_path,
-                    source_path, source_mtime, source_size, source_sha256,
-                    message_count, preview, body_text, session_updated_at, indexed_at, parser_version
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
-                ON CONFLICT(source_path) DO UPDATE SET
-                    client = excluded.client,
-                    external_session_id = excluded.external_session_id,
-                    title = excluded.title,
-                    workspace_path = excluded.workspace_path,
-                    source_mtime = excluded.source_mtime,
-                    source_size = excluded.source_size,
-                    source_sha256 = excluded.source_sha256,
-                    message_count = excluded.message_count,
-                    preview = excluded.preview,
-                    body_text = excluded.body_text,
-                    session_updated_at = excluded.session_updated_at,
-                    indexed_at = excluded.indexed_at,
-                    parser_version = excluded.parser_version",
-            )?;
-            for rec in &pending {
-                let id = Uuid::new_v4().to_string();
-                stmt.execute(params![
-                    id,
-                    rec.client.as_str(),
-                    rec.external_session_id,
-                    rec.title,
-                    rec.workspace_path,
-                    rec.source_path,
-                    rec.source_mtime,
-                    rec.source_size,
-                    rec.source_sha256,
-                    rec.message_count,
-                    rec.preview,
-                    rec.body_text,
-                    rec.session_updated_at,
-                    now,
-                    CURRENT_SESSION_PARSER_VERSION,
-                ])?;
-                indexed_messages += rec.message_count.max(0) as usize;
-            }
-            Ok(())
-        })();
-
-        match res {
-            Ok(()) => conn.execute_batch("COMMIT;")?,
-            Err(err) => {
-                let _ = conn.execute_batch("ROLLBACK;");
-                return Err(err);
-            }
-        }
-    }
+    sink.flush()?;
 
     Ok(IndexSessionsResponse {
-        indexed_files,
-        indexed_messages,
-        skipped_unchanged,
+        indexed_files: sink.indexed_files,
+        indexed_messages: sink.indexed_messages,
+        skipped_unchanged: sink.skipped_unchanged,
     })
 }
 
@@ -355,22 +494,48 @@ pub fn list_recent_sessions(
     let (sql, params_vec): (&str, Vec<rusqlite::types::Value>) = if let Some(cs) = client_str {
         (
             "SELECT s.id, s.client, s.external_session_id, s.title, s.workspace_path,
-                    s.session_updated_at, s.source_path, s.preview, s.body_text, s.parser_version
+                    s.session_updated_at, s.source_path, s.preview,
+                    CASE
+                        WHEN s.parser_version < ?3
+                          OR trim(s.preview) = ''
+                          OR ltrim(s.preview) LIKE '<%'
+                          OR lower(ltrim(s.preview)) LIKE '# agents.md%'
+                          OR ltrim(s.title) LIKE '<%'
+                          OR lower(ltrim(s.title)) LIKE '# agents.md%'
+                        THEN substr(s.body_text, 1, 65536)
+                        ELSE ''
+                    END,
+                    s.parser_version
              FROM sessions s
              WHERE s.client = ?1
              ORDER BY COALESCE(s.session_updated_at, s.indexed_at) DESC
              LIMIT ?2",
-            vec![cs.into(), limit_val.into()],
+            vec![
+                cs.into(),
+                limit_val.into(),
+                CURRENT_SESSION_PARSER_VERSION.into(),
+            ],
         )
     } else {
         (
             "SELECT s.id, s.client, s.external_session_id, s.title, s.workspace_path,
-                    s.session_updated_at, s.source_path, s.preview, s.body_text, s.parser_version
+                    s.session_updated_at, s.source_path, s.preview,
+                    CASE
+                        WHEN s.parser_version < ?2
+                          OR trim(s.preview) = ''
+                          OR ltrim(s.preview) LIKE '<%'
+                          OR lower(ltrim(s.preview)) LIKE '# agents.md%'
+                          OR ltrim(s.title) LIKE '<%'
+                          OR lower(ltrim(s.title)) LIKE '# agents.md%'
+                        THEN substr(s.body_text, 1, 65536)
+                        ELSE ''
+                    END,
+                    s.parser_version
              FROM sessions s
              WHERE s.client != 'cindy'
              ORDER BY COALESCE(s.session_updated_at, s.indexed_at) DESC
              LIMIT ?1",
-            vec![limit_val.into()],
+            vec![limit_val.into(), CURRENT_SESSION_PARSER_VERSION.into()],
         )
     };
 
@@ -460,10 +625,23 @@ pub fn search_sessions(
             };
             params_vec.push((limit as i64).into());
             let limit_idx = params_vec.len();
+            params_vec.push(CURRENT_SESSION_PARSER_VERSION.into());
+            let ver_idx = params_vec.len();
             (
                     format!(
                         "SELECT s.id, s.client, s.external_session_id, s.title, s.workspace_path,
-                                s.session_updated_at, s.source_path, s.preview, s.body_text, s.parser_version
+                                s.session_updated_at, s.source_path, s.preview,
+                                CASE
+                                    WHEN s.parser_version < ?{ver_idx}
+                                      OR trim(s.preview) = ''
+                                      OR ltrim(s.preview) LIKE '<%'
+                                      OR lower(ltrim(s.preview)) LIKE '# agents.md%'
+                                      OR ltrim(s.title) LIKE '<%'
+                                      OR lower(ltrim(s.title)) LIKE '# agents.md%'
+                                    THEN substr(s.body_text, 1, 65536)
+                                    ELSE ''
+                                END,
+                                s.parser_version
                          FROM sessions s
                          WHERE s.rowid IN (SELECT rowid FROM sessions_fts WHERE sessions_fts MATCH ?1)
                            {client_clause}
@@ -475,7 +653,8 @@ pub fn search_sessions(
         }
         SearchQueryMode::Like(patterns) => {
             let mut clauses = Vec::new();
-            let mut params_vec: Vec<rusqlite::types::Value> = Vec::new();
+            let mut params_vec: Vec<rusqlite::types::Value> =
+                vec![CURRENT_SESSION_PARSER_VERSION.into()];
             for pat in patterns {
                 clauses.push(
                         "(s.title LIKE ? ESCAPE '\\' OR COALESCE(s.workspace_path, '') LIKE ? ESCAPE '\\' OR s.preview LIKE ? ESCAPE '\\' OR s.body_text LIKE ? ESCAPE '\\')"
@@ -496,7 +675,18 @@ pub fn search_sessions(
             (
                 format!(
                     "SELECT s.id, s.client, s.external_session_id, s.title, s.workspace_path,
-                                s.session_updated_at, s.source_path, s.preview, s.body_text, s.parser_version
+                                s.session_updated_at, s.source_path, s.preview,
+                                CASE
+                                    WHEN s.parser_version < ?
+                                      OR trim(s.preview) = ''
+                                      OR ltrim(s.preview) LIKE '<%'
+                                      OR lower(ltrim(s.preview)) LIKE '# agents.md%'
+                                      OR ltrim(s.title) LIKE '<%'
+                                      OR lower(ltrim(s.title)) LIKE '# agents.md%'
+                                    THEN substr(s.body_text, 1, 65536)
+                                    ELSE ''
+                                END,
+                                s.parser_version
                          FROM sessions s
                          WHERE {}
                          ORDER BY COALESCE(s.session_updated_at, s.indexed_at) DESC
@@ -559,7 +749,9 @@ pub fn search_sessions(
 fn load_existing_sessions_map(conn: &Connection) -> WpResult<HashMap<String, ExistingSessionMeta>> {
     let mut map = HashMap::new();
     let mut stmt = conn.prepare(
-        "SELECT source_path, external_session_id, source_mtime, source_size, source_sha256, title, preview, parser_version FROM sessions",
+        "SELECT source_path, external_session_id, source_mtime, source_size, source_sha256,
+                title, preview, parser_version, session_updated_at, message_count
+         FROM sessions",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -572,6 +764,8 @@ fn load_existing_sessions_map(conn: &Connection) -> WpResult<HashMap<String, Exi
                 title: r.get(5)?,
                 preview: r.get(6)?,
                 parser_version: r.get(7)?,
+                session_updated_at: r.get(8)?,
+                message_count: r.get(9)?,
             },
         ))
     })?;
@@ -589,8 +783,7 @@ fn now_epoch_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn file_mtime_and_size(path: &Path) -> WpResult<(i64, i64)> {
-    let meta = std::fs::metadata(path)?;
+fn metadata_mtime_and_size(meta: &std::fs::Metadata) -> (i64, i64) {
     let size = meta.len() as i64;
     let mtime = meta
         .modified()
@@ -598,7 +791,30 @@ fn file_mtime_and_size(path: &Path) -> WpResult<(i64, i64)> {
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
-    Ok((mtime, size))
+    (mtime, size)
+}
+
+fn file_mtime_and_size(path: &Path) -> WpResult<(i64, i64)> {
+    let meta = std::fs::metadata(path)?;
+    Ok(metadata_mtime_and_size(&meta))
+}
+
+fn entry_mtime_and_size(entry: &walkdir::DirEntry) -> WpResult<(i64, i64)> {
+    if let Ok(meta) = entry.metadata() {
+        return Ok(metadata_mtime_and_size(&meta));
+    }
+    file_mtime_and_size(entry.path())
+}
+
+fn sqlite_db_effective_mtime_size(db_path: &Path) -> WpResult<(i64, i64)> {
+    let (db_mtime, db_size) = file_mtime_and_size(db_path)?;
+    let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+    if let Ok((wal_mtime, wal_size)) = file_mtime_and_size(&wal_path) {
+        if wal_size > 0 {
+            return Ok((db_mtime.max(wal_mtime), db_size.saturating_add(wal_size)));
+        }
+    }
+    Ok((db_mtime, db_size))
 }
 
 fn file_sha256(path: &Path) -> WpResult<String> {
@@ -936,6 +1152,40 @@ fn is_existing_session_meta_fresh(
         && !has_injected_prefix(&existing.preview)
 }
 
+/// True when an existing row only needs a parser_version backfill (source mtime+size and title unchanged).
+fn is_pure_version_upgrade(
+    existing: Option<&ExistingSessionMeta>,
+    mtime: i64,
+    size: i64,
+    title_changed: bool,
+) -> bool {
+    let Some(ex) = existing else {
+        return false;
+    };
+    ex.parser_version < CURRENT_SESSION_PARSER_VERSION
+        && ex.source_mtime == mtime
+        && ex.source_size == size
+        && !title_changed
+}
+
+/// Only run an upfront `file_sha256` read when an existing up-to-date row could still be skipped
+/// (e.g. mtime within the 2s freshness guard or equal-size touch). Brand-new files, version upgrades,
+/// size changes, polluted titles/previews, or title changes always parse in one pass with `HashingReader`.
+fn needs_upfront_sha256_check(
+    existing: Option<&ExistingSessionMeta>,
+    size: i64,
+    title_changed: bool,
+) -> bool {
+    let Some(ex) = existing else {
+        return false;
+    };
+    ex.parser_version >= CURRENT_SESSION_PARSER_VERSION
+        && ex.source_size == size
+        && !title_changed
+        && !has_injected_prefix(&ex.title)
+        && !has_injected_prefix(&ex.preview)
+}
+
 // --- Codex & Cindy rollout parser ---
 
 #[derive(Debug, Default)]
@@ -995,6 +1245,10 @@ struct RolloutParseState {
     external_session_id: Option<String>,
     workspace_path: Option<String>,
     session_updated_at: Option<String>,
+    git_branch: Option<String>,
+    models: BTreeMap<String, u64>,
+    skills: BTreeSet<String>,
+    token_total: u64,
     primary_messages: i64,
     primary_body: String,
     first_user_text: Option<String>,
@@ -1003,6 +1257,154 @@ struct RolloutParseState {
     fallback_body: String,
     fallback_first_user: Option<String>,
     fallback_first_any: Option<String>,
+}
+
+fn normalize_model_label(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 120 || trimmed.eq_ignore_ascii_case("unknown") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn pick_primary_model(models: &BTreeMap<String, u64>) -> Option<String> {
+    models
+        .iter()
+        .max_by(|(ka, va), (kb, vb)| va.cmp(vb).then_with(|| kb.cmp(ka)))
+        .map(|(k, _)| k.clone())
+}
+
+fn derive_active_hour(ts_opt: Option<&str>, mtime: i64) -> Option<i64> {
+    let dt = ts_opt
+        .and_then(crate::project_discovery::parse_flexible_timestamp)
+        .or_else(|| {
+            (mtime > 0)
+                .then(|| Utc.timestamp_opt(mtime, 0).single())
+                .flatten()
+        })?;
+    Some(i64::from(dt.with_timezone(&Local).hour()))
+}
+
+fn estimate_tokens_from_body(body: &str, measured: u64) -> i64 {
+    if measured > 0 {
+        return measured.min(i64::MAX as u64) as i64;
+    }
+    let chars = body.chars().count() as u64;
+    chars.div_ceil(3).min(i64::MAX as u64) as i64
+}
+
+fn collect_skill_slugs_from_text(text: &str, out: &mut BTreeSet<String>) {
+    let lower = text.replace('\\', "/");
+    let mut rest = lower.as_str();
+    while let Some(pos) = rest.find("skills/") {
+        let after = &rest[pos + "skills/".len()..];
+        let seg_end = after
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+            .unwrap_or(after.len());
+        let candidate = &after[..seg_end];
+        if candidate.len() >= 2
+            && candidate.len() <= 64
+            && !matches!(
+                candidate,
+                "skill" | "skills" | "system" | "default" | "index" | "readme"
+            )
+            && candidate.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            out.insert(candidate.to_ascii_lowercase());
+        }
+        rest = &after[seg_end..];
+    }
+
+    // Also detect Codex `$skill-slug` invocations (strict kebab-case with >= 1 hyphen).
+    for (idx, _) in lower.match_indices('$') {
+        let prev_ok = lower[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if !prev_ok {
+            continue;
+        }
+        let after = &lower[idx + 1..];
+        let seg_end = after
+            .find(|c: char| !c.is_ascii_lowercase() && !c.is_ascii_digit() && c != '-')
+            .unwrap_or(after.len());
+        let next_ok = after[seg_end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let tok = &after[..seg_end];
+        if next_ok
+            && tok.len() >= 3
+            && tok.len() <= 64
+            && tok.bytes().next().is_some_and(|b| b.is_ascii_lowercase())
+            && tok.contains('-')
+            && !tok.ends_with('-')
+            && !tok.contains("--")
+        {
+            out.insert(tok.to_string());
+        }
+    }
+}
+
+fn extract_session_snippets(body: &str) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut in_fence = false;
+    let mut cur_lang = String::new();
+    let mut cur_lines: Vec<&str> = Vec::new();
+
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(fence_rest) = trimmed.strip_prefix("```") {
+            if !in_fence {
+                in_fence = true;
+                cur_lang = fence_rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("text")
+                    .trim()
+                    .to_ascii_lowercase();
+                if cur_lang.is_empty() || cur_lang.len() > 24 {
+                    cur_lang = "text".to_string();
+                }
+                cur_lines.clear();
+            } else {
+                in_fence = false;
+                let joined = cur_lines.join("\n").trim().to_string();
+                if joined.chars().count() >= 12 {
+                    let snippet = truncate_chars(&joined, MAX_SNIPPET_CHARS);
+                    if seen.insert(snippet.clone()) {
+                        let kind = if matches!(
+                            cur_lang.as_str(),
+                            "sh" | "bash"
+                                | "zsh"
+                                | "shell"
+                                | "powershell"
+                                | "pwsh"
+                                | "ps1"
+                                | "cmd"
+                                | "console"
+                        ) {
+                            "command".to_string()
+                        } else {
+                            "code".to_string()
+                        };
+                        out.push((cur_lang.clone(), kind, snippet));
+                        if out.len() >= MAX_SNIPPETS_PER_SESSION {
+                            break;
+                        }
+                    }
+                }
+                cur_lines.clear();
+            }
+            continue;
+        }
+        if in_fence && cur_lines.len() < 40 {
+            cur_lines.push(line);
+        }
+    }
+
+    out
 }
 
 fn append_bounded_body(dst: &mut String, text: &str) {
@@ -1024,7 +1426,7 @@ fn append_bounded_body(dst: &mut String, text: &str) {
     dst.push_str(slice);
 }
 
-fn extract_rollout_content_parts(content: &Value) -> Vec<String> {
+pub(crate) fn extract_rollout_content_parts(content: &Value) -> Vec<String> {
     match content {
         Value::String(s) => {
             let trimmed = s.trim();
@@ -1117,6 +1519,23 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string);
                         }
+                        if state.git_branch.is_none() {
+                            state.git_branch = payload
+                                .pointer("/git/branch")
+                                .or_else(|| payload.get("branch"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                        }
+                        if let Some(m) = payload
+                            .get("model")
+                            .or_else(|| payload.get("model_name"))
+                            .and_then(Value::as_str)
+                            .and_then(normalize_model_label)
+                        {
+                            *state.models.entry(m).or_insert(0) += 1;
+                        }
                     }
                     "turn_context" => {
                         if state.workspace_path.is_none() {
@@ -1127,10 +1546,40 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
                                 .filter(|s| !s.is_empty())
                                 .map(str::to_string);
                         }
+                        if state.git_branch.is_none() {
+                            state.git_branch = payload
+                                .pointer("/git/branch")
+                                .or_else(|| payload.get("branch"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_string);
+                        }
+                        if let Some(m) = payload
+                            .get("model")
+                            .or_else(|| payload.get("model_name"))
+                            .or_else(|| payload.pointer("/collaboration_mode/settings/model"))
+                            .and_then(Value::as_str)
+                            .and_then(normalize_model_label)
+                        {
+                            *state.models.entry(m).or_insert(0) += 1;
+                        }
                     }
                     "response_item" => {
+                        if let Some(m) = payload
+                            .get("model")
+                            .and_then(Value::as_str)
+                            .and_then(normalize_model_label)
+                        {
+                            *state.models.entry(m).or_insert(0) += 1;
+                        }
                         let role = payload.get("role").and_then(Value::as_str).unwrap_or("");
                         if role == "developer" || role == "system" {
+                            if let Some(content) = payload.get("content") {
+                                for part in extract_rollout_content_parts(content) {
+                                    collect_skill_slugs_from_text(&part, &mut state.skills);
+                                }
+                            }
                             continue;
                         }
                         let text = payload
@@ -1140,6 +1589,7 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
                         if text.is_empty() {
                             continue;
                         }
+                        collect_skill_slugs_from_text(&text, &mut state.skills);
                         state.primary_messages += 1;
                         if role == "user" && state.first_user_text.is_none() {
                             state.first_user_text = Some(text.clone());
@@ -1151,6 +1601,15 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
                     }
                     "event_msg" => {
                         let evt = payload.get("type").and_then(Value::as_str).unwrap_or("");
+                        if evt == "token_count" {
+                            if let Some(tot) = payload
+                                .pointer("/info/total_token_usage/total_tokens")
+                                .or_else(|| payload.pointer("/info/last_token_usage/total_tokens"))
+                                .and_then(Value::as_u64)
+                            {
+                                state.token_total = state.token_total.max(tot);
+                            }
+                        }
                         if evt == "user_message" || evt == "agent_message" {
                             if let Some(msg) = payload
                                 .get("message")
@@ -1184,8 +1643,7 @@ fn parse_rollout_reader<R: BufRead>(reader: &mut R, state: &mut RolloutParseStat
 fn collect_codex_sessions(
     codex_home: &Path,
     existing_map: &HashMap<String, ExistingSessionMeta>,
-    pending: &mut Vec<PendingSessionRecord>,
-    skipped_unchanged: &mut usize,
+    sink: &mut SessionFlushSink<'_>,
 ) -> WpResult<()> {
     let now_secs = now_epoch_secs();
     let index_map = load_codex_session_index(codex_home);
@@ -1194,6 +1652,7 @@ fn collect_codex_sessions(
         codex_home.join("archived_sessions"),
     ];
 
+    let mut candidates: Vec<CandidateFile> = Vec::new();
     for dir in &dirs {
         if !dir.is_dir() {
             continue;
@@ -1211,50 +1670,78 @@ fn collect_codex_sessions(
             if !is_zst && !is_jsonl {
                 continue;
             }
+            if let Ok((mtime, size)) = entry_mtime_and_size(&entry) {
+                candidates.push(CandidateFile {
+                    path: path.to_path_buf(),
+                    mtime,
+                    size,
+                });
+            }
+        }
+    }
+    // Newest sessions first so active/recent threads are indexed and upgraded first.
+    candidates.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
 
-            let source_path = strip_verbatim_prefix(path);
-            let (mtime, size) = file_mtime_and_size(path)?;
+    for cand in candidates {
+        let path = cand.path.as_path();
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_zst = fname.ends_with(".jsonl.zst");
+        let source_path = strip_verbatim_prefix(path);
+        let (mtime, size) = (cand.mtime, cand.size);
 
-            let stem = fname
-                .strip_suffix(".jsonl.zst")
-                .or_else(|| fname.strip_suffix(".jsonl"))
-                .unwrap_or(fname);
-            let inferred_id = extract_uuid_suffix(stem);
+        let stem = fname
+            .strip_suffix(".jsonl.zst")
+            .or_else(|| fname.strip_suffix(".jsonl"))
+            .unwrap_or(fname);
+        let inferred_id = extract_uuid_suffix(stem);
 
-            let codex_title_changed = |existing: &ExistingSessionMeta| -> bool {
-                let lookup_id = if !existing.external_session_id.is_empty() {
-                    Some(existing.external_session_id.as_str())
-                } else {
-                    inferred_id.as_deref()
-                };
-                lookup_id
-                    .and_then(|id| index_map.get(id))
-                    .and_then(|e| e.thread_name.as_deref())
-                    .is_some_and(|tn| truncate_chars(tn, MAX_TITLE_CHARS) != existing.title)
+        let codex_title_changed = |existing: &ExistingSessionMeta| -> bool {
+            let lookup_id = if !existing.external_session_id.is_empty() {
+                Some(existing.external_session_id.as_str())
+            } else {
+                inferred_id.as_deref()
             };
+            lookup_id
+                .and_then(|id| index_map.get(id))
+                .and_then(|e| e.thread_name.as_deref())
+                .is_some_and(|tn| truncate_chars(tn, MAX_TITLE_CHARS) != existing.title)
+        };
 
-            if let Some(existing) = existing_map.get(&source_path) {
-                if is_existing_session_meta_fresh(existing, mtime, size, now_secs)
-                    && !codex_title_changed(existing)
-                {
-                    *skipped_unchanged += 1;
-                    continue;
-                }
+        let existing = existing_map.get(&source_path);
+        let title_changed = existing.is_some_and(codex_title_changed);
+
+        if let Some(ex) = existing {
+            if is_existing_session_meta_fresh(ex, mtime, size, now_secs) && !title_changed {
+                sink.skipped_unchanged += 1;
+                continue;
             }
+        }
 
-            let sha256 = file_sha256(path)?;
+        if is_pure_version_upgrade(existing, mtime, size, title_changed)
+            && !sink.try_consume_upgrade_budget()
+        {
+            sink.skipped_unchanged += 1;
+            continue;
+        }
 
-            if let Some(existing) = existing_map.get(&source_path) {
-                if is_existing_session_fresh(existing, &sha256) && !codex_title_changed(existing) {
-                    *skipped_unchanged += 1;
-                    continue;
-                }
+        let precomputed_sha = if needs_upfront_sha256_check(existing, size, title_changed) {
+            let sha = file_sha256(path)?;
+            if existing.is_some_and(|e| is_existing_session_fresh(e, &sha) && !title_changed) {
+                sink.skipped_unchanged += 1;
+                continue;
             }
+            Some(sha)
+        } else {
+            None
+        };
 
-            let mut state = RolloutParseState::default();
+        let mut state = RolloutParseState::default();
+        let sha256 = if let Some(sha) = precomputed_sha {
             if is_zst {
                 let file = File::open(path)?;
-                let mut outer = BufReader::new(file);
+                let mut outer = BufReader::with_capacity(STREAM_BUF_CAPACITY, file);
                 loop {
                     match outer.fill_buf() {
                         Ok([]) => break,
@@ -1270,86 +1757,120 @@ fn collect_codex_sessions(
                 }
             } else {
                 let file = File::open(path)?;
-                let mut reader = BufReader::new(file);
+                let mut reader = BufReader::with_capacity(STREAM_BUF_CAPACITY, file);
                 parse_rollout_reader(&mut reader, &mut state);
             }
+            sha
+        } else if is_zst {
+            let file = File::open(path)?;
+            let hashing = HashingReader::new(file);
+            let mut outer = BufReader::with_capacity(STREAM_BUF_CAPACITY, hashing);
+            loop {
+                match outer.fill_buf() {
+                    Ok([]) => break,
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+                let mut decoder = match ruzstd::decoding::StreamingDecoder::new(&mut outer) {
+                    Ok(d) => d,
+                    Err(_) => break,
+                };
+                let mut dec_reader = BufReader::new(&mut decoder);
+                parse_rollout_reader(&mut dec_reader, &mut state);
+            }
+            outer.into_inner().finish_hex()?
+        } else {
+            let file = File::open(path)?;
+            let hashing = HashingReader::new(file);
+            let mut reader = BufReader::with_capacity(STREAM_BUF_CAPACITY, hashing);
+            parse_rollout_reader(&mut reader, &mut state);
+            reader.into_inner().finish_hex()?
+        };
 
-            let ext_id = state
-                .external_session_id
-                .or(inferred_id)
-                .unwrap_or_else(|| stem.to_string());
+        let ext_id = state
+            .external_session_id
+            .or(inferred_id)
+            .unwrap_or_else(|| stem.to_string());
 
-            let idx_entry = index_map.get(&ext_id);
-            let (msg_count, body_text, first_user, first_any) = if state.primary_messages > 0 {
-                (
-                    state.primary_messages,
-                    state.primary_body,
-                    state.first_user_text,
-                    state.first_any_text,
-                )
-            } else {
-                (
-                    state.fallback_messages,
-                    state.fallback_body,
-                    state.fallback_first_user,
-                    state.fallback_first_any,
-                )
-            };
+        let idx_entry = index_map.get(&ext_id);
+        let (msg_count, body_text, first_user, first_any) = if state.primary_messages > 0 {
+            (
+                state.primary_messages,
+                state.primary_body,
+                state.first_user_text,
+                state.first_any_text,
+            )
+        } else {
+            (
+                state.fallback_messages,
+                state.fallback_body,
+                state.fallback_first_user,
+                state.fallback_first_any,
+            )
+        };
 
-            let title = idx_entry
-                .and_then(|e| e.thread_name.as_deref())
-                .map(|s| truncate_chars(s, MAX_TITLE_CHARS))
-                .or_else(|| {
-                    first_user
-                        .as_deref()
-                        .or(first_any.as_deref())
-                        .map(|s| derive_single_line_title(s, stem))
-                })
-                .unwrap_or_else(|| stem.to_string());
+        let title = idx_entry
+            .and_then(|e| e.thread_name.as_deref())
+            .map(|s| truncate_chars(s, MAX_TITLE_CHARS))
+            .or_else(|| {
+                first_user
+                    .as_deref()
+                    .or(first_any.as_deref())
+                    .map(|s| derive_single_line_title(s, stem))
+            })
+            .unwrap_or_else(|| stem.to_string());
 
-            let preview_src = first_user
-                .as_deref()
-                .or(first_any.as_deref())
-                .unwrap_or(&body_text);
-            let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
+        let preview_src = first_user
+            .as_deref()
+            .or(first_any.as_deref())
+            .unwrap_or(&body_text);
+        let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
 
-            let updated_at = state
-                .session_updated_at
-                .as_deref()
-                .and_then(crate::project_discovery::parse_flexible_timestamp)
-                .map(|dt| dt.to_rfc3339())
-                .or_else(|| {
-                    idx_entry
-                        .and_then(|e| e.updated_at.as_deref())
-                        .and_then(crate::project_discovery::parse_flexible_timestamp)
-                        .map(|dt| dt.to_rfc3339())
-                })
-                .or_else(|| {
-                    crate::project_discovery::parse_rollout_filename_timestamp(fname)
-                        .map(|dt| dt.to_rfc3339())
-                })
-                .or_else(|| {
-                    (mtime > 0)
-                        .then(|| Utc.timestamp_opt(mtime, 0).single())
-                        .flatten()
-                        .map(|dt| dt.to_rfc3339())
-                });
-
-            pending.push(PendingSessionRecord {
-                client: ClientSource::Codex,
-                external_session_id: ext_id,
-                title,
-                workspace_path: state.workspace_path,
-                source_path,
-                source_mtime: mtime,
-                source_size: size,
-                source_sha256: sha256,
-                message_count: msg_count.max(1),
-                preview,
-                body_text,
-                session_updated_at: updated_at,
+        let updated_at = state
+            .session_updated_at
+            .as_deref()
+            .and_then(crate::project_discovery::parse_flexible_timestamp)
+            .map(|dt| dt.to_rfc3339())
+            .or_else(|| {
+                idx_entry
+                    .and_then(|e| e.updated_at.as_deref())
+                    .and_then(crate::project_discovery::parse_flexible_timestamp)
+                    .map(|dt| dt.to_rfc3339())
+            })
+            .or_else(|| {
+                crate::project_discovery::parse_rollout_filename_timestamp(fname)
+                    .map(|dt| dt.to_rfc3339())
+            })
+            .or_else(|| {
+                (mtime > 0)
+                    .then(|| Utc.timestamp_opt(mtime, 0).single())
+                    .flatten()
+                    .map(|dt| dt.to_rfc3339())
             });
-        }
+
+        let primary_model = pick_primary_model(&state.models);
+        let active_hour = derive_active_hour(updated_at.as_deref(), mtime);
+        let token_estimate = estimate_tokens_from_body(&body_text, state.token_total);
+        sink.push(PendingSessionRecord {
+            client: ClientSource::Codex,
+            external_session_id: ext_id,
+            title,
+            workspace_path: state.workspace_path,
+            source_path,
+            source_mtime: mtime,
+            source_size: size,
+            source_sha256: sha256,
+            message_count: msg_count.max(1),
+            preview,
+            body_text,
+            session_updated_at: updated_at,
+            primary_model,
+            models_map: state.models,
+            skills_used: state.skills.into_iter().collect(),
+            git_branch: state.git_branch,
+            active_hour,
+            token_estimate,
+        })?;
     }
     Ok(())
 }
@@ -1357,8 +1878,7 @@ fn collect_codex_sessions(
 fn collect_cindy_sessions(
     cindy_home: &Path,
     existing_map: &HashMap<String, ExistingSessionMeta>,
-    pending: &mut Vec<PendingSessionRecord>,
-    skipped_unchanged: &mut usize,
+    sink: &mut SessionFlushSink<'_>,
 ) -> WpResult<()> {
     let now_secs = now_epoch_secs();
     let dirs = [
@@ -1366,6 +1886,7 @@ fn collect_cindy_sessions(
         cindy_home.join("archived_sessions"),
     ];
 
+    let mut candidates: Vec<CandidateFile> = Vec::new();
     for dir in &dirs {
         if !dir.is_dir() {
             continue;
@@ -1381,80 +1902,120 @@ fn collect_cindy_sessions(
             if !fname.ends_with(".jsonl") {
                 continue;
             }
-
-            let source_path = strip_verbatim_prefix(path);
-            let (mtime, size) = file_mtime_and_size(path)?;
-            if existing_map
-                .get(&source_path)
-                .is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs))
-            {
-                *skipped_unchanged += 1;
-                continue;
+            if let Ok((mtime, size)) = entry_mtime_and_size(&entry) {
+                candidates.push(CandidateFile {
+                    path: path.to_path_buf(),
+                    mtime,
+                    size,
+                });
             }
-
-            let sha256 = file_sha256(path)?;
-            if existing_map
-                .get(&source_path)
-                .is_some_and(|e| is_existing_session_fresh(e, &sha256))
-            {
-                *skipped_unchanged += 1;
-                continue;
-            }
-
-            let file = File::open(path)?;
-            let mut reader = BufReader::new(file);
-            let mut state = RolloutParseState::default();
-            parse_rollout_reader(&mut reader, &mut state);
-
-            let stem = fname.strip_suffix(".jsonl").unwrap_or(fname);
-            let ext_id = state
-                .external_session_id
-                .or_else(|| extract_uuid_suffix(stem))
-                .unwrap_or_else(|| stem.to_string());
-
-            let (msg_count, body_text, first_user, first_any) = if state.primary_messages > 0 {
-                (
-                    state.primary_messages,
-                    state.primary_body,
-                    state.first_user_text,
-                    state.first_any_text,
-                )
-            } else {
-                (
-                    state.fallback_messages,
-                    state.fallback_body,
-                    state.fallback_first_user,
-                    state.fallback_first_any,
-                )
-            };
-
-            let title = first_user
-                .as_deref()
-                .or(first_any.as_deref())
-                .map(|s| derive_single_line_title(s, stem))
-                .unwrap_or_else(|| stem.to_string());
-
-            let preview_src = first_user
-                .as_deref()
-                .or(first_any.as_deref())
-                .unwrap_or(&body_text);
-            let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
-
-            pending.push(PendingSessionRecord {
-                client: ClientSource::Cindy,
-                external_session_id: ext_id,
-                title,
-                workspace_path: state.workspace_path,
-                source_path,
-                source_mtime: mtime,
-                source_size: size,
-                source_sha256: sha256,
-                message_count: msg_count.max(1),
-                preview,
-                body_text,
-                session_updated_at: state.session_updated_at,
-            });
         }
+    }
+    candidates.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
+
+    for cand in candidates {
+        let path = cand.path.as_path();
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+
+        let source_path = strip_verbatim_prefix(path);
+        let (mtime, size) = (cand.mtime, cand.size);
+        let existing = existing_map.get(&source_path);
+        if existing.is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs)) {
+            sink.skipped_unchanged += 1;
+            continue;
+        }
+
+        if is_pure_version_upgrade(existing, mtime, size, false)
+            && !sink.try_consume_upgrade_budget()
+        {
+            sink.skipped_unchanged += 1;
+            continue;
+        }
+
+        let precomputed_sha = if needs_upfront_sha256_check(existing, size, false) {
+            let sha = file_sha256(path)?;
+            if existing.is_some_and(|e| is_existing_session_fresh(e, &sha)) {
+                sink.skipped_unchanged += 1;
+                continue;
+            }
+            Some(sha)
+        } else {
+            None
+        };
+
+        let mut state = RolloutParseState::default();
+        let sha256 = if let Some(sha) = precomputed_sha {
+            let file = File::open(path)?;
+            let mut reader = BufReader::with_capacity(STREAM_BUF_CAPACITY, file);
+            parse_rollout_reader(&mut reader, &mut state);
+            sha
+        } else {
+            let file = File::open(path)?;
+            let hashing = HashingReader::new(file);
+            let mut reader = BufReader::with_capacity(STREAM_BUF_CAPACITY, hashing);
+            parse_rollout_reader(&mut reader, &mut state);
+            reader.into_inner().finish_hex()?
+        };
+
+        let stem = fname.strip_suffix(".jsonl").unwrap_or(fname);
+        let ext_id = state
+            .external_session_id
+            .or_else(|| extract_uuid_suffix(stem))
+            .unwrap_or_else(|| stem.to_string());
+
+        let (msg_count, body_text, first_user, first_any) = if state.primary_messages > 0 {
+            (
+                state.primary_messages,
+                state.primary_body,
+                state.first_user_text,
+                state.first_any_text,
+            )
+        } else {
+            (
+                state.fallback_messages,
+                state.fallback_body,
+                state.fallback_first_user,
+                state.fallback_first_any,
+            )
+        };
+
+        let title = first_user
+            .as_deref()
+            .or(first_any.as_deref())
+            .map(|s| derive_single_line_title(s, stem))
+            .unwrap_or_else(|| stem.to_string());
+
+        let preview_src = first_user
+            .as_deref()
+            .or(first_any.as_deref())
+            .unwrap_or(&body_text);
+        let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
+
+        let primary_model = pick_primary_model(&state.models);
+        let active_hour = derive_active_hour(state.session_updated_at.as_deref(), mtime);
+        let token_estimate = estimate_tokens_from_body(&body_text, state.token_total);
+        sink.push(PendingSessionRecord {
+            client: ClientSource::Cindy,
+            external_session_id: ext_id,
+            title,
+            workspace_path: state.workspace_path,
+            source_path,
+            source_mtime: mtime,
+            source_size: size,
+            source_sha256: sha256,
+            message_count: msg_count.max(1),
+            preview,
+            body_text,
+            session_updated_at: state.session_updated_at,
+            primary_model,
+            models_map: state.models,
+            skills_used: state.skills.into_iter().collect(),
+            git_branch: state.git_branch,
+            active_hour,
+            token_estimate,
+        })?;
     }
     Ok(())
 }
@@ -1465,7 +2026,9 @@ pub(crate) fn open_sqlite_readonly(db_path: &Path) -> WpResult<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
     if let Ok(conn) = Connection::open_with_flags(db_path, flags) {
         let _ = conn.busy_timeout(std::time::Duration::from_millis(250));
-        let _ = conn.execute_batch("PRAGMA query_only = ON;");
+        let _ = conn.execute_batch(
+            "PRAGMA query_only = ON; PRAGMA mmap_size = 0; PRAGMA cache_size = -4096; PRAGMA temp_store = FILE;",
+        );
         // Probe readability; if WAL/locking prevents reading, fall through to immutable URI.
         if conn
             .query_row("SELECT 1 FROM sqlite_master LIMIT 1", [], |_| Ok(()))
@@ -1498,7 +2061,9 @@ pub(crate) fn open_sqlite_readonly(db_path: &Path) -> WpResult<Connection> {
             db_path.display()
         ))
     })?;
-    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    let _ = conn.execute_batch(
+        "PRAGMA query_only = ON; PRAGMA mmap_size = 0; PRAGMA cache_size = -4096; PRAGMA temp_store = FILE;",
+    );
     Ok(conn)
 }
 
@@ -1585,17 +2150,16 @@ pub(crate) fn decode_file_uri(uri: &str) -> String {
 fn collect_antigravity_sessions(
     ag_root: &Path,
     existing_map: &HashMap<String, ExistingSessionMeta>,
-    pending: &mut Vec<PendingSessionRecord>,
-    skipped_unchanged: &mut usize,
+    sink: &mut SessionFlushSink<'_>,
 ) -> WpResult<()> {
     let db_path = ag_root.join("conversation_summaries.db");
     if db_path.is_file() {
-        collect_antigravity_db(&db_path, existing_map, pending, skipped_unchanged)?;
+        collect_antigravity_db(&db_path, existing_map, sink)?;
     }
 
     let brain_dir = ag_root.join("brain");
     if brain_dir.is_dir() {
-        collect_antigravity_brain(&brain_dir, existing_map, pending, skipped_unchanged)?;
+        collect_antigravity_brain(&brain_dir, existing_map, sink)?;
     }
 
     Ok(())
@@ -1604,9 +2168,31 @@ fn collect_antigravity_sessions(
 fn collect_antigravity_db(
     db_path: &Path,
     existing_map: &HashMap<String, ExistingSessionMeta>,
-    pending: &mut Vec<PendingSessionRecord>,
-    skipped_unchanged: &mut usize,
+    sink: &mut SessionFlushSink<'_>,
 ) -> WpResult<()> {
+    let now_secs = now_epoch_secs();
+    let (eff_mtime, eff_size) = sqlite_db_effective_mtime_size(db_path)?;
+    let clean_db_path = strip_verbatim_prefix(db_path);
+    let source_prefix = format!("{clean_db_path}#");
+
+    // Fast-path short-circuit BEFORE opening SQLite or querying conversations_fts:
+    // if every existing DB row is already at CURRENT_SESSION_PARSER_VERSION with matching
+    // effective DB(+WAL) mtime+size and outside the 2s write window, skip with zero DB I/O.
+    let mut existing_db_rows = 0usize;
+    let mut all_existing_fresh = true;
+    for (src, meta) in existing_map {
+        if src.starts_with(&source_prefix) {
+            existing_db_rows += 1;
+            if !is_existing_session_meta_fresh(meta, eff_mtime, eff_size, now_secs) {
+                all_existing_fresh = false;
+            }
+        }
+    }
+    if existing_db_rows > 0 && all_existing_fresh {
+        sink.skipped_unchanged += existing_db_rows;
+        return Ok(());
+    }
+
     let ag_conn = open_sqlite_readonly(db_path)?;
 
     let has_summaries: i64 = ag_conn.query_row(
@@ -1653,7 +2239,110 @@ fn collect_antigravity_db(
         "''"
     };
 
-    // Optional FTS enrichment
+    struct AgSummaryCandidate {
+        conv_id: String,
+        source_path: String,
+        raw_title: String,
+        raw_preview: String,
+        step_count: i64,
+        updated_at: Option<String>,
+        sort_epoch: i64,
+        raw_uris: String,
+    }
+
+    // Read lightweight conversation_summaries metadata first before touching conversations_fts.
+    let sql = format!(
+        "SELECT conversation_id, {sel_title}, {sel_preview}, {sel_steps}, {sel_mtime}, {sel_uris}
+         FROM conversation_summaries"
+    );
+    let mut summary_rows: Vec<AgSummaryCandidate> = Vec::new();
+    {
+        let mut stmt = ag_conn.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+            ))
+        })?;
+        for row in rows {
+            let (conv_id, raw_title, raw_preview, step_count, raw_mtime, raw_uris) = row?;
+            let source_path = format!("{clean_db_path}#{conv_id}");
+            let (updated_at, sort_epoch) = {
+                let t = raw_mtime.trim();
+                if t.is_empty() {
+                    (None, 0)
+                } else if let Some(dt) = crate::project_discovery::parse_flexible_timestamp(t) {
+                    (Some(dt.to_rfc3339()), dt.timestamp())
+                } else {
+                    (Some(t.to_string()), 0)
+                }
+            };
+            summary_rows.push(AgSummaryCandidate {
+                conv_id,
+                source_path,
+                raw_title,
+                raw_preview,
+                step_count,
+                updated_at,
+                sort_epoch,
+                raw_uris,
+            });
+        }
+    }
+
+    // Newest conversations first so active/recent threads are indexed and upgraded first.
+    summary_rows.sort_by(|a, b| {
+        b.sort_epoch
+            .cmp(&a.sort_epoch)
+            .then_with(|| a.conv_id.cmp(&b.conv_id))
+    });
+
+    // Filter out already-fresh rows and honor max_upgrade_files budget BEFORE querying FTS.
+    let mut candidates: Vec<AgSummaryCandidate> = Vec::new();
+    for item in summary_rows {
+        if let Some(ex) = existing_map.get(&item.source_path) {
+            if is_existing_session_meta_fresh(ex, eff_mtime, eff_size, now_secs) {
+                sink.skipped_unchanged += 1;
+                continue;
+            }
+            let row_meta_unchanged = item.updated_at.is_some()
+                && ex.session_updated_at == item.updated_at
+                && ex.message_count == item.step_count.max(1);
+            if ex.parser_version < CURRENT_SESSION_PARSER_VERSION {
+                if ((ex.source_mtime == eff_mtime && ex.source_size == eff_size)
+                    || row_meta_unchanged)
+                    && !sink.try_consume_upgrade_budget()
+                {
+                    sink.skipped_unchanged += 1;
+                    continue;
+                }
+            } else if row_meta_unchanged
+                && (now_secs - eff_mtime).abs() >= 2
+                && !has_injected_prefix(&ex.title)
+                && !has_injected_prefix(&ex.preview)
+            {
+                let trimmed_t = item.raw_title.trim();
+                let title_matches = trimmed_t.is_empty()
+                    || Uuid::parse_str(trimmed_t).is_ok()
+                    || truncate_chars(trimmed_t, MAX_TITLE_CHARS) == ex.title;
+                if title_matches {
+                    sink.skipped_unchanged += 1;
+                    continue;
+                }
+            }
+        }
+        candidates.push(item);
+    }
+
+    if candidates.is_empty() {
+        return Ok(());
+    }
+
+    // Optional FTS enrichment ONLY for the candidate conversation_ids that actually need indexing.
     let has_fts: i64 = ag_conn.query_row(
         "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table','view') AND name = 'conversations_fts'",
         [],
@@ -1680,81 +2369,76 @@ fn collect_antigravity_db(
         } else {
             "ORDER BY rowid ASC"
         };
-        let fts_sql = format!(
-            "SELECT conversation_id, COALESCE(workspace, ''), COALESCE(user_body, ''), COALESCE(agent_body, '')
-             FROM conversations_fts {order_clause}"
-        );
-        if let Ok(mut fts_stmt) = ag_conn.prepare(&fts_sql) {
-            if let Ok(rows) = fts_stmt.query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, String>(3)?,
-                ))
-            }) {
-                for row in rows.flatten() {
-                    let (cid, ws, u_body, a_body) = row;
-                    let entry = fts_map.entry(cid).or_insert(FtsAccum {
-                        workspace: None,
-                        body: String::new(),
-                        first_user: None,
-                        first_any: None,
-                    });
-                    if entry.workspace.is_none() && !ws.trim().is_empty() {
-                        entry.workspace = Some(ws.trim().to_string());
-                    }
-                    let (_, clean_u) = split_injected_instructions(&u_body);
-                    if !clean_u.is_empty() {
-                        if entry.first_user.is_none() {
-                            entry.first_user = Some(clean_u.clone());
+        let wanted_ids: Vec<&str> = candidates.iter().map(|c| c.conv_id.as_str()).collect();
+        for id_chunk in wanted_ids.chunks(200) {
+            let placeholders = (1..=id_chunk.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let fts_sql = format!(
+                "SELECT conversation_id, COALESCE(workspace, ''), COALESCE(user_body, ''), COALESCE(agent_body, '')
+                 FROM conversations_fts
+                 WHERE conversation_id IN ({placeholders})
+                 {order_clause}"
+            );
+            if let Ok(mut fts_stmt) = ag_conn.prepare(&fts_sql) {
+                let params_vec: Vec<rusqlite::types::Value> = id_chunk
+                    .iter()
+                    .map(|s| rusqlite::types::Value::from((*s).to_string()))
+                    .collect();
+                if let Ok(rows) = fts_stmt.query_map(rusqlite::params_from_iter(params_vec), |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        let (cid, ws, u_body, a_body) = row;
+                        let entry = fts_map.entry(cid).or_insert(FtsAccum {
+                            workspace: None,
+                            body: String::new(),
+                            first_user: None,
+                            first_any: None,
+                        });
+                        if entry.workspace.is_none() && !ws.trim().is_empty() {
+                            entry.workspace = Some(ws.trim().to_string());
                         }
-                        if entry.first_any.is_none() {
-                            entry.first_any = Some(clean_u.clone());
+                        let (_, clean_u) = split_injected_instructions(&u_body);
+                        if !clean_u.is_empty() {
+                            if entry.first_user.is_none() {
+                                entry.first_user = Some(clean_u.clone());
+                            }
+                            if entry.first_any.is_none() {
+                                entry.first_any = Some(clean_u.clone());
+                            }
+                            append_bounded_body(&mut entry.body, &clean_u);
                         }
-                        append_bounded_body(&mut entry.body, &clean_u);
-                    }
-                    let (_, clean_a) = split_injected_instructions(&a_body);
-                    if !clean_a.is_empty() {
-                        if entry.first_any.is_none() {
-                            entry.first_any = Some(clean_a.clone());
+                        let (_, clean_a) = split_injected_instructions(&a_body);
+                        if !clean_a.is_empty() {
+                            if entry.first_any.is_none() {
+                                entry.first_any = Some(clean_a.clone());
+                            }
+                            append_bounded_body(&mut entry.body, &clean_a);
                         }
-                        append_bounded_body(&mut entry.body, &clean_a);
                     }
                 }
             }
         }
     }
 
-    let db_meta = std::fs::metadata(db_path)?;
-    let db_size = db_meta.len() as i64;
-    let db_mtime = db_meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    let clean_db_path = strip_verbatim_prefix(db_path);
-
-    let sql = format!(
-        "SELECT conversation_id, {sel_title}, {sel_preview}, {sel_steps}, {sel_mtime}, {sel_uris}
-         FROM conversation_summaries"
-    );
-    let mut stmt = ag_conn.prepare(&sql)?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, i64>(3)?,
-            r.get::<_, String>(4)?,
-            r.get::<_, String>(5)?,
-        ))
-    })?;
-
-    for row in rows {
-        let (conv_id, raw_title, raw_preview, step_count, raw_mtime, raw_uris) = row?;
-        let source_path = format!("{clean_db_path}#{conv_id}");
+    for item in candidates {
+        let AgSummaryCandidate {
+            conv_id,
+            source_path,
+            raw_title,
+            raw_preview,
+            step_count,
+            updated_at,
+            sort_epoch: _,
+            raw_uris,
+        } = item;
 
         let fts_extra = fts_map.remove(&conv_id);
         let workspace_path = decode_workspace_uris(&raw_uris).or_else(|| {
@@ -1800,17 +2484,6 @@ fn collect_antigravity_db(
             truncate_chars(&collapse_whitespace(&body_text), MAX_PREVIEW_CHARS)
         };
 
-        let updated_at = {
-            let t = raw_mtime.trim();
-            if t.is_empty() {
-                None
-            } else {
-                crate::project_discovery::parse_flexible_timestamp(t)
-                    .map(|dt| dt.to_rfc3339())
-                    .or_else(|| Some(t.to_string()))
-            }
-        };
-
         let mut hasher = Sha256::new();
         hasher.update(conv_id.as_bytes());
         hasher.update(b"\0");
@@ -1831,24 +2504,34 @@ fn collect_antigravity_db(
             .get(&source_path)
             .is_some_and(|e| is_existing_session_fresh(e, &row_sha))
         {
-            *skipped_unchanged += 1;
+            sink.skipped_unchanged += 1;
             continue;
         }
 
-        pending.push(PendingSessionRecord {
+        let mut skills_set = BTreeSet::new();
+        collect_skill_slugs_from_text(&body_text, &mut skills_set);
+        let active_hour = derive_active_hour(updated_at.as_deref(), eff_mtime);
+        let token_estimate = estimate_tokens_from_body(&body_text, 0);
+        sink.push(PendingSessionRecord {
             client: ClientSource::Antigravity,
             external_session_id: conv_id,
             title,
             workspace_path,
             source_path,
-            source_mtime: db_mtime,
-            source_size: db_size,
+            source_mtime: eff_mtime,
+            source_size: eff_size,
             source_sha256: row_sha,
             message_count: step_count.max(1),
             preview,
             body_text,
             session_updated_at: updated_at,
-        });
+            primary_model: None,
+            models_map: BTreeMap::new(),
+            skills_used: skills_set.into_iter().collect(),
+            git_branch: None,
+            active_hour,
+            token_estimate,
+        })?;
     }
 
     Ok(())
@@ -1857,8 +2540,7 @@ fn collect_antigravity_db(
 fn collect_antigravity_brain(
     brain_dir: &Path,
     existing_map: &HashMap<String, ExistingSessionMeta>,
-    pending: &mut Vec<PendingSessionRecord>,
-    skipped_unchanged: &mut usize,
+    sink: &mut SessionFlushSink<'_>,
 ) -> WpResult<()> {
     let now_secs = now_epoch_secs();
     let walker = WalkDir::new(brain_dir)
@@ -1868,9 +2550,18 @@ fn collect_antigravity_brain(
         .into_iter()
         .filter_entry(|e| {
             let name = e.file_name().to_string_lossy();
-            name != "scratch" && name != ".user_uploaded"
+            !matches!(
+                name.as_ref(),
+                "scratch"
+                    | ".user_uploaded"
+                    | ".system_generated"
+                    | "node_modules"
+                    | ".git"
+                    | "tmp"
+            )
         });
 
+    let mut candidates: Vec<CandidateFile> = Vec::new();
     for entry in walker.flatten() {
         if !entry.file_type().is_file() {
             continue;
@@ -1879,32 +2570,60 @@ fn collect_antigravity_brain(
         if path.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
         }
+        if let Ok((mtime, size)) = entry_mtime_and_size(&entry) {
+            candidates.push(CandidateFile {
+                path: path.to_path_buf(),
+                mtime,
+                size,
+            });
+        }
+    }
+    candidates.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
 
+    for cand in candidates {
+        let path = cand.path.as_path();
         let source_path = strip_verbatim_prefix(path);
-        let (mtime, size) = file_mtime_and_size(path)?;
-        if existing_map
-            .get(&source_path)
-            .is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs))
-        {
-            *skipped_unchanged += 1;
+        let (mtime, size) = (cand.mtime, cand.size);
+        let existing = existing_map.get(&source_path);
+        if existing.is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs)) {
+            sink.skipped_unchanged += 1;
             continue;
         }
 
-        let sha256 = file_sha256(path)?;
-        if existing_map
-            .get(&source_path)
-            .is_some_and(|e| is_existing_session_fresh(e, &sha256))
+        if is_pure_version_upgrade(existing, mtime, size, false)
+            && !sink.try_consume_upgrade_budget()
         {
-            *skipped_unchanged += 1;
+            sink.skipped_unchanged += 1;
             continue;
         }
 
-        let content = {
+        let precomputed_sha = if needs_upfront_sha256_check(existing, size, false) {
+            let sha = file_sha256(path)?;
+            if existing.is_some_and(|e| is_existing_session_fresh(e, &sha)) {
+                sink.skipped_unchanged += 1;
+                continue;
+            }
+            Some(sha)
+        } else {
+            None
+        };
+
+        let (content, sha256) = if let Some(sha) = precomputed_sha {
             let file = File::open(path)?;
             let mut limited = file.take((MAX_BODY_BYTES + 4096) as u64);
             let mut bytes = Vec::new();
             limited.read_to_end(&mut bytes)?;
-            String::from_utf8_lossy(&bytes).into_owned()
+            (String::from_utf8_lossy(&bytes).into_owned(), sha)
+        } else {
+            let file = File::open(path)?;
+            let mut hashing = HashingReader::new(file);
+            let mut bytes = Vec::new();
+            {
+                let mut limited = (&mut hashing).take((MAX_BODY_BYTES + 4096) as u64);
+                limited.read_to_end(&mut bytes)?;
+            }
+            let sha = hashing.finish_hex()?;
+            (String::from_utf8_lossy(&bytes).into_owned(), sha)
         };
         let (_, clean_content) = split_injected_instructions(&content);
         let body_text = truncate_utf8_bytes(&clean_content, MAX_BODY_BYTES).to_string();
@@ -1948,13 +2667,17 @@ fn collect_antigravity_brain(
         let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
 
         let updated_at = meta_updated.or_else(|| {
-            std::fs::metadata(path)
-                .and_then(|m| m.modified())
-                .ok()
-                .map(|t| DateTime::<Utc>::from(t).to_rfc3339())
+            (mtime > 0)
+                .then(|| Utc.timestamp_opt(mtime, 0).single())
+                .flatten()
+                .map(|dt| dt.to_rfc3339())
         });
 
-        pending.push(PendingSessionRecord {
+        let mut skills_set = BTreeSet::new();
+        collect_skill_slugs_from_text(&body_text, &mut skills_set);
+        let active_hour = derive_active_hour(updated_at.as_deref(), mtime);
+        let token_estimate = estimate_tokens_from_body(&body_text, 0);
+        sink.push(PendingSessionRecord {
             client: ClientSource::Antigravity,
             external_session_id: conv_id,
             title,
@@ -1967,7 +2690,13 @@ fn collect_antigravity_brain(
             preview,
             body_text,
             session_updated_at: updated_at,
-        });
+            primary_model: None,
+            models_map: BTreeMap::new(),
+            skills_used: skills_set.into_iter().collect(),
+            git_branch: None,
+            active_hour,
+            token_estimate,
+        })?;
     }
 
     Ok(())
@@ -2001,8 +2730,7 @@ fn read_brain_metadata(meta_path: &Path) -> (Option<String>, Option<String>) {
 fn collect_claude_sessions(
     claude_root: &Path,
     existing_map: &HashMap<String, ExistingSessionMeta>,
-    pending: &mut Vec<PendingSessionRecord>,
-    skipped_unchanged: &mut usize,
+    sink: &mut SessionFlushSink<'_>,
 ) -> WpResult<()> {
     let now_secs = now_epoch_secs();
     let scan_dirs = [
@@ -2010,6 +2738,7 @@ fn collect_claude_sessions(
         (claude_root.join("sessions"), 2usize),
     ];
 
+    let mut candidates: Vec<CandidateFile> = Vec::new();
     for (dir, max_depth) in scan_dirs {
         if !dir.is_dir() {
             continue;
@@ -2030,203 +2759,310 @@ fn collect_claude_sessions(
             if !fname.ends_with(".jsonl") {
                 continue;
             }
-
-            let source_path = strip_verbatim_prefix(path);
-            let (mtime, size) = file_mtime_and_size(path)?;
-            if existing_map
-                .get(&source_path)
-                .is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs))
-            {
-                *skipped_unchanged += 1;
-                continue;
-            }
-
-            let sha256 = file_sha256(path)?;
-            if existing_map
-                .get(&source_path)
-                .is_some_and(|e| is_existing_session_fresh(e, &sha256))
-            {
-                *skipped_unchanged += 1;
-                continue;
-            }
-
-            let file = File::open(path)?;
-            let mut reader = BufReader::new(file);
-
-            let mut external_session_id: Option<String> = None;
-            let mut workspace_path: Option<String> = None;
-            let mut custom_title: Option<String> = None;
-            let mut last_prompt: Option<String> = None;
-            let mut updated_at: Option<String> = None;
-            let mut first_user: Option<String> = None;
-            let mut first_any: Option<String> = None;
-            let mut message_count = 0i64;
-            let mut body_text = String::new();
-
-            loop {
-                match read_bounded_line(&mut reader, MAX_LINE_BYTES) {
-                    Ok(BoundedLine::Eof) => break,
-                    Ok(BoundedLine::Oversized) => continue,
-                    Ok(BoundedLine::Line(line)) => {
-                        let trimmed = line.trim();
-                        if trimmed.is_empty() {
-                            continue;
-                        }
-                        let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                            continue;
-                        };
-
-                        if let Some(ts) = val.get("timestamp").and_then(Value::as_str) {
-                            if !ts.trim().is_empty() {
-                                updated_at = Some(ts.trim().to_string());
-                            }
-                        }
-                        if external_session_id.is_none() {
-                            external_session_id = val
-                                .get("sessionId")
-                                .or_else(|| val.get("session_id"))
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string);
-                        }
-                        if workspace_path.is_none() {
-                            workspace_path = val
-                                .get("cwd")
-                                .and_then(Value::as_str)
-                                .map(str::trim)
-                                .filter(|s| !s.is_empty())
-                                .map(str::to_string);
-                        }
-
-                        let is_meta = val.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
-                        let rec_type = val.get("type").and_then(Value::as_str).unwrap_or("");
-                        match rec_type {
-                            "custom-title" => {
-                                if let Some(ct) = val
-                                    .get("customTitle")
-                                    .or_else(|| val.get("custom_title"))
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    custom_title = Some(ct.to_string());
-                                }
-                            }
-                            "last-prompt" => {
-                                if let Some(lp) = val
-                                    .get("lastPrompt")
-                                    .or_else(|| val.get("last_prompt"))
-                                    .and_then(Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|s| !s.is_empty())
-                                {
-                                    let (_, clean_lp) = split_injected_instructions(lp);
-                                    if !clean_lp.is_empty() {
-                                        last_prompt = Some(clean_lp);
-                                    }
-                                }
-                            }
-                            "user" | "assistant" => {
-                                if rec_type == "user" && is_meta {
-                                    continue;
-                                }
-                                let (text_parts, tool_parts) = val
-                                    .get("message")
-                                    .and_then(|m| m.get("content"))
-                                    .map(extract_claude_message_parts)
-                                    .unwrap_or_default();
-
-                                let mut clean_texts = Vec::new();
-                                for tp in text_parts {
-                                    let (_, clean) = split_injected_instructions(&tp);
-                                    if !clean.is_empty() {
-                                        clean_texts.push(clean);
-                                    }
-                                }
-                                let clean_text = clean_texts.join("\n");
-                                let tool_text = tool_parts.join("\n");
-                                if clean_text.is_empty() && tool_text.is_empty() {
-                                    continue;
-                                }
-
-                                message_count += 1;
-                                if rec_type == "user"
-                                    && first_user.is_none()
-                                    && !clean_text.is_empty()
-                                {
-                                    first_user = Some(clean_text.clone());
-                                }
-                                let combined = if !clean_text.is_empty() && !tool_text.is_empty() {
-                                    format!("{clean_text}\n{tool_text}")
-                                } else if !clean_text.is_empty() {
-                                    clean_text
-                                } else {
-                                    tool_text
-                                };
-                                if first_any.is_none() {
-                                    first_any = Some(combined.clone());
-                                }
-                                append_bounded_body(&mut body_text, &combined);
-                            }
-                            _ => {}
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-
-            let stem = fname.strip_suffix(".jsonl").unwrap_or(fname);
-            let ext_id = external_session_id.unwrap_or_else(|| stem.to_string());
-
-            let title = custom_title
-                .as_deref()
-                .map(|s| truncate_chars(s, MAX_TITLE_CHARS))
-                .or_else(|| {
-                    first_user
-                        .as_deref()
-                        .or(last_prompt.as_deref())
-                        .or(first_any.as_deref())
-                        .map(|s| derive_single_line_title(s, stem))
-                })
-                .unwrap_or_else(|| stem.to_string());
-
-            let preview_src = first_user
-                .as_deref()
-                .or(last_prompt.as_deref())
-                .or(first_any.as_deref())
-                .unwrap_or(&body_text);
-            let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
-
-            let normalized_updated_at = updated_at
-                .as_deref()
-                .and_then(crate::project_discovery::parse_flexible_timestamp)
-                .map(|dt| dt.to_rfc3339())
-                .or_else(|| {
-                    (mtime > 0)
-                        .then(|| Utc.timestamp_opt(mtime, 0).single())
-                        .flatten()
-                        .map(|dt| dt.to_rfc3339())
+            if let Ok((mtime, size)) = entry_mtime_and_size(&entry) {
+                candidates.push(CandidateFile {
+                    path: path.to_path_buf(),
+                    mtime,
+                    size,
                 });
-
-            pending.push(PendingSessionRecord {
-                client: ClientSource::Claude,
-                external_session_id: ext_id,
-                title,
-                workspace_path,
-                source_path,
-                source_mtime: mtime,
-                source_size: size,
-                source_sha256: sha256,
-                message_count: message_count.max(1),
-                preview,
-                body_text,
-                session_updated_at: normalized_updated_at,
-            });
+            }
         }
+    }
+    candidates.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
+
+    for cand in candidates {
+        let path = cand.path.as_path();
+        let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+
+        let source_path = strip_verbatim_prefix(path);
+        let (mtime, size) = (cand.mtime, cand.size);
+        let existing = existing_map.get(&source_path);
+        if existing.is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs)) {
+            sink.skipped_unchanged += 1;
+            continue;
+        }
+
+        if is_pure_version_upgrade(existing, mtime, size, false)
+            && !sink.try_consume_upgrade_budget()
+        {
+            sink.skipped_unchanged += 1;
+            continue;
+        }
+
+        let precomputed_sha = if needs_upfront_sha256_check(existing, size, false) {
+            let sha = file_sha256(path)?;
+            if existing.is_some_and(|e| is_existing_session_fresh(e, &sha)) {
+                sink.skipped_unchanged += 1;
+                continue;
+            }
+            Some(sha)
+        } else {
+            None
+        };
+
+        let mut parsed = ClaudeParseState::default();
+        let sha256 = if let Some(sha) = precomputed_sha {
+            let file = File::open(path)?;
+            let mut reader = BufReader::with_capacity(STREAM_BUF_CAPACITY, file);
+            parse_claude_reader(&mut reader, &mut parsed);
+            sha
+        } else {
+            let file = File::open(path)?;
+            let hashing = HashingReader::new(file);
+            let mut reader = BufReader::with_capacity(STREAM_BUF_CAPACITY, hashing);
+            parse_claude_reader(&mut reader, &mut parsed);
+            reader.into_inner().finish_hex()?
+        };
+
+        let stem = fname.strip_suffix(".jsonl").unwrap_or(fname);
+        let ext_id = parsed
+            .external_session_id
+            .unwrap_or_else(|| stem.to_string());
+
+        let title = parsed
+            .custom_title
+            .as_deref()
+            .map(|s| truncate_chars(s, MAX_TITLE_CHARS))
+            .or_else(|| {
+                parsed
+                    .first_user
+                    .as_deref()
+                    .or(parsed.last_prompt.as_deref())
+                    .or(parsed.first_any.as_deref())
+                    .map(|s| derive_single_line_title(s, stem))
+            })
+            .unwrap_or_else(|| stem.to_string());
+
+        let preview_src = parsed
+            .first_user
+            .as_deref()
+            .or(parsed.last_prompt.as_deref())
+            .or(parsed.first_any.as_deref())
+            .unwrap_or(&parsed.body_text);
+        let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
+
+        let normalized_updated_at = parsed
+            .updated_at
+            .as_deref()
+            .and_then(crate::project_discovery::parse_flexible_timestamp)
+            .map(|dt| dt.to_rfc3339())
+            .or_else(|| {
+                (mtime > 0)
+                    .then(|| Utc.timestamp_opt(mtime, 0).single())
+                    .flatten()
+                    .map(|dt| dt.to_rfc3339())
+            });
+
+        collect_skill_slugs_from_text(&parsed.body_text, &mut parsed.skills_set);
+        let primary_model = pick_primary_model(&parsed.models_map);
+        let active_hour = derive_active_hour(normalized_updated_at.as_deref(), mtime);
+        let token_estimate = estimate_tokens_from_body(&parsed.body_text, parsed.claude_tokens);
+        sink.push(PendingSessionRecord {
+            client: ClientSource::Claude,
+            external_session_id: ext_id,
+            title,
+            workspace_path: parsed.workspace_path,
+            source_path,
+            source_mtime: mtime,
+            source_size: size,
+            source_sha256: sha256,
+            message_count: parsed.message_count.max(1),
+            preview,
+            body_text: parsed.body_text,
+            session_updated_at: normalized_updated_at,
+            primary_model,
+            models_map: parsed.models_map,
+            skills_used: parsed.skills_set.into_iter().collect(),
+            git_branch: parsed.git_branch,
+            active_hour,
+            token_estimate,
+        })?;
     }
 
     Ok(())
+}
+
+#[derive(Default)]
+struct ClaudeParseState {
+    external_session_id: Option<String>,
+    workspace_path: Option<String>,
+    git_branch: Option<String>,
+    models_map: BTreeMap<String, u64>,
+    skills_set: BTreeSet<String>,
+    claude_tokens: u64,
+    custom_title: Option<String>,
+    last_prompt: Option<String>,
+    updated_at: Option<String>,
+    first_user: Option<String>,
+    first_any: Option<String>,
+    message_count: i64,
+    body_text: String,
+}
+
+fn parse_claude_reader<R: BufRead>(reader: &mut R, st: &mut ClaudeParseState) {
+    loop {
+        match read_bounded_line(reader, MAX_LINE_BYTES) {
+            Ok(BoundedLine::Eof) => break,
+            Ok(BoundedLine::Oversized) => continue,
+            Ok(BoundedLine::Line(line)) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                    continue;
+                };
+
+                if let Some(ts) = val.get("timestamp").and_then(Value::as_str) {
+                    if !ts.trim().is_empty() {
+                        st.updated_at = Some(ts.trim().to_string());
+                    }
+                }
+                if st.external_session_id.is_none() {
+                    st.external_session_id = val
+                        .get("sessionId")
+                        .or_else(|| val.get("session_id"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
+                if st.workspace_path.is_none() {
+                    st.workspace_path = val
+                        .get("cwd")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
+                if st.git_branch.is_none() {
+                    st.git_branch = val
+                        .get("gitBranch")
+                        .or_else(|| val.get("git_branch"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
+                }
+                if let Some(msg) = val.get("message") {
+                    if let Some(m) = msg
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .and_then(normalize_model_label)
+                    {
+                        *st.models_map.entry(m).or_insert(0) += 1;
+                    }
+                    if let Some(u) = msg.get("usage") {
+                        let inp = u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+                        let out = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+                        let cr = u
+                            .get("cache_read_input_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let cc = u
+                            .get("cache_creation_input_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        st.claude_tokens = st
+                            .claude_tokens
+                            .saturating_add(inp)
+                            .saturating_add(out)
+                            .saturating_add(cr)
+                            .saturating_add(cc);
+                    }
+                    if let Some(arr) = msg.get("content").and_then(Value::as_array) {
+                        for block in arr {
+                            if block.get("type").and_then(Value::as_str) == Some("tool_use")
+                                && block.get("name").and_then(Value::as_str) == Some("Skill")
+                            {
+                                if let Some(sk) = block
+                                    .pointer("/input/skill")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                {
+                                    st.skills_set.insert(sk.to_ascii_lowercase());
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let is_meta = val.get("isMeta").and_then(Value::as_bool).unwrap_or(false);
+                let rec_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+                match rec_type {
+                    "custom-title" => {
+                        if let Some(ct) = val
+                            .get("customTitle")
+                            .or_else(|| val.get("custom_title"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            st.custom_title = Some(ct.to_string());
+                        }
+                    }
+                    "last-prompt" => {
+                        if let Some(lp) = val
+                            .get("lastPrompt")
+                            .or_else(|| val.get("last_prompt"))
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            let (_, clean_lp) = split_injected_instructions(lp);
+                            if !clean_lp.is_empty() {
+                                st.last_prompt = Some(clean_lp);
+                            }
+                        }
+                    }
+                    "user" | "assistant" => {
+                        if rec_type == "user" && is_meta {
+                            continue;
+                        }
+                        let (text_parts, tool_parts) = val
+                            .get("message")
+                            .and_then(|m| m.get("content"))
+                            .map(extract_claude_message_parts)
+                            .unwrap_or_default();
+
+                        let mut clean_texts = Vec::new();
+                        for tp in text_parts {
+                            let (_, clean) = split_injected_instructions(&tp);
+                            if !clean.is_empty() {
+                                clean_texts.push(clean);
+                            }
+                        }
+                        let clean_text = clean_texts.join("\n");
+                        let tool_text = tool_parts.join("\n");
+                        if clean_text.is_empty() && tool_text.is_empty() {
+                            continue;
+                        }
+
+                        st.message_count += 1;
+                        if rec_type == "user" && st.first_user.is_none() && !clean_text.is_empty() {
+                            st.first_user = Some(clean_text.clone());
+                        }
+                        let combined = if !clean_text.is_empty() && !tool_text.is_empty() {
+                            format!("{clean_text}\n{tool_text}")
+                        } else if !clean_text.is_empty() {
+                            clean_text
+                        } else {
+                            tool_text
+                        };
+                        if st.first_any.is_none() {
+                            st.first_any = Some(combined.clone());
+                        }
+                        append_bounded_body(&mut st.body_text, &combined);
+                    }
+                    _ => {}
+                }
+            }
+            Err(_) => break,
+        }
+    }
 }
 
 fn extract_claude_tool_result_text(val: &Value) -> Option<String> {
@@ -2294,9 +3130,12 @@ fn extract_claude_message_parts(content: &Value) -> (Vec<String>, Vec<String>) {
 
 fn extract_uuid_suffix(stem: &str) -> Option<String> {
     if stem.len() >= 36 {
-        let candidate = &stem[stem.len() - 36..];
-        if Uuid::parse_str(candidate).is_ok() {
-            return Some(candidate.to_string());
+        let start = stem.len() - 36;
+        if stem.is_char_boundary(start) {
+            let candidate = &stem[start..];
+            if Uuid::parse_str(candidate).is_ok() {
+                return Some(candidate.to_string());
+            }
         }
     }
     None
@@ -2319,7 +3158,10 @@ pub(crate) fn truncate_chars(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         return s.to_string();
     }
-    let mut out: String = s.chars().take(max_chars.saturating_sub(3)).collect();
+    if max_chars <= 3 {
+        return s.chars().take(max_chars).collect();
+    }
+    let mut out: String = s.chars().take(max_chars - 3).collect();
     out.push_str("...");
     out
 }
@@ -2752,6 +3594,13 @@ fn load_antigravity_db_detail(
     Ok(())
 }
 
+fn fetch_session_body_text(conn: &Connection, id: &str) -> WpResult<String> {
+    conn.query_row("SELECT body_text FROM sessions WHERE id = ?1", [id], |r| {
+        r.get::<_, String>(0)
+    })
+    .map_err(Into::into)
+}
+
 pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetailDto> {
     let clean_id = id.trim();
     if clean_id.is_empty() {
@@ -2762,10 +3611,21 @@ pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetail
 
     let row = conn.query_row(
         "SELECT id, client, external_session_id, title, workspace_path, source_path,
-                session_updated_at, message_count, body_text, parser_version, preview
+                session_updated_at, message_count,
+                CASE
+                    WHEN parser_version < ?2
+                      OR trim(preview) = ''
+                      OR ltrim(preview) LIKE '<%'
+                      OR lower(ltrim(preview)) LIKE '# agents.md%'
+                      OR ltrim(title) LIKE '<%'
+                      OR lower(ltrim(title)) LIKE '# agents.md%'
+                    THEN substr(body_text, 1, 65536)
+                    ELSE ''
+                END,
+                parser_version, preview
          FROM sessions
          WHERE id = ?1",
-        [clean_id],
+        params![clean_id, CURRENT_SESSION_PARSER_VERSION],
         |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -2792,7 +3652,7 @@ pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetail
         source_path,
         session_updated_at,
         stored_message_count,
-        body_text,
+        body_prefix,
         parser_version,
         raw_preview,
     ) = match row {
@@ -2820,8 +3680,9 @@ pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetail
             )?;
         } else {
             source_available = false;
+            let full_body = fetch_session_body_text(conn, &row_id)?;
             push_fallback_body_detail(
-                &body_text,
+                &full_body,
                 session_updated_at.as_deref(),
                 &mut injected_instructions,
                 &mut messages,
@@ -2847,8 +3708,9 @@ pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetail
             }
         } else {
             source_available = false;
+            let full_body = fetch_session_body_text(conn, &row_id)?;
             push_fallback_body_detail(
-                &body_text,
+                &full_body,
                 session_updated_at.as_deref(),
                 &mut injected_instructions,
                 &mut messages,
@@ -2860,8 +3722,9 @@ pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetail
             load_claude_detail(p, &mut injected_instructions, &mut messages)?;
         } else {
             source_available = false;
+            let full_body = fetch_session_body_text(conn, &row_id)?;
             push_fallback_body_detail(
-                &body_text,
+                &full_body,
                 session_updated_at.as_deref(),
                 &mut injected_instructions,
                 &mut messages,
@@ -2873,8 +3736,9 @@ pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetail
             load_rollout_detail(p, &mut injected_instructions, &mut messages)?;
         } else {
             source_available = false;
+            let full_body = fetch_session_body_text(conn, &row_id)?;
             push_fallback_body_detail(
-                &body_text,
+                &full_body,
                 session_updated_at.as_deref(),
                 &mut injected_instructions,
                 &mut messages,
@@ -2890,7 +3754,7 @@ pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetail
         parser_version,
         &raw_title,
         &raw_preview,
-        &body_text,
+        &body_prefix,
         &external_session_id,
     );
     let title = if !has_injected_prefix(&sanitized_title) && !sanitized_title.trim().is_empty() {
@@ -3200,7 +4064,39 @@ pub fn export_sessions_zip(conn: &Connection, ids: &[String]) -> WpResult<Sessio
 
 #[cfg(test)]
 mod tests {
-    use super::parse_antigravity_db_source_path;
+    use super::{
+        extract_uuid_suffix, file_sha256, index_sessions, parse_antigravity_db_source_path,
+        truncate_chars, HashingReader, SessionSourceRoots, CURRENT_SESSION_PARSER_VERSION,
+    };
+    use crate::db::open_connection;
+    use crate::dto::common::ClientSource;
+    use crate::dto::sessions::IndexSessionsRequest;
+    use rusqlite::Connection;
+    use std::fs::{File, OpenOptions};
+    use std::io::{BufReader, Read};
+    use std::time::{Duration, SystemTime};
+    use tempfile::TempDir;
+
+    #[test]
+    fn extract_uuid_suffix_and_truncate_chars_are_utf8_safe() {
+        // 1 + 14*3 = 43 bytes -> 43 - 36 = 7 falls inside a 3-byte Chinese char; must NOT panic!
+        assert_eq!(
+            extract_uuid_suffix("a中文名称测试测试测试测试测试测试"),
+            None
+        );
+        assert_eq!(
+            extract_uuid_suffix("中文前缀-11111111-1111-7111-8111-111111111111"),
+            Some("11111111-1111-7111-8111-111111111111".to_string())
+        );
+
+        let zh = "这是一个非常长的中文标题用于验证安全截断";
+        assert_eq!(truncate_chars(zh, 0), "");
+        assert_eq!(truncate_chars(zh, 2), "这是");
+        assert_eq!(truncate_chars(zh, 3), "这是一");
+        let t8 = truncate_chars(zh, 8);
+        assert_eq!(t8.chars().count(), 8);
+        assert!(t8.ends_with("..."));
+    }
 
     #[test]
     fn parse_antigravity_db_source_path_handles_hash_in_conv_id() {
@@ -3232,5 +4128,224 @@ mod tests {
             parse_antigravity_db_source_path(r"D:\data\conversation_summaries.db"),
             None
         );
+    }
+
+    #[test]
+    fn hashing_reader_matches_file_sha256_for_full_and_partial_reads() {
+        let tmp = TempDir::new().unwrap();
+        let path = tmp.path().join("stream-sample.jsonl");
+        let payload = "line-content-alpha-beta-gamma-0123456789\n".repeat(4000);
+        std::fs::write(&path, &payload).unwrap();
+        let expected = file_sha256(&path).unwrap();
+
+        // Full read through BufReader
+        let mut full_reader = BufReader::new(HashingReader::new(File::open(&path).unwrap()));
+        let mut sink = Vec::new();
+        full_reader.read_to_end(&mut sink).unwrap();
+        assert_eq!(sink.len(), payload.len());
+        assert_eq!(full_reader.into_inner().finish_hex().unwrap(), expected);
+
+        // Early stop after reading 128 bytes -> finish_hex drains remainder cleanly
+        let mut partial_reader =
+            BufReader::with_capacity(4096, HashingReader::new(File::open(&path).unwrap()));
+        let mut head = [0u8; 128];
+        partial_reader.read_exact(&mut head).unwrap();
+        assert_eq!(partial_reader.into_inner().finish_hex().unwrap(), expected);
+    }
+
+    fn set_mtime_secs_ago(path: &std::path::Path, secs_ago: u64) {
+        let ts = SystemTime::now() - Duration::from_secs(secs_ago);
+        let f = OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(ts).unwrap();
+    }
+
+    #[test]
+    fn chunked_commits_priority_budget_and_antigravity_db_short_circuit() {
+        let tmp = TempDir::new().unwrap();
+        let conn = open_connection(&tmp.path().join("hub.db")).unwrap();
+        let codex_home = tmp.path().join(".codex");
+        let codex_sessions = codex_home.join("sessions");
+        std::fs::create_dir_all(&codex_sessions).unwrap();
+
+        // 1. Seed 30 Codex rollout files (> FLUSH_BATCH_RECORDS = 25) with staggered mtimes
+        for i in 0..30usize {
+            let fpath = codex_sessions.join(format!("rollout-{i:02}.jsonl"));
+            let line = format!(
+                "{{\"timestamp\":\"2026-11-26T10:{:02}:00Z\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"cx-{i:02}\",\"cwd\":\"d:/repo/p\"}}}}\n\
+                 {{\"timestamp\":\"2026-11-26T10:{:02}:05Z\",\"type\":\"response_item\",\"payload\":{{\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"Chunked commit turn {i:02}\"}}]}}}}\n",
+                i, i
+            );
+            std::fs::write(&fpath, line).unwrap();
+            set_mtime_secs_ago(&fpath, (600 - i * 10) as u64);
+        }
+
+        let roots = SessionSourceRoots {
+            codex_home: Some(codex_home.clone()),
+            cindy_homes: vec![],
+            antigravity_root: None,
+            claude_root: None,
+        };
+
+        // Initial unlimited run commits across multiple 25-record chunks with exact SHA-256
+        let r1 = index_sessions(&conn, &roots, IndexSessionsRequest::default()).unwrap();
+        assert_eq!(r1.indexed_files, 30);
+        assert_eq!(r1.skipped_unchanged, 0);
+        let stored_sha: String = conn
+            .query_row(
+                "SELECT source_sha256 FROM sessions WHERE external_session_id = 'cx-00'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored_sha,
+            file_sha256(&codex_sessions.join("rollout-00.jsonl")).unwrap()
+        );
+
+        // 2. Downgrade 5 files (cx-01 oldest .. cx-05 newest among the 5) to parser_version = 3
+        //    and add 1 brand-new file (cx-new)
+        for id in ["cx-01", "cx-02", "cx-03", "cx-04", "cx-05"] {
+            conn.execute(
+                "UPDATE sessions SET parser_version = 3 WHERE external_session_id = ?1",
+                [id],
+            )
+            .unwrap();
+        }
+        let brand_new = codex_sessions.join("rollout-new.jsonl");
+        std::fs::write(
+            &brand_new,
+            "{\"timestamp\":\"2026-11-26T12:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"cx-new\"}}\n\
+             {\"timestamp\":\"2026-11-26T12:00:05Z\",\"type\":\"response_item\",\"payload\":{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"Brand new session\"}]}}\n",
+        )
+        .unwrap();
+        set_mtime_secs_ago(&brand_new, 20);
+
+        // Budget of 2 upgrades: brand-new file ALWAYS indexes + ONLY 2 newest v3 (cx-05, cx-04) upgrade!
+        let r2 = index_sessions(
+            &conn,
+            &roots,
+            IndexSessionsRequest {
+                clients: Some(vec![ClientSource::Codex]),
+                max_upgrade_files: Some(2),
+            },
+        )
+        .unwrap();
+        assert_eq!(r2.indexed_files, 3);
+        assert_eq!(r2.skipped_unchanged, 28);
+
+        let ver_of = |ext_id: &str| -> i64 {
+            conn.query_row(
+                "SELECT parser_version FROM sessions WHERE external_session_id = ?1",
+                [ext_id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(ver_of("cx-new"), CURRENT_SESSION_PARSER_VERSION);
+        assert_eq!(ver_of("cx-05"), CURRENT_SESSION_PARSER_VERSION);
+        assert_eq!(ver_of("cx-04"), CURRENT_SESSION_PARSER_VERSION);
+        assert_eq!(ver_of("cx-03"), 3);
+        assert_eq!(ver_of("cx-02"), 3);
+        assert_eq!(ver_of("cx-01"), 3);
+
+        // Next budgeted run upgrades cx-03 and cx-02, leaving cx-01
+        let r3 = index_sessions(
+            &conn,
+            &roots,
+            IndexSessionsRequest {
+                clients: Some(vec![ClientSource::Codex]),
+                max_upgrade_files: Some(2),
+            },
+        )
+        .unwrap();
+        assert_eq!(r3.indexed_files, 2);
+        assert_eq!(ver_of("cx-03"), CURRENT_SESSION_PARSER_VERSION);
+        assert_eq!(ver_of("cx-02"), CURRENT_SESSION_PARSER_VERSION);
+        assert_eq!(ver_of("cx-01"), 3);
+
+        // Unlimited manual run upgrades remaining cx-01
+        let r4 = index_sessions(&conn, &roots, IndexSessionsRequest::default()).unwrap();
+        assert_eq!(r4.indexed_files, 1);
+        assert_eq!(ver_of("cx-01"), CURRENT_SESSION_PARSER_VERSION);
+
+        // 3. Antigravity DB short-circuit + budgeted v3->v4 backfill
+        let ag_root = tmp.path().join("antigravity");
+        std::fs::create_dir_all(&ag_root).unwrap();
+        let ag_db = ag_root.join("conversation_summaries.db");
+        {
+            let ag = Connection::open(&ag_db).unwrap();
+            ag.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT,
+                    preview TEXT,
+                    step_count INTEGER,
+                    last_modified_time TEXT,
+                    workspace_uris TEXT
+                );
+                CREATE TABLE conversations_fts (
+                    conversation_id TEXT,
+                    chunk_index INTEGER,
+                    workspace TEXT,
+                    user_body TEXT,
+                    agent_body TEXT
+                );",
+            )
+            .unwrap();
+            for i in 1..=4 {
+                ag.execute(
+                    "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, 2, ?4, '[]')",
+                    rusqlite::params![
+                        format!("ag-{i}"),
+                        format!("AG Title {i}"),
+                        format!("AG Preview {i}"),
+                        format!("2026-11-26T10:0{i}:00Z")
+                    ],
+                )
+                .unwrap();
+                ag.execute(
+                    "INSERT INTO conversations_fts VALUES (?1, 0, '', ?2, 'reply')",
+                    rusqlite::params![format!("ag-{i}"), format!("AG Body {i}")],
+                )
+                .unwrap();
+            }
+        }
+        set_mtime_secs_ago(&ag_db, 30);
+
+        let ag_roots = SessionSourceRoots {
+            codex_home: None,
+            cindy_homes: vec![],
+            antigravity_root: Some(ag_root),
+            claude_root: None,
+        };
+        let ag1 = index_sessions(&conn, &ag_roots, IndexSessionsRequest::default()).unwrap();
+        assert_eq!(ag1.indexed_files, 4);
+
+        // Fast-path short-circuit when DB unchanged & all rows v4
+        let ag2 = index_sessions(&conn, &ag_roots, IndexSessionsRequest::default()).unwrap();
+        assert_eq!(ag2.indexed_files, 0);
+        assert_eq!(ag2.skipped_unchanged, 4);
+
+        // Downgrade all 4 AG DB rows to v3 and verify budgeted backfill upgrades newest 2 first
+        conn.execute(
+            "UPDATE sessions SET parser_version = 3 WHERE client = 'antigravity'",
+            [],
+        )
+        .unwrap();
+        let ag3 = index_sessions(
+            &conn,
+            &ag_roots,
+            IndexSessionsRequest {
+                clients: Some(vec![ClientSource::Antigravity]),
+                max_upgrade_files: Some(2),
+            },
+        )
+        .unwrap();
+        assert_eq!(ag3.indexed_files, 2);
+        assert_eq!(ag3.skipped_unchanged, 2);
+        assert_eq!(ver_of("ag-4"), CURRENT_SESSION_PARSER_VERSION);
+        assert_eq!(ver_of("ag-3"), CURRENT_SESSION_PARSER_VERSION);
+        assert_eq!(ver_of("ag-2"), 3);
+        assert_eq!(ver_of("ag-1"), 3);
     }
 }

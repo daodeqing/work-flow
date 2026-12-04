@@ -1,6 +1,7 @@
 pub mod backup;
 pub mod managed_block;
 pub mod mcp;
+pub mod workflow;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -18,7 +19,7 @@ use crate::error::{WpError, WpResult};
 use crate::handoffs::{
     list_recent_handoffs, render_latest_handoff_block_for_project, HandoffSyncAdapter,
 };
-use crate::projects::resolve_project;
+use crate::projects::{canonicalize_best_effort, resolve_project};
 use crate::sync::backup::{
     create_backup_batch, rollback_batch, rollback_partial_batch, BackupTargetSpec,
 };
@@ -26,7 +27,16 @@ use crate::sync::managed_block::{
     enforce_antigravity_cap, is_antigravity_rule_path, is_xdt_managed_marker_file,
     upsert_managed_block, ManagedScope, ANTIGRAVITY_MAX_RULE_BYTES,
 };
-use crate::workspace::{atomic_write_bytes, strip_verbatim_prefix};
+use crate::workspace::{
+    acquire_sync_file_lock, atomic_write_bytes, is_reparse_or_symlink, strip_verbatim_prefix,
+};
+
+fn is_protected_xdt_path(path: &Path) -> bool {
+    is_xdt_managed_marker_file(path)
+        || canonicalize_best_effort(path)
+            .as_deref()
+            .is_some_and(is_xdt_managed_marker_file)
+}
 
 #[derive(Debug, Clone)]
 struct SyncTargetSpec {
@@ -75,6 +85,7 @@ pub fn sync_apply(
     roots: &ResolvedClientRoots,
     req: SyncApplyRequest,
 ) -> WpResult<SyncApplyResponse> {
+    let _sync_lock = acquire_sync_file_lock(data_root)?;
     let evaluated = evaluate_targets(
         conn,
         data_root,
@@ -135,6 +146,12 @@ pub fn sync_apply(
                         item.target_path.display()
                     )));
                 }
+                if is_reparse_or_symlink(&smeta) {
+                    return Err(WpError::PathSafety(format!(
+                        "sync target '{}' cannot be a symlink or reparse point",
+                        item.target_path.display()
+                    )));
+                }
             }
         }
     }
@@ -159,7 +176,7 @@ pub fn sync_apply(
     let backup_specs: Vec<BackupTargetSpec> = pending
         .iter()
         .map(|e| BackupTargetSpec {
-            client: e.preview.client,
+            client: e.preview.client.as_str().to_string(),
             target_path: e.target_path.clone(),
         })
         .collect();
@@ -195,6 +212,15 @@ pub fn sync_rollback(
     req: SyncRollbackRequest,
 ) -> WpResult<SyncRollbackResponse> {
     rollback_batch(conn, Some("rule_sync"), req.backup_id.as_deref())
+}
+
+pub fn sync_rollback_locked(
+    conn: &Connection,
+    data_root: &Path,
+    req: SyncRollbackRequest,
+) -> WpResult<SyncRollbackResponse> {
+    let _sync_lock = acquire_sync_file_lock(data_root)?;
+    sync_rollback(conn, req)
 }
 
 #[derive(Debug, Clone)]
@@ -236,7 +262,7 @@ impl ManagedBlockHandoffSyncAdapter {
         let mut prepared: Vec<(SyncTargetSpec, Vec<u8>)> = Vec::new();
 
         for spec in specs {
-            if is_xdt_managed_marker_file(&spec.target_path) {
+            if is_protected_xdt_path(&spec.target_path) {
                 continue;
             }
             if let Some(parent) = spec.target_path.parent() {
@@ -247,22 +273,41 @@ impl ManagedBlockHandoffSyncAdapter {
                     )));
                 }
             }
-            if let Ok(smeta) = std::fs::symlink_metadata(&spec.target_path) {
-                let target_meta = std::fs::metadata(&spec.target_path);
-                if smeta.is_dir() || target_meta.as_ref().is_ok_and(|m| m.is_dir()) {
-                    return Err(WpError::Validation(format!(
-                        "sync target '{}' exists and is a directory",
-                        spec.target_path.display()
-                    )));
+            let existed = match std::fs::symlink_metadata(&spec.target_path) {
+                Ok(smeta) => {
+                    let target_meta = std::fs::metadata(&spec.target_path);
+                    if smeta.is_dir() || target_meta.as_ref().is_ok_and(|m| m.is_dir()) {
+                        return Err(WpError::Validation(format!(
+                            "sync target '{}' exists and is a directory",
+                            spec.target_path.display()
+                        )));
+                    }
+                    if target_meta.is_err() {
+                        return Err(WpError::Validation(format!(
+                            "sync target '{}' is a dangling symlink or reparse point",
+                            spec.target_path.display()
+                        )));
+                    }
+                    if is_reparse_or_symlink(&smeta) {
+                        return Err(WpError::PathSafety(format!(
+                            "sync target '{}' cannot be a symlink or reparse point",
+                            spec.target_path.display()
+                        )));
+                    }
+                    true
                 }
-                if target_meta.is_err() {
-                    return Err(WpError::Validation(format!(
-                        "sync target '{}' is a dangling symlink or reparse point",
-                        spec.target_path.display()
-                    )));
+                Err(err)
+                    if err.kind() == std::io::ErrorKind::NotFound
+                        || spec
+                            .target_path
+                            .parent()
+                            .is_some_and(path_or_ancestor_is_non_dir) =>
+                {
+                    false
                 }
-            }
-            let current_bytes = if spec.target_path.exists() {
+                Err(err) => return Err(err.into()),
+            };
+            let current_bytes = if existed {
                 Some(std::fs::read(&spec.target_path)?)
             } else {
                 None
@@ -278,6 +323,9 @@ impl ManagedBlockHandoffSyncAdapter {
             };
             let desired = upsert_managed_block(&current_text, spec.scope, &capped_block)?;
             enforce_antigravity_cap(&spec.target_path, &desired)?;
+            if let Some(canon) = canonicalize_best_effort(&spec.target_path) {
+                enforce_antigravity_cap(&canon, &desired)?;
+            }
             let desired_bytes = desired.into_bytes();
             let changed = current_bytes.as_deref() != Some(desired_bytes.as_slice());
             if changed {
@@ -299,6 +347,7 @@ impl HandoffSyncAdapter for ManagedBlockHandoffSyncAdapter {
         project: &ProjectDto,
         rendered_block: &str,
     ) -> WpResult<Vec<String>> {
+        let _sync_lock = acquire_sync_file_lock(&self.data_root)?;
         let prepared = Self::prepare_targets(project, rendered_block)?;
         if prepared.is_empty() {
             return Ok(Vec::new());
@@ -311,7 +360,7 @@ impl HandoffSyncAdapter for ManagedBlockHandoffSyncAdapter {
         let backup_specs: Vec<BackupTargetSpec> = prepared
             .iter()
             .map(|(spec, _)| BackupTargetSpec {
-                client: spec.client,
+                client: spec.client.as_str().to_string(),
                 target_path: spec.target_path.clone(),
             })
             .collect();
@@ -395,7 +444,7 @@ fn evaluate_targets(
                 continue;
             }
         }
-        if is_xdt_managed_marker_file(&spec.target_path) {
+        if is_protected_xdt_path(&spec.target_path) {
             continue;
         }
         let target_body = if spec.scope == ManagedScope::GlobalRules && !enabled_presets.is_empty()
@@ -463,6 +512,12 @@ fn evaluate_single_target(spec: &SyncTargetSpec, managed_body: &str) -> WpResult
                     validation_error: Some(msg),
                 });
             }
+            if is_reparse_or_symlink(&smeta) {
+                return Err(WpError::PathSafety(format!(
+                    "sync target '{}' cannot be a symlink or reparse point",
+                    spec.target_path.display()
+                )));
+            }
             existed = true;
             Some(std::fs::read(&spec.target_path)?)
         }
@@ -525,7 +580,10 @@ fn evaluate_single_target(spec: &SyncTargetSpec, managed_body: &str) -> WpResult
         }
         Ok(desired) => {
             let byte_size = desired.len();
-            let exceeds_limit = is_antigravity_rule_path(&spec.target_path)
+            let exceeds_limit = (is_antigravity_rule_path(&spec.target_path)
+                || canonicalize_best_effort(&spec.target_path)
+                    .as_deref()
+                    .is_some_and(is_antigravity_rule_path))
                 && byte_size > ANTIGRAVITY_MAX_RULE_BYTES;
 
             let diff_str = if existed && current_text == desired {
@@ -655,7 +713,7 @@ fn project_sync_targets(local_dir: &Path) -> Vec<SyncTargetSpec> {
             target_id: "project_antigravity_rules".to_string(),
             client: ClientSource::Antigravity,
             target_path: local_dir
-                .join(".agents")
+                .join(".agent")
                 .join("rules")
                 .join("work-platform.md"),
             scope: ManagedScope::ProjectHandoff,

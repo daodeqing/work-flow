@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import shlex
 import sys
 import time
 import tomllib
@@ -60,14 +62,112 @@ def t1_e07_03(ctx: TestContext) -> None:
     assert report.get("actions", {}).get("lazy_tab_fetch_verified") is True, f"Eager inactive fetches: {report!r}"
 
 
+def _parse_disabled_features(browser_args: str) -> set[str]:
+    disabled_features: set[str] = set()
+    for token in shlex.split(browser_args):
+        if token.startswith("--disable-features="):
+            disabled_features.update(
+                part.strip() for part in token.split("=", 1)[1].split(",") if part.strip()
+            )
+    return disabled_features
+
+
+def _strip_rust_comments(source: str) -> str:
+    """Remove Rust // line and nested /* ... */ block comments while preserving string literals."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        # Raw string literal: r"...", r#"..."#, br#"..."#
+        if ch in ("r", "b") and i + 1 < n:
+            j = i + 1
+            if ch == "b" and j < n and source[j] == "r":
+                j += 1
+            if (j == i + 1 and ch == "r") or (j == i + 2 and ch == "b"):
+                hashes = 0
+                while j < n and source[j] == "#":
+                    hashes += 1
+                    j += 1
+                if j < n and source[j] == '"':
+                    end_marker = '"' + ("#" * hashes)
+                    end_idx = source.find(end_marker, j + 1)
+                    if end_idx == -1:
+                        out.append(source[i:])
+                        break
+                    out.append(source[i : end_idx + len(end_marker)])
+                    i = end_idx + len(end_marker)
+                    continue
+        if ch == '"':
+            j = i + 1
+            while j < n:
+                if source[j] == "\\":
+                    j += 2
+                    continue
+                if source[j] == '"':
+                    j += 1
+                    break
+                j += 1
+            out.append(source[i:j])
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            nl = source.find("\n", i + 2)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if j + 1 < n and source[j] == "/" and source[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                elif j + 1 < n and source[j] == "*" and source[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                else:
+                    if source[j] == "\n":
+                        out.append("\n")
+                    j += 1
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def t1_e07_04(ctx: TestContext) -> None:
     """[F7] wp-desktop configures WebView2 lightweight flags and hides WebView on tray minimize."""
-    main_rs = (ctx.config.repo_root / "crates" / "wp-desktop" / "src" / "main.rs").read_text(
-        encoding="utf-8"
-    )
+    desktop_dir = ctx.config.repo_root / "crates" / "wp-desktop"
+    tauri_conf_path = desktop_dir / "tauri.conf.json"
+    tauri_conf = json.loads(tauri_conf_path.read_text(encoding="utf-8"))
+    windows = tauri_conf.get("app", {}).get("windows", [])
+    assert isinstance(windows, list) and windows, f"Missing app.windows in {tauri_conf_path}"
+    main_win = next((w for w in windows if isinstance(w, dict) and w.get("label") == "main"), windows[0])
+    browser_args = str(main_win.get("additionalBrowserArgs") or "")
+    disabled_features = _parse_disabled_features(browser_args)
     for flag in ("msWebOOUI", "msPdfOOUI", "msSmartScreenProtection"):
-        assert flag in main_rs, f"wp-desktop missing WebView2 lightweight flag {flag!r}"
-    assert "set_visible(false)" in main_rs, "wp-desktop missing webview.set_visible(false) on tray hide"
+        assert flag in disabled_features, (
+            f"wp-desktop tauri.conf.json additionalBrowserArgs missing --disable-features flag {flag!r}: {browser_args!r}"
+        )
+
+    main_rs = _strip_rust_comments((desktop_dir / "src" / "main.rs").read_text(encoding="utf-8"))
+    if "window_activity::hide(" in main_rs:
+        window_activity_rs = _strip_rust_comments(
+            (desktop_dir / "src" / "window_activity.rs").read_text(encoding="utf-8")
+        )
+        assert "pub(crate) fn hide(" in window_activity_rs, (
+            "window_activity.rs missing pub(crate) fn hide() implementation"
+        )
+        assert "window.hide()" in window_activity_rs, "window_activity.rs missing window.hide() on tray hide"
+        assert "webview.hide()" in window_activity_rs, "window_activity.rs missing webview.hide() on tray hide"
+    else:
+        assert "set_visible(false)" in main_rs, (
+            "wp-desktop main.rs missing window_activity::hide( or webview.set_visible(false) on tray hide"
+        )
 
 
 def t1_e07_05(ctx: TestContext) -> None:

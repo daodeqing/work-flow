@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use crate::dto::common::{ClientSource, ProjectStatus};
 use crate::dto::projects::{
-    CreateProjectRequest, ListProjectsQuery, ProjectDto, ProjectSummaryRef, QuickCommand,
-    UpdateProjectRequest,
+    CreateProjectRequest, ListProjectsQuery, ProjectDto, ProjectLatestSessionDto,
+    ProjectSummaryRef, QuickCommand, UpdateProjectRequest,
 };
 use crate::error::{WpError, WpResult};
 use crate::sync::managed_block::validate_no_managed_markers;
@@ -360,15 +360,37 @@ pub fn list_projects(
     stale_threshold_days: u32,
     query: ListProjectsQuery,
 ) -> WpResult<Vec<ProjectDto>> {
+    let now = Utc::now();
+    let (mut out, canons) = list_projects_raw_with_canons(conn, stale_threshold_days, query, now)?;
+    enrich_project_dtos(conn, &mut out, &canons, now)?;
+    Ok(out)
+}
+
+/// Lightweight project list for internal intelligence/analytics/search callers that do not use
+/// enriched `handoff_count`, `session_count`, `client_sources`, or `recent_activity_*` fields.
+pub(crate) fn list_projects_raw(
+    conn: &Connection,
+    stale_threshold_days: u32,
+    query: ListProjectsQuery,
+) -> WpResult<Vec<ProjectDto>> {
+    let (out, _) = list_projects_raw_with_canons(conn, stale_threshold_days, query, Utc::now())?;
+    Ok(out)
+}
+
+fn list_projects_raw_with_canons(
+    conn: &Connection,
+    stale_threshold_days: u32,
+    query: ListProjectsQuery,
+    now: DateTime<Utc>,
+) -> WpResult<(Vec<ProjectDto>, Vec<Option<String>>)> {
     let mut stmt = conn.prepare(
         "SELECT id, slug, name, description, status, next_action, local_path,
                 quick_commands_json, stale_threshold_days, last_activity_at,
                 latest_handoff_summary, latest_client_source, created_at, updated_at,
-                canonical_path, github_repo
+                canonical_path, github_repo, latest_client_label
          FROM projects
          ORDER BY updated_at DESC, id DESC",
     )?;
-    let now = Utc::now();
     let q_lower = query
         .q
         .as_deref()
@@ -411,8 +433,7 @@ pub fn list_projects(
         out.push(p);
         canons.push(canon);
     }
-    enrich_project_dtos(conn, &mut out, &canons, now)?;
-    Ok(out)
+    Ok((out, canons))
 }
 
 pub fn get_project_by_id(
@@ -426,7 +447,7 @@ pub fn get_project_by_id(
             "SELECT id, slug, name, description, status, next_action, local_path,
                     quick_commands_json, stale_threshold_days, last_activity_at,
                     latest_handoff_summary, latest_client_source, created_at, updated_at,
-                    canonical_path, github_repo
+                    canonical_path, github_repo, latest_client_label
              FROM projects WHERE id = ?1",
             [id],
             |row| {
@@ -465,7 +486,7 @@ pub fn resolve_project(
             "SELECT id, slug, name, description, status, next_action, local_path,
                     quick_commands_json, stale_threshold_days, last_activity_at,
                     latest_handoff_summary, latest_client_source, created_at, updated_at,
-                    canonical_path, github_repo
+                    canonical_path, github_repo, latest_client_label
              FROM projects WHERE id = ?1",
             [needle],
             |row| {
@@ -487,7 +508,7 @@ pub fn resolve_project(
             "SELECT id, slug, name, description, status, next_action, local_path,
                     quick_commands_json, stale_threshold_days, last_activity_at,
                     latest_handoff_summary, latest_client_source, created_at, updated_at,
-                    canonical_path, github_repo
+                    canonical_path, github_repo, latest_client_label
              FROM projects WHERE slug = ?1",
             [&lower_slug],
             |row| {
@@ -510,7 +531,7 @@ pub fn resolve_project(
                 "SELECT id, slug, name, description, status, next_action, local_path,
                         quick_commands_json, stale_threshold_days, last_activity_at,
                         latest_handoff_summary, latest_client_source, created_at, updated_at,
-                        canonical_path, github_repo
+                        canonical_path, github_repo, latest_client_label
                  FROM projects
                  WHERE canonical_path = ?1
                  ORDER BY CASE WHEN status != 'archived' THEN 0 ELSE 1 END, updated_at DESC
@@ -833,6 +854,11 @@ pub(crate) fn row_to_project_dto(
         .as_deref()
         .and_then(ClientSource::from_db_str);
     let github_repo: Option<String> = row.get(15).unwrap_or(None);
+    let latest_client_label_raw: Option<String> = row.get(16).unwrap_or(None);
+    let client_label = latest_client_label_raw
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .filter(|s| latest_client_source.is_none_or(|cs| cs.as_str() != s));
 
     Ok(ProjectDto {
         id: row.get(0)?,
@@ -848,6 +874,7 @@ pub(crate) fn row_to_project_dto(
         last_activity_at,
         latest_handoff_summary: row.get(10)?,
         latest_client_source,
+        client_label,
         github_repo,
         created_at: row.get(12)?,
         updated_at: row.get(13)?,
@@ -858,6 +885,8 @@ pub(crate) fn row_to_project_dto(
         recent_activity_dates_7d: last_7_day_labels(now),
         recent_activity_14d: vec![0; 14],
         recent_activity_dates_14d: crate::project_discovery::last_n_day_keys(now, 14),
+        latest_session: None,
+        open_milestones_count: 0,
     })
 }
 
@@ -883,11 +912,25 @@ fn enrich_single_project(
     Ok(slice.into_iter().next().unwrap())
 }
 
+#[derive(Clone)]
+struct SessionLatestCandidate {
+    client: ClientSource,
+    external_session_id: String,
+    title: Option<String>,
+    git_branch: Option<String>,
+    workspace_path: String,
+    updated_at: Option<String>,
+    sort_ts_ms: i64,
+    sort_mtime: i64,
+}
+
 #[derive(Default)]
 struct ProjectEnrichAccum {
     handoff_count: i64,
     db_session_count: i64,
     discovered_session_count: i64,
+    open_milestones_count: i64,
+    latest_session: Option<SessionLatestCandidate>,
     clients: HashSet<ClientSource>,
     non_session_14d: [i64; 14],
     db_session_14d: [i64; 14],
@@ -1018,6 +1061,23 @@ fn enrich_project_dtos(
         }
     }
 
+    // 3.5 Open milestones count per project
+    {
+        let mut stmt = conn.prepare(
+            "SELECT project_id, COUNT(*)
+             FROM project_milestones
+             WHERE status != 'done'
+             GROUP BY project_id",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (pid, cnt) = row?;
+            if let Some(&idx) = idx_by_id.get(&pid) {
+                accums[idx].open_milestones_count = cnt.max(0);
+            }
+        }
+    }
+
     // 4. Indexed sessions matched by canonical path (NEVER fall back to `indexed_at`!)
     let mut exact_canon_to_idx: HashMap<String, usize> = HashMap::new();
     let mut sorted_canons: Vec<(String, usize)> = Vec::new();
@@ -1030,7 +1090,8 @@ fn enrich_project_dtos(
     if !sorted_canons.is_empty() {
         sorted_canons.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
         let mut stmt = conn.prepare(
-            "SELECT client, workspace_path, session_updated_at, source_mtime, source_path
+            "SELECT client, workspace_path, session_updated_at, source_mtime, source_path,
+                    external_session_id, title, git_branch
              FROM sessions
              WHERE workspace_path IS NOT NULL AND workspace_path != ''",
         )?;
@@ -1041,23 +1102,44 @@ fn enrich_project_dtos(
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, i64>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         })?;
+        let mut ws_match_cache: HashMap<String, Option<usize>> = HashMap::new();
         for row in rows {
-            let (client_str, ws_path, ts_opt, source_mtime, source_path) = row?;
-            let ws_canon = normalize_path_key(&ws_path);
-            if ws_canon.is_empty() {
-                continue;
-            }
-            let matched_idx = exact_canon_to_idx.get(&ws_canon).copied().or_else(|| {
-                sorted_canons
-                    .iter()
-                    .find(|(c, _)| path_starts_with_boundary(&ws_canon, c))
-                    .map(|(_, i)| *i)
-            });
+            let (
+                client_str,
+                ws_path,
+                ts_opt,
+                source_mtime,
+                source_path,
+                external_session_id,
+                title,
+                git_branch,
+            ) = row?;
+            let matched_idx = if let Some(&cached) = ws_match_cache.get(&ws_path) {
+                cached
+            } else {
+                let ws_canon = normalize_path_key(&ws_path);
+                let resolved = if ws_canon.is_empty() {
+                    None
+                } else {
+                    exact_canon_to_idx.get(&ws_canon).copied().or_else(|| {
+                        sorted_canons
+                            .iter()
+                            .find(|(c, _)| path_starts_with_boundary(&ws_canon, c))
+                            .map(|(_, i)| *i)
+                    })
+                };
+                ws_match_cache.insert(ws_path.clone(), resolved);
+                resolved
+            };
             if let Some(p_idx) = matched_idx {
                 accums[p_idx].db_session_count += 1;
-                if let Some(cs) = ClientSource::from_db_str(&client_str) {
+                let parsed_cs = ClientSource::from_db_str(&client_str);
+                if let Some(cs) = parsed_cs {
                     accums[p_idx].clients.insert(cs);
                 }
                 let real_dt = ts_opt
@@ -1076,6 +1158,28 @@ fn enrich_project_dtos(
                         accums[p_idx].db_session_14d[d_idx] += 1;
                     }
                 }
+                if let Some(cs) = parsed_cs {
+                    let sort_ts_ms = real_dt.map(|dt| dt.timestamp_millis()).unwrap_or(0);
+                    let replace = accums[p_idx].latest_session.as_ref().is_none_or(|prev| {
+                        (sort_ts_ms, source_mtime) > (prev.sort_ts_ms, prev.sort_mtime)
+                    });
+                    if replace {
+                        accums[p_idx].latest_session = Some(SessionLatestCandidate {
+                            client: cs,
+                            external_session_id,
+                            title: title
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                            git_branch: git_branch
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty()),
+                            workspace_path: ws_path,
+                            updated_at: ts_opt.or_else(|| real_dt.map(|dt| dt.to_rfc3339())),
+                            sort_ts_ms,
+                            sort_mtime: source_mtime,
+                        });
+                    }
+                }
             }
         }
     }
@@ -1083,6 +1187,34 @@ fn enrich_project_dtos(
     for (p, acc) in projects.iter_mut().zip(accums) {
         p.handoff_count = acc.handoff_count;
         p.session_count = acc.db_session_count.max(acc.discovered_session_count);
+        p.open_milestones_count = acc.open_milestones_count;
+        p.latest_session = acc.latest_session.map(|cand| {
+            let resume_command =
+                crate::habits::build_native_resume_command(cand.client, &cand.external_session_id);
+            let effective_ws = if !cand.workspace_path.trim().is_empty() {
+                Some(cand.workspace_path.as_str())
+            } else {
+                p.local_path.as_deref()
+            };
+            let cd_resume_command = crate::habits::build_cd_resume_command(
+                cand.client,
+                &cand.external_session_id,
+                effective_ws,
+            );
+            let can_direct_resume =
+                matches!(cand.client, ClientSource::Codex | ClientSource::Claude)
+                    && resume_command.is_some();
+            ProjectLatestSessionDto {
+                client: cand.client,
+                external_session_id: cand.external_session_id,
+                title: cand.title,
+                git_branch: cand.git_branch,
+                updated_at: cand.updated_at,
+                can_direct_resume,
+                resume_command,
+                cd_resume_command,
+            }
+        });
         p.client_sources = ClientSource::ALL
             .iter()
             .copied()

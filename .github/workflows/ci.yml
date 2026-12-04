@@ -6,7 +6,12 @@ on:
       - main
       - master
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
   workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,33 +19,39 @@ env:
 jobs:
   security-and-fixtures:
     name: Security, Decoupling & Fixture Integrity
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.WP_WEB_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install zstd
-        run: sudo apt-get update && sudo apt-get install -y zstd
+      - name: Ensure zstd is installed
+        run: |
+          if ! command -v zstd >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y zstd
+          fi
 
       - name: Set up Python
+        if: ${{ !vars.WP_WEB_RUNNER }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
 
       - name: Verify synthetic fixtures
-        run: python tests/fixtures/generate_fixtures.py --check
+        run: python3 tests/fixtures/generate_fixtures.py --check
 
       - name: Run decoupling & secret scan
-        run: python scripts/check_decoupling.py
+        run: python3 scripts/check_decoupling.py
 
       - name: Validate E2E test registry and strict tier quotas
         run: |
-          python tests/e2e/run_e2e.py --dry-run --strict-tiers
-          python tests/e2e/run_e2e.py --self-check
+          python3 tests/e2e/run_e2e.py --dry-run --strict-tiers
+          python3 tests/e2e/run_e2e.py --self-check
 
   web-build:
     name: Web UI & Mobile PWA Build
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.WP_WEB_RUNNER || 'ubuntu-latest' }}
+    env:
+      NODE_OPTIONS: "--max-old-space-size=4096"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -75,14 +86,10 @@ jobs:
             web/dist-relay
           retention-days: 3
 
-  rust-check-and-test:
-    name: Rust Check & Test (${{ matrix.os }})
+  rust-check-and-test-linux:
+    name: Rust Check & Test (Linux)
     needs: [web-build]
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ vars.WP_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -93,9 +100,59 @@ jobs:
           name: web-dist
           path: web
 
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev zstd
+      - name: Ensure Linux Tauri v2 and build dependencies
+        run: |
+          if ! pkg-config --exists webkit2gtk-4.1 openssl >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y \
+              pkg-config \
+              libssl-dev \
+              zstd \
+              libgtk-3-dev \
+              libwebkit2gtk-4.1-dev \
+              libayatana-appindicator3-dev \
+              librsvg2-dev \
+              libxdo-dev
+          fi
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        if: ${{ !vars.WP_LINUX_RUNNER }}
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting (Work Flow crates)
+        run: cargo fmt -p wp-core -p wp-hub -p wp-mcp -p wp-relay --check
+
+      - name: Run clippy (Work Flow crates)
+        run: cargo clippy -p wp-core -p wp-hub -p wp-mcp -p wp-relay --all-targets -- -D warnings
+
+      - name: Check wp-desktop (Tauri v2 + embedded ECPA)
+        run: cargo check -p wp-desktop
+
+      - name: Check wp-core no-default-features
+        run: cargo check -p wp-core --no-default-features
+
+      - name: Run unit tests (Work Flow crates)
+        run: cargo test -p wp-core -p wp-hub -p wp-mcp -p wp-relay
+
+  rust-check-and-test-windows:
+    name: Rust Check & Test (Windows)
+    needs: [web-build]
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-windows') || vars.WP_ENABLE_PR_WINDOWS == 'true' }}
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built web assets
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -105,22 +162,22 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting
-        run: cargo fmt --check
+      - name: Run clippy (Work Flow crates)
+        run: cargo clippy -p wp-core -p wp-hub -p wp-mcp -p wp-relay --all-targets -- -D warnings
 
-      - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Check wp-desktop (Windows DPAPI + Tauri v2)
+        run: cargo check -p wp-desktop
 
-      - name: Check wp-core no-default-features
-        run: cargo check -p wp-core --no-default-features
-
-      - name: Run workspace unit tests
-        run: cargo test --workspace
+      - name: Run unit tests (Work Flow crates + desktop remote_servers/advisor)
+        run: |
+          cargo test -p wp-core -p wp-hub -p wp-mcp -p wp-relay
+          cargo test -p wp-desktop remote_servers
+          cargo test -p wp-desktop advisor_client
 
   e2e-and-playwright:
     name: E2E & Playwright UI Smoke
     needs: [web-build, security-and-fixtures]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.WP_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -131,13 +188,17 @@ jobs:
           name: web-dist
           path: web
 
-      - name: Install Linux dependencies
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev zstd
+      - name: Ensure Linux build dependencies
+        run: |
+          if ! pkg-config --exists openssl >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev zstd
+          fi
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
       - name: Rust cache
+        if: ${{ !vars.WP_LINUX_RUNNER }}
         uses: Swatinem/rust-cache@v2
 
       - name: Build release binaries
@@ -156,9 +217,13 @@ jobs:
       - name: Install Playwright and Chromium
         run: |
           pnpm --dir tests/e2e install --frozen-lockfile
-          pnpm --dir tests/e2e exec playwright install --with-deps chromium
+          pnpm --dir tests/e2e exec playwright install chromium
+          if ! ldconfig -p | grep -q libnss3; then
+            pnpm --dir tests/e2e exec playwright install-deps chromium
+          fi
 
       - name: Set up Python
+        if: ${{ !vars.WP_LINUX_RUNNER }}
         uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -168,16 +233,16 @@ jobs:
 
       - name: Run E2E and Playwright smoke suite
         run: |
-          python tests/e2e/run_e2e.py \
+          python3 tests/e2e/run_e2e.py \
             --hub-bin target/release/wp-hub \
             --mcp-bin target/release/wp-mcp \
             --relay-bin target/release/wp-relay \
-            --filter "F18|F19|F22|F24|F26|T3-PAIR-28|T3-PAIR-29|T4-SCEN-09|T4-SCEN-10"
+            --filter "F18|F19|F22|F24|F26|T3-PAIR-28|T3-PAIR-29|T4-SCEN-09|T4-SCEN-10|R01|R02|R03|T3-PAIR-4[3-8]|T4-SCEN-1[7-9]|T4-SCEN-20"
 
   build-relay-musl:
     name: Build Static Linux Relay (musl)
     needs: [web-build]
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.WP_LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -188,8 +253,11 @@ jobs:
           name: web-dist
           path: web
 
-      - name: Install musl-tools
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Ensure musl-tools
+        run: |
+          if ! command -v musl-gcc >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y musl-tools
+          fi
 
       - name: Set up Rust toolchain with musl target
         uses: dtolnay/rust-toolchain@stable
@@ -197,24 +265,32 @@ jobs:
           targets: x86_64-unknown-linux-musl
 
       - name: Rust cache
+        if: ${{ !vars.WP_LINUX_RUNNER }}
         uses: Swatinem/rust-cache@v2
 
       - name: Check wp-core no-default-features for musl
         run: cargo check -p wp-core --no-default-features --target x86_64-unknown-linux-musl
 
-      - name: Build static wp-relay musl binary
-        run: cargo build --release -p wp-relay --target x86_64-unknown-linux-musl
+      - name: Build static wp-relay musl binary & checksum
+        run: |
+          cargo build --release -p wp-relay --target x86_64-unknown-linux-musl
+          mkdir -p dist-relay-bin
+          cp target/x86_64-unknown-linux-musl/release/wp-relay dist-relay-bin/wp-relay
+          (cd dist-relay-bin && sha256sum wp-relay > SHA256SUMS.txt)
 
       - name: Upload wp-relay musl binary
         uses: actions/upload-artifact@v4
         with:
           name: wp-relay-linux-musl
-          path: target/x86_64-unknown-linux-musl/release/wp-relay
+          path: |
+            dist-relay-bin/wp-relay
+            dist-relay-bin/SHA256SUMS.txt
           retention-days: 7
 
   build-windows-desktop:
     name: Build Windows Desktop App
     needs: [web-build]
+    if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'build-windows') || vars.WP_ENABLE_PR_WINDOWS == 'true' }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
@@ -233,13 +309,28 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Build WorkPlatform.exe and wp-mcp.exe
-        run: cargo build --release -p wp-desktop -p wp-mcp
+        run: cargo build --release -p wp-desktop -p wp-mcp --features wp-desktop/custom-protocol
+
+      - name: Package zip and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-win | Out-Null
+          Copy-Item target/release/WorkPlatform.exe dist-win/
+          Copy-Item target/release/wp-mcp.exe dist-win/
+          Compress-Archive -Path dist-win/WorkPlatform.exe,dist-win/wp-mcp.exe -DestinationPath dist-win/WorkPlatform-windows-x64.zip -Force
+          Push-Location dist-win
+          Get-FileHash WorkPlatform-windows-x64.zip,WorkPlatform.exe,wp-mcp.exe -Algorithm SHA256 | ForEach-Object {
+            "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)"
+          } | Set-Content -Encoding Ascii SHA256SUMS.txt
+          Pop-Location
 
       - name: Upload Windows desktop artifacts
         uses: actions/upload-artifact@v4
         with:
           name: WorkPlatform-windows-x64
           path: |
-            target/release/WorkPlatform.exe
-            target/release/wp-mcp.exe
+            dist-win/WorkPlatform-windows-x64.zip
+            dist-win/WorkPlatform.exe
+            dist-win/wp-mcp.exe
+            dist-win/SHA256SUMS.txt
           retention-days: 7

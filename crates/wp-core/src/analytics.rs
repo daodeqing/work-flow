@@ -15,7 +15,7 @@ use crate::project_discovery::{
     collect_live_14d_client_chats, last_n_day_keys, parse_flexible_timestamp,
 };
 use crate::projects::{
-    list_projects, normalize_path_key, path_starts_with_boundary, resolve_project,
+    list_projects_raw, normalize_path_key, path_starts_with_boundary, resolve_project,
 };
 
 pub fn clamp_window_days(window_days: Option<u32>) -> u32 {
@@ -146,12 +146,16 @@ pub fn project_analytics(
              FROM sessions
              WHERE workspace_path IS NOT NULL AND workspace_path != ''",
         )?;
+        let mut ws_matches_cache: HashMap<String, bool> = HashMap::new();
         for row in
             stmt_ps.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         {
             let (cs_str, ws_path) = row?;
-            let ws_canon = normalize_path_key(&ws_path);
-            if !ws_canon.is_empty() && path_starts_with_boundary(&ws_canon, p_canon) {
+            let matches = *ws_matches_cache.entry(ws_path).or_insert_with_key(|raw| {
+                let ws_canon = normalize_path_key(raw);
+                !ws_canon.is_empty() && path_starts_with_boundary(&ws_canon, p_canon)
+            });
+            if matches {
                 if let Some(cs) = ClientSource::from_db_str(&cs_str) {
                     *indexed_by_client.entry(cs).or_insert(0) += 1;
                 }
@@ -231,7 +235,7 @@ pub fn global_analytics_with_roots(
     let w = clamp_window_days(window_days);
     let (start_date, mut buckets) = init_daily_buckets(w);
 
-    let all_projects = list_projects(conn, stale_threshold_days, ListProjectsQuery::default())?;
+    let all_projects = list_projects_raw(conn, stale_threshold_days, ListProjectsQuery::default())?;
     let total_projects = all_projects.len() as u32;
     let stalled_projects = all_projects.iter().filter(|p| p.stalled).count() as u32;
 
@@ -356,6 +360,10 @@ pub fn global_analytics_with_roots(
     sorted_project_canons.sort_by_key(|(c, _)| std::cmp::Reverse(c.len()));
 
     let day_14_keys = last_n_day_keys(Utc::now(), 14);
+    let start_date_14d = day_14_keys
+        .first()
+        .cloned()
+        .unwrap_or_else(|| start_date.clone());
     let day_14_set: HashSet<String> = day_14_keys.iter().cloned().collect();
 
     let mut discovered_per_project: HashMap<String, HashMap<ClientSource, u32>> = HashMap::new();
@@ -408,6 +416,7 @@ pub fn global_analytics_with_roots(
             "SELECT client, workspace_path, session_updated_at, source_mtime, source_path
              FROM sessions",
         )?;
+        let mut ws_pid_cache: HashMap<String, Option<String>> = HashMap::new();
         for row in stmt_cs.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
@@ -422,18 +431,24 @@ pub fn global_analytics_with_roots(
             let Some(cs) = ClientSource::from_db_str(&cs_str) else {
                 continue;
             };
-            let matched_pid = ws_opt
-                .as_deref()
-                .map(normalize_path_key)
-                .filter(|s| !s.is_empty())
-                .and_then(|ws_canon| {
+            let matched_pid = ws_opt.and_then(|ws_raw| {
+                if let Some(cached) = ws_pid_cache.get(&ws_raw) {
+                    return cached.clone();
+                }
+                let ws_canon = normalize_path_key(&ws_raw);
+                let resolved = if ws_canon.is_empty() {
+                    None
+                } else {
                     exact_canon_to_pid.get(&ws_canon).cloned().or_else(|| {
                         sorted_project_canons
                             .iter()
                             .find(|(c, _)| path_starts_with_boundary(&ws_canon, c))
                             .map(|(_, pid)| pid.clone())
                     })
-                });
+                };
+                ws_pid_cache.insert(ws_raw, resolved.clone());
+                resolved
+            });
 
             let real_day = ts_opt
                 .as_deref()
@@ -566,6 +581,55 @@ pub fn global_analytics_with_roots(
         })
         .collect();
 
+    // Build 14-day client activity breakdown directly from the same 14-day daily_client_chats
+    // window plus 14-day handoffs so Overview "客户端分布 (近 14 天)" matches "14 天对话趋势" exactly.
+    let mut handoffs_14d_map: HashMap<ClientSource, u32> = HashMap::new();
+    {
+        let mut stmt_ch14 = conn.prepare(
+            "SELECT client_source, COUNT(*)
+             FROM handoffs
+             WHERE substr(created_at, 1, 10) >= ?1
+             GROUP BY client_source",
+        )?;
+        for row in stmt_ch14.query_map([&start_date_14d], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?))
+        })? {
+            let (cs_str, cnt) = row?;
+            if let Some(cs) = ClientSource::from_db_str(&cs_str) {
+                *handoffs_14d_map.entry(cs).or_insert(0) += cnt;
+            }
+        }
+    }
+
+    let mut sessions_14d_map: HashMap<ClientSource, u32> = HashMap::new();
+    for pt in &daily_client_chats {
+        for (cs, cnt) in [
+            (ClientSource::Antigravity, pt.antigravity),
+            (ClientSource::Codex, pt.codex),
+            (ClientSource::Claude, pt.claude),
+            (ClientSource::T3, pt.t3),
+        ] {
+            if cnt > 0 {
+                let entry = sessions_14d_map.entry(cs).or_insert(0);
+                *entry = entry.saturating_add(cnt.min(u32::MAX as i64) as u32);
+            }
+        }
+    }
+
+    let client_activity_14d = ClientSource::ALL
+        .iter()
+        .map(|&cs| {
+            let handoffs = handoffs_14d_map.get(&cs).copied().unwrap_or(0);
+            let sessions = sessions_14d_map.get(&cs).copied().unwrap_or(0);
+            ClientActivityCount {
+                client_source: cs,
+                handoffs,
+                sessions,
+                total: handoffs.saturating_add(sessions),
+            }
+        })
+        .collect();
+
     Ok(EnrichedGlobalAnalyticsDto {
         base: GlobalAnalyticsDto {
             window_days: w,
@@ -579,6 +643,7 @@ pub fn global_analytics_with_roots(
             client_activity,
         },
         daily_client_chats,
+        client_activity_14d,
     })
 }
 

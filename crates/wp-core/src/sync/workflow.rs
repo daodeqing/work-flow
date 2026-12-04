@@ -1,0 +1,1422 @@
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension};
+
+use crate::config::{path_or_ancestor_is_non_dir, system_home_dir, ResolvedClientRoots};
+use crate::dto::sync::{SyncRollbackRequest, SyncRollbackResponse};
+use crate::dto::workflows::{
+    SyncWorkflowClientResultDto, SyncWorkflowRequest, SyncWorkflowResponse, WorkflowConfig,
+};
+use crate::error::{WpError, WpResult};
+use crate::projects::{canonicalize_best_effort, get_project_by_id, normalize_path_key};
+use crate::skill_workbench::effective_t3_root;
+use crate::sync::backup::{
+    create_backup_batch, rollback_batch_with_id, rollback_partial_batch, BackupTargetSpec,
+};
+use crate::sync::managed_block::{
+    enforce_antigravity_cap, is_antigravity_rule_path, is_xdt_managed_marker_file,
+    upsert_managed_block, validate_no_managed_markers, ManagedScope, ANTIGRAVITY_MAX_RULE_BYTES,
+};
+use crate::sync::mcp::{
+    render_json_mcp_config, render_toml_mcp_config, resolve_default_mcp_command,
+};
+use crate::workflows::{get_custom_client, get_workflow, list_workflows};
+use crate::workspace::{
+    acquire_sync_file_lock, atomic_write_bytes, is_reparse_or_symlink, strip_verbatim_prefix,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuleSyncFormat {
+    MarkdownManaged,
+    DedicatedFile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WorkflowMcpFormat {
+    Json,
+    Toml,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SlashCommandFormat {
+    SkillMarkdown,
+    ClaudeCommandMarkdown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetWriteKind {
+    Rule(RuleSyncFormat),
+    Mcp(WorkflowMcpFormat),
+    SlashCommand(SlashCommandFormat),
+}
+
+struct ClaimedTarget {
+    client_id: String,
+    kind: TargetWriteKind,
+    desired_bytes: Vec<u8>,
+}
+
+fn is_protected_xdt_path(path: &Path) -> bool {
+    is_xdt_managed_marker_file(path)
+        || canonicalize_best_effort(path)
+            .as_deref()
+            .is_some_and(is_xdt_managed_marker_file)
+}
+
+fn is_antigravity_rule_or_canon(path: &Path) -> bool {
+    is_antigravity_rule_path(path)
+        || canonicalize_best_effort(path)
+            .as_deref()
+            .is_some_and(is_antigravity_rule_path)
+}
+
+fn claim_target_write(
+    claimed: &mut HashMap<String, ClaimedTarget>,
+    all_writes: &mut Vec<PreparedFileWrite>,
+    client_id: &str,
+    target_path: PathBuf,
+    kind: TargetWriteKind,
+    desired_bytes: Vec<u8>,
+    changed: bool,
+) -> WpResult<()> {
+    let key = normalize_path_key(&strip_verbatim_prefix(&target_path));
+    if let Some(prev) = claimed.get(&key) {
+        if prev.kind != kind || prev.desired_bytes != desired_bytes {
+            return Err(WpError::Conflict(format!(
+                "workflow sync target '{}' conflicts between client '{}' and '{}'",
+                strip_verbatim_prefix(&target_path),
+                prev.client_id,
+                client_id
+            )));
+        }
+        return Ok(());
+    }
+    claimed.insert(
+        key,
+        ClaimedTarget {
+            client_id: client_id.to_string(),
+            kind,
+            desired_bytes: desired_bytes.clone(),
+        },
+    );
+    if changed {
+        all_writes.push(PreparedFileWrite {
+            client_id: client_id.to_string(),
+            target_path,
+            new_bytes: desired_bytes,
+            changed,
+        });
+    }
+    Ok(())
+}
+
+struct RuleTargetSpec {
+    target_path: PathBuf,
+    format: RuleSyncFormat,
+}
+
+struct McpTargetSpec {
+    target_path: PathBuf,
+    format: WorkflowMcpFormat,
+}
+
+struct SlashCommandTargetSpec {
+    command_name: String,
+    target_path: PathBuf,
+    format: SlashCommandFormat,
+    content: String,
+}
+
+struct PreparedFileWrite {
+    client_id: String,
+    target_path: PathBuf,
+    new_bytes: Vec<u8>,
+    changed: bool,
+}
+
+pub fn sync_workflow(
+    conn: &Connection,
+    data_root: &Path,
+    stale_days: u32,
+    roots: &ResolvedClientRoots,
+    workflow_id: &str,
+    req: SyncWorkflowRequest,
+) -> WpResult<SyncWorkflowResponse> {
+    let mut client_ids = Vec::new();
+    let mut seen_clients = HashSet::new();
+    for raw in &req.client_ids {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_ascii_lowercase();
+        if seen_clients.insert(key) {
+            client_ids.push(trimmed.to_string());
+        }
+    }
+    if client_ids.is_empty() {
+        return Err(WpError::Validation(
+            "at least one client_id must be specified for workflow sync".to_string(),
+        ));
+    }
+
+    let _sync_lock = if !req.dry_run {
+        Some(acquire_sync_file_lock(data_root)?)
+    } else {
+        None
+    };
+
+    let wf = get_workflow(conn, workflow_id)?;
+    let mut all_workflows = list_workflows(conn, None)?;
+    // Use a stable ordering independent of `updated_at` so syncing one workflow
+    // (which bumps its `updated_at`) never churns `/workflow` table rows or `slash_commands`.
+    all_workflows.sort_by(|a, b| {
+        b.is_builtin
+            .cmp(&a.is_builtin)
+            .then_with(|| a.created_at.cmp(&b.created_at))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let project_slug_map = resolve_workflow_project_slugs(conn, stale_days, &all_workflows);
+
+    let bound_project_paths = resolve_bound_project_paths(conn, stale_days, &wf);
+    let managed_body = render_workflow_rules_body(&wf, &bound_project_paths);
+    validate_no_managed_markers(&managed_body, "workflow rules")?;
+
+    let register_mcp = req.register_mcp.unwrap_or(true);
+    let command = req
+        .command_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(resolve_default_mcp_command);
+    let args = vec!["--data-dir".to_string(), strip_verbatim_prefix(data_root)];
+
+    let mut client_results = Vec::with_capacity(client_ids.len());
+    let mut all_writes: Vec<PreparedFileWrite> = Vec::new();
+    let mut claimed_targets: HashMap<String, ClaimedTarget> = HashMap::new();
+
+    for client_id in &client_ids {
+        let (rule_specs, mcp_spec, slash_specs) = resolve_client_targets(
+            conn,
+            data_root,
+            roots,
+            client_id,
+            &bound_project_paths,
+            &all_workflows,
+            &project_slug_map,
+            register_mcp,
+        )?;
+
+        let mut rule_target_paths = Vec::new();
+        let mut unified_diffs = Vec::new();
+        let mut byte_sizes = Vec::new();
+        let mut client_exceeds_limit = false;
+        let mut client_changed = false;
+
+        for spec in rule_specs {
+            validate_writable_target(&spec.target_path, "workflow rule")?;
+            let current_bytes = read_existing_bytes(&spec.target_path)?;
+            let current_text = match &current_bytes {
+                Some(b) => String::from_utf8(b.clone()).map_err(|err| {
+                    WpError::Integrity(format!(
+                        "workflow rule target '{}' is not valid UTF-8: {err}",
+                        spec.target_path.display()
+                    ))
+                })?,
+                None => String::new(),
+            };
+
+            let desired = match spec.format {
+                RuleSyncFormat::MarkdownManaged => {
+                    upsert_managed_block(&current_text, ManagedScope::WorkflowRules, &managed_body)?
+                }
+                RuleSyncFormat::DedicatedFile => {
+                    format!("# Work Flow: {}\n\n{}\n", wf.name, managed_body.trim())
+                }
+            };
+
+            let byte_size = desired.len();
+            let exceeds = is_antigravity_rule_or_canon(&spec.target_path)
+                && byte_size > ANTIGRAVITY_MAX_RULE_BYTES;
+            if exceeds {
+                client_exceeds_limit = true;
+                if !req.dry_run {
+                    enforce_antigravity_cap(&spec.target_path, &desired)?;
+                    if let Some(canon) = canonicalize_best_effort(&spec.target_path) {
+                        enforce_antigravity_cap(&canon, &desired)?;
+                    }
+                }
+            }
+
+            let target_display = strip_verbatim_prefix(&spec.target_path);
+            let diff = if current_bytes.is_some() && current_text == desired {
+                String::new()
+            } else {
+                similar::TextDiff::from_lines(&current_text, &desired)
+                    .unified_diff()
+                    .context_radius(3)
+                    .header(&format!("a/{client_id}"), &format!("b/{client_id}"))
+                    .to_string()
+            };
+
+            let desired_bytes = desired.into_bytes();
+            let changed = current_bytes.as_deref() != Some(desired_bytes.as_slice());
+            if changed {
+                client_changed = true;
+            }
+
+            rule_target_paths.push(target_display);
+            unified_diffs.push(diff);
+            byte_sizes.push(byte_size);
+
+            claim_target_write(
+                &mut claimed_targets,
+                &mut all_writes,
+                client_id,
+                spec.target_path,
+                TargetWriteKind::Rule(spec.format),
+                desired_bytes,
+                changed,
+            )?;
+        }
+
+        let mut slash_commands = Vec::with_capacity(slash_specs.len());
+        for spec in slash_specs {
+            validate_writable_target(&spec.target_path, "workflow slash command")?;
+            let existing_bytes = read_existing_bytes(&spec.target_path)?;
+            let desired_bytes = spec.content.into_bytes();
+            let changed = existing_bytes.as_deref() != Some(desired_bytes.as_slice());
+            if changed {
+                client_changed = true;
+            }
+            slash_commands.push(spec.command_name);
+            claim_target_write(
+                &mut claimed_targets,
+                &mut all_writes,
+                client_id,
+                spec.target_path,
+                TargetWriteKind::SlashCommand(spec.format),
+                desired_bytes,
+                changed,
+            )?;
+        }
+
+        let (mcp_target_path, mcp_status) = if let Some(mcp) = mcp_spec {
+            validate_writable_target(&mcp.target_path, "MCP config")?;
+            let existing_bytes = read_existing_bytes(&mcp.target_path)?;
+            let rendered = match mcp.format {
+                WorkflowMcpFormat::Json => {
+                    render_json_mcp_config(existing_bytes.as_deref(), &command, &args)?
+                }
+                WorkflowMcpFormat::Toml => {
+                    render_toml_mcp_config(existing_bytes.as_deref(), &command, &args)?
+                }
+            };
+            let new_bytes = rendered.into_bytes();
+            let changed = existing_bytes.as_deref() != Some(new_bytes.as_slice());
+            if changed {
+                client_changed = true;
+            }
+            claim_target_write(
+                &mut claimed_targets,
+                &mut all_writes,
+                client_id,
+                mcp.target_path.clone(),
+                TargetWriteKind::Mcp(mcp.format),
+                new_bytes,
+                changed,
+            )?;
+            (
+                Some(strip_verbatim_prefix(&mcp.target_path)),
+                Some(if req.dry_run {
+                    if changed {
+                        "preview".to_string()
+                    } else {
+                        "unchanged".to_string()
+                    }
+                } else if changed {
+                    "applied".to_string()
+                } else {
+                    "unchanged".to_string()
+                }),
+            )
+        } else {
+            (None, Some("not_configured".to_string()))
+        };
+
+        let status = if client_exceeds_limit {
+            "size_exceeded".to_string()
+        } else if req.dry_run {
+            if client_changed {
+                "preview".to_string()
+            } else {
+                "unchanged".to_string()
+            }
+        } else if client_changed {
+            "applied".to_string()
+        } else {
+            "unchanged".to_string()
+        };
+
+        client_results.push(SyncWorkflowClientResultDto {
+            client_id: client_id.clone(),
+            rule_target_paths,
+            mcp_target_path,
+            mcp_status,
+            status,
+            unified_diffs,
+            byte_sizes,
+            exceeds_limit: client_exceeds_limit,
+            slash_commands,
+        });
+    }
+
+    if req.dry_run {
+        return Ok(SyncWorkflowResponse {
+            workflow_id: wf.id,
+            dry_run: true,
+            backup_id: String::new(),
+            applied_files: Vec::new(),
+            clients: client_results,
+            synced_clients: wf.synced_clients,
+        });
+    }
+
+    let pending: Vec<&PreparedFileWrite> = all_writes.iter().filter(|w| w.changed).collect();
+    let mut backup_id = String::new();
+    let mut applied_files = Vec::new();
+
+    if !pending.is_empty() {
+        let backup_specs: Vec<BackupTargetSpec> = pending
+            .iter()
+            .map(|w| BackupTargetSpec {
+                client: w.client_id.clone(),
+                target_path: w.target_path.clone(),
+            })
+            .collect();
+        backup_id = create_backup_batch(conn, data_root, "workflow_sync", &backup_specs)?;
+
+        for (written_count, item) in pending.iter().enumerate() {
+            if let Err(err) = atomic_write_bytes(&item.target_path, &item.new_bytes) {
+                let _ = rollback_partial_batch(conn, &backup_id, written_count);
+                return Err(err);
+            }
+            applied_files.push(strip_verbatim_prefix(&item.target_path));
+        }
+    }
+
+    if let Err(err) = crate::db::execute_batch_with_retry(conn, "BEGIN IMMEDIATE;") {
+        if !pending.is_empty() {
+            let _ = rollback_partial_batch(conn, &backup_id, pending.len());
+        }
+        return Err(err);
+    }
+    let update_res = (|| -> WpResult<Vec<String>> {
+        let fresh_json: String = conn.query_row(
+            "SELECT synced_clients_json FROM workflows WHERE id = ?1",
+            [&wf.id],
+            |r| r.get(0),
+        )?;
+        let mut merged_clients: Vec<String> = serde_json::from_str(&fresh_json).unwrap_or_default();
+        let mut existing_set: HashSet<String> = merged_clients
+            .iter()
+            .map(|c| c.to_ascii_lowercase())
+            .collect();
+        for cid in &client_ids {
+            if existing_set.insert(cid.to_ascii_lowercase()) {
+                merged_clients.push(cid.clone());
+            }
+        }
+        let synced_json = serde_json::to_string(&merged_clients)?;
+        let batch_clients_json = serde_json::to_string(&client_ids)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        conn.execute(
+            "UPDATE workflows SET synced_clients_json = ?1, updated_at = ?2 WHERE id = ?3",
+            rusqlite::params![synced_json, now, wf.id],
+        )?;
+        if !backup_id.is_empty() {
+            conn.execute(
+                "INSERT INTO workflow_sync_batches (
+                    batch_id, workflow_id, previous_synced_clients_json, batch_clients_json, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                rusqlite::params![backup_id, wf.id, fresh_json, batch_clients_json, now],
+            )?;
+        }
+        Ok(merged_clients)
+    })();
+    let merged_clients = match update_res {
+        Ok(clients) => {
+            if let Err(err) = conn.execute_batch("COMMIT;") {
+                let _ = conn.execute_batch("ROLLBACK;");
+                if !pending.is_empty() {
+                    let _ = rollback_partial_batch(conn, &backup_id, pending.len());
+                }
+                return Err(err.into());
+            }
+            clients
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            if !pending.is_empty() {
+                let _ = rollback_partial_batch(conn, &backup_id, pending.len());
+            }
+            return Err(err);
+        }
+    };
+
+    Ok(SyncWorkflowResponse {
+        workflow_id: wf.id,
+        dry_run: false,
+        backup_id,
+        applied_files,
+        clients: client_results,
+        synced_clients: merged_clients,
+    })
+}
+
+fn reconcile_synced_clients_on_rollback(
+    conn: &Connection,
+    batch_id: &str,
+) -> WpResult<Option<String>> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT workflow_id, batch_clients_json
+             FROM workflow_sync_batches
+             WHERE batch_id = ?1",
+            [batch_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+
+    let Some((wf_id, batch_json)) = row else {
+        return Ok(None);
+    };
+
+    crate::db::execute_batch_with_retry(conn, "BEGIN IMMEDIATE;")?;
+    let res = (|| -> WpResult<Option<String>> {
+        let mut stmt = conn.prepare(
+            "SELECT b.batch_clients_json
+             FROM workflow_sync_batches b
+             WHERE b.workflow_id = ?1
+               AND b.batch_id != ?2
+               AND EXISTS (
+                   SELECT 1 FROM sync_backups s
+                   WHERE COALESCE(s.batch_id, s.id) = b.batch_id
+                     AND s.rolled_back = 0
+               )",
+        )?;
+        let remaining_active: Vec<String> = stmt
+            .query_map(rusqlite::params![wf_id, batch_id], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut active_lower = HashSet::new();
+        for json_str in &remaining_active {
+            let items: Vec<String> = serde_json::from_str(json_str).unwrap_or_default();
+            for item in items {
+                active_lower.insert(item.to_ascii_lowercase());
+            }
+        }
+
+        let batch_clients: Vec<String> = serde_json::from_str(&batch_json).unwrap_or_default();
+        let drop_lower: HashSet<String> = batch_clients
+            .into_iter()
+            .map(|c| c.to_ascii_lowercase())
+            .filter(|c| !active_lower.contains(c))
+            .collect();
+
+        let curr_json: Option<String> = conn
+            .query_row(
+                "SELECT synced_clients_json FROM workflows WHERE id = ?1",
+                [&wf_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(curr_json) = curr_json else {
+            return Ok(None);
+        };
+        let curr_clients: Vec<String> = serde_json::from_str(&curr_json).unwrap_or_default();
+        let next_clients: Vec<String> = curr_clients
+            .into_iter()
+            .filter(|c| !drop_lower.contains(&c.to_ascii_lowercase()))
+            .collect();
+
+        let next_json = serde_json::to_string(&next_clients)?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let updated = conn.execute(
+            "UPDATE workflows SET synced_clients_json = ?1, updated_at = ?2 WHERE id = ?3",
+            rusqlite::params![next_json, now, wf_id],
+        )?;
+        Ok(if updated > 0 { Some(wf_id) } else { None })
+    })();
+
+    match res {
+        Ok(wf_opt) => {
+            conn.execute_batch("COMMIT;")?;
+            Ok(wf_opt)
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            Err(err)
+        }
+    }
+}
+
+fn cleanup_empty_workflow_skill_dirs(restored_files: &[String]) {
+    for raw_path in restored_files {
+        let path = Path::new(raw_path);
+        if path.exists() {
+            continue;
+        }
+        let is_skill_md = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"));
+        if !is_skill_md {
+            continue;
+        }
+        let Some(skill_dir) = path.parent() else {
+            continue;
+        };
+        let is_workflow_dir = skill_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "workflow" || n.starts_with("wf-"));
+        let is_under_skills = skill_dir
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("skills"));
+        if is_workflow_dir && is_under_skills {
+            let _ = std::fs::remove_dir(skill_dir);
+        }
+    }
+}
+
+pub fn workflow_sync_rollback_with_workflow_id(
+    conn: &Connection,
+    req: SyncRollbackRequest,
+) -> WpResult<(SyncRollbackResponse, Option<String>)> {
+    let (resp, batch_id) =
+        rollback_batch_with_id(conn, Some("workflow_sync"), req.backup_id.as_deref())?;
+    cleanup_empty_workflow_skill_dirs(&resp.restored_files);
+    let wf_id = reconcile_synced_clients_on_rollback(conn, &batch_id)?;
+    Ok((resp, wf_id))
+}
+
+pub fn workflow_sync_rollback(
+    conn: &Connection,
+    req: SyncRollbackRequest,
+) -> WpResult<SyncRollbackResponse> {
+    let (resp, _) = workflow_sync_rollback_with_workflow_id(conn, req)?;
+    Ok(resp)
+}
+
+pub fn workflow_sync_rollback_locked_with_workflow_id(
+    conn: &Connection,
+    data_root: &Path,
+    req: SyncRollbackRequest,
+) -> WpResult<(SyncRollbackResponse, Option<String>)> {
+    let _sync_lock = acquire_sync_file_lock(data_root)?;
+    workflow_sync_rollback_with_workflow_id(conn, req)
+}
+
+pub fn workflow_sync_rollback_locked(
+    conn: &Connection,
+    data_root: &Path,
+    req: SyncRollbackRequest,
+) -> WpResult<SyncRollbackResponse> {
+    let (resp, _) = workflow_sync_rollback_locked_with_workflow_id(conn, data_root, req)?;
+    Ok(resp)
+}
+
+fn resolve_bound_project_paths(
+    conn: &Connection,
+    stale_days: u32,
+    wf: &WorkflowConfig,
+) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for pid in &wf.bound_project_ids {
+        if let Ok(proj) = get_project_by_id(conn, stale_days, pid) {
+            if let Some(raw_local) = proj
+                .local_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let path = PathBuf::from(raw_local);
+                if path.is_dir() {
+                    out.push((proj.slug, path));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn render_workflow_rules_body(
+    wf: &WorkflowConfig,
+    bound_project_paths: &[(String, PathBuf)],
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push(format!("## Work Flow 编排工作流：{}", wf.name.trim()));
+    lines.push(String::new());
+    lines.push(format!("- 工作流 ID：`{}`", wf.id));
+    if !wf.description.trim().is_empty() {
+        lines.push(format!("- 说明：{}", wf.description.trim()));
+    }
+    if !bound_project_paths.is_empty() {
+        let slugs: Vec<String> = bound_project_paths
+            .iter()
+            .map(|(slug, _)| format!("`{slug}`"))
+            .collect();
+        lines.push(format!("- 已绑定项目：{}", slugs.join(", ")));
+    }
+
+    lines.push(String::new());
+    lines.push("### 规划者（主控）".to_string());
+    let p_model = if wf.planner.model_id.trim().is_empty() {
+        "默认模型"
+    } else {
+        wf.planner.model_id.trim()
+    };
+    let p_effort = if wf.planner.reasoning_effort.trim().is_empty() {
+        "默认"
+    } else {
+        wf.planner.reasoning_effort.trim()
+    };
+    lines.push(format!(
+        "- 客户端：`{}` | 模型：`{}` | 思考深度：`{}`",
+        wf.planner.client_id, p_model, p_effort
+    ));
+    if !wf.planner.custom_params.trim().is_empty() {
+        lines.push(format!("- 参数：`{}`", wf.planner.custom_params.trim()));
+    }
+    if !wf.planner.responsibility.trim().is_empty() {
+        lines.push(format!("- 职责：{}", wf.planner.responsibility.trim()));
+    }
+
+    lines.push(String::new());
+    lines.push("### 子代理列表".to_string());
+    if wf.subagents.is_empty() {
+        lines.push("- （暂无独立子代理）".to_string());
+    } else {
+        for sub in &wf.subagents {
+            let mode_tag = if sub.is_readonly {
+                "[只读检查 — 不改代码]"
+            } else {
+                "[可写实施]"
+            };
+            let s_model = if sub.model_id.trim().is_empty() {
+                "默认模型"
+            } else {
+                sub.model_id.trim()
+            };
+            let s_effort = if sub.reasoning_effort.trim().is_empty() {
+                "默认"
+            } else {
+                sub.reasoning_effort.trim()
+            };
+            lines.push(format!(
+                "{}. **{}** {} | `{}` / `{}` / `{}`",
+                sub.sort_order, sub.name, mode_tag, sub.client_id, s_model, s_effort
+            ));
+            if !sub.custom_params.trim().is_empty() {
+                lines.push(format!("   - 参数：`{}`", sub.custom_params.trim()));
+            }
+            if !sub.responsibility.trim().is_empty() {
+                lines.push(format!("   - 职责：{}", sub.responsibility.trim()));
+            }
+        }
+    }
+
+    if !wf.execution_rules.trim().is_empty() {
+        lines.push(String::new());
+        lines.push("### 核心执行规则".to_string());
+        lines.push(wf.execution_rules.trim().to_string());
+    }
+
+    lines.push(String::new());
+    lines.push("### MCP 工作流工具".to_string());
+    lines.push("- 开始项目工作前可调用 `workflow_get_for_project` 或 `workflow_get` 读取完整分工与验收规范；交付收尾调用 `handoff_update`。".to_string());
+
+    lines.join("\n")
+}
+
+fn resolve_workflow_project_slugs(
+    conn: &Connection,
+    stale_days: u32,
+    workflows: &[WorkflowConfig],
+) -> HashMap<String, String> {
+    let mut slugs = HashMap::new();
+    for wf in workflows {
+        for pid in &wf.bound_project_ids {
+            if slugs.contains_key(pid) {
+                continue;
+            }
+            if let Ok(proj) = get_project_by_id(conn, stale_days, pid) {
+                slugs.insert(pid.clone(), proj.slug);
+            }
+        }
+    }
+    slugs
+}
+
+fn yaml_double_quoted(raw: &str, max_chars: usize) -> String {
+    let single_line = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let truncated = if single_line.chars().count() > max_chars {
+        let mut s: String = single_line
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect();
+        s.push('…');
+        s
+    } else {
+        single_line
+    };
+    let escaped = truncated.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn md_table_cell(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('|', "\\|")
+}
+
+fn format_bound_projects_summary(
+    wf: &WorkflowConfig,
+    project_slug_map: &HashMap<String, String>,
+) -> String {
+    if wf.bound_project_ids.is_empty() {
+        return "通用 / 未绑定特定项目".to_string();
+    }
+    let labels: Vec<String> = wf
+        .bound_project_ids
+        .iter()
+        .map(|pid| {
+            let slug = project_slug_map
+                .get(pid)
+                .map(String::as_str)
+                .unwrap_or(pid.as_str());
+            format!("`{slug}`")
+        })
+        .collect();
+    labels.join(", ")
+}
+
+fn render_unified_workflow_command(
+    all_workflows: &[WorkflowConfig],
+    project_slug_map: &HashMap<String, String>,
+    format: SlashCommandFormat,
+) -> String {
+    let desc = "按当前项目自动匹配并启动 Work Flow 多代理编排工作流（支持 /workflow [工作流名] [任务]；MCP 优先，离线自动降级）。";
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("---".to_string());
+    if format == SlashCommandFormat::SkillMarkdown {
+        lines.push("name: workflow".to_string());
+    }
+    lines.push(format!("description: {}", yaml_double_quoted(desc, 180)));
+    lines.push("---".to_string());
+    lines.push(String::new());
+    lines.push("# Work Flow 统一工作流入口（/workflow）".to_string());
+    lines.push(String::new());
+    lines.push("当用户触发 `/workflow`（或要求按 Work Flow 工作流执行当前项目任务）时，必须严格按以下步骤调度并执行：".to_string());
+    lines.push(String::new());
+
+    if format == SlashCommandFormat::ClaudeCommandMarkdown {
+        lines.push("## 用户附带参数".to_string());
+        lines.push("$ARGUMENTS".to_string());
+        lines.push(String::new());
+        lines.push("- 如果 `$ARGUMENTS` 中明确指定了工作流名称、命令别名（如 `wf-...`）或工作流 ID，优先匹配该工作流；其余文本作为本次要执行的任务目标。".to_string());
+        lines.push(String::new());
+    } else {
+        lines.push("## 用户输入识别".to_string());
+        lines.push("- 检查用户本条消息是否点名了某个工作流名称、命令别名（如 `wf-...`）或工作流 ID；如有则直接匹配该工作流，其余文本作为本次任务目标。".to_string());
+        lines.push(String::new());
+    }
+
+    lines.push("## 第一步：优先通过 Work Flow MCP 获取最新工作流".to_string());
+    lines.push("1. 如果当前客户端已连接 Work Flow MCP，请先调用 `workflow_get_for_project`（传入当前工作区路径 `project_path` 或项目 slug）查询当前项目绑定的工作流；若需要查看全部工作流，调用 `workflow_list`。".to_string());
+    lines.push("2. 如果当前项目绑定了多个工作流，且用户没有在提示词中指定具体工作流：先清晰列出所有已绑定工作流的名称、对应快捷命令（`/wf-...`）和简短说明，向用户确认要使用哪一个后再开始执行；如果用户已点名某个工作流，则直接匹配执行。".to_string());
+    lines.push(
+        "3. 如果当前项目只绑定了 1 个工作流，或仅返回默认工作流，直接采用该工作流。".to_string(),
+    );
+    lines.push(String::new());
+
+    lines.push("## 第二步：MCP 不可用时的本地兜底工作流清单".to_string());
+    lines.push("若当前客户端未连接 Work Flow MCP（例如离线环境或纯文本客户端），请从下方已同步的工作流清单中按绑定项目或用户指定名称选择对应工作流（也可直接触发对应的专属快捷命令 `/wf-...`）：".to_string());
+    lines.push(String::new());
+    lines.push("| 快捷命令 | 工作流名称 | 工作流 ID | 规划者 | 子代理数 | 绑定项目 |".to_string());
+    lines.push("| --- | --- | --- | --- | --- | --- |".to_string());
+    for w in all_workflows {
+        let p_model = if w.planner.model_id.trim().is_empty() {
+            "默认模型"
+        } else {
+            w.planner.model_id.trim()
+        };
+        let readonly_count = w.subagents.iter().filter(|s| s.is_readonly).count();
+        let sub_summary = format!("{}（{} 只读）", w.subagents.len(), readonly_count);
+        let bound_summary = format_bound_projects_summary(w, project_slug_map);
+        lines.push(format!(
+            "| `/{}` | {} | `{}` | `{}` / `{}` | {} | {} |",
+            w.command_slug,
+            md_table_cell(&w.name),
+            w.id,
+            md_table_cell(&w.planner.client_id),
+            md_table_cell(p_model),
+            sub_summary,
+            md_table_cell(&bound_summary),
+        ));
+    }
+
+    lines.push(String::new());
+    lines.push("## 第三步：严格按工作流分工与验收规则执行".to_string());
+    lines.push("1. **规划者（主控）统筹**：先拆解任务、明确验收标准与变更范围，再按工作流定义的顺序协调各子代理。".to_string());
+    lines.push("2. **可写实施与只读复核分离**：标明「只读检查」的子代理严禁修改代码，仅以独立视角审计问题；发现问题退回可写实施者修复并再次复核。".to_string());
+    lines.push("3. **真实证据验证与交付**：交付前必须实际运行构建与测试命令并附上真实结果，严禁臆测通过；任务完成后若 MCP 可用，调用 `handoff_update` 回写项目交接摘要。".to_string());
+    lines.push(String::new());
+
+    lines.join("\n")
+}
+
+fn render_single_workflow_command(
+    wf: &WorkflowConfig,
+    project_slug_map: &HashMap<String, String>,
+    format: SlashCommandFormat,
+) -> String {
+    let raw_desc = if wf.description.trim().is_empty() {
+        format!(
+            "直接按 Work Flow 工作流「{}」执行当前任务（/{}）。",
+            wf.name.trim(),
+            wf.command_slug
+        )
+    } else {
+        format!(
+            "直接按 Work Flow 工作流「{}」（/{}）执行：{}",
+            wf.name.trim(),
+            wf.command_slug,
+            wf.description.trim()
+        )
+    };
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("---".to_string());
+    if format == SlashCommandFormat::SkillMarkdown {
+        lines.push(format!("name: {}", wf.command_slug));
+    }
+    lines.push(format!(
+        "description: {}",
+        yaml_double_quoted(&raw_desc, 180)
+    ));
+    lines.push("---".to_string());
+    lines.push(String::new());
+    lines.push(format!(
+        "# Work Flow 专属工作流：/{} — {}",
+        wf.command_slug,
+        wf.name.trim()
+    ));
+    lines.push(String::new());
+    lines.push(format!("- 工作流 ID：`{}`", wf.id));
+    lines.push(format!("- 快捷命令：`/{}`", wf.command_slug));
+    if !wf.description.trim().is_empty() {
+        lines.push(format!("- 工作流说明：{}", wf.description.trim()));
+    }
+    lines.push(format!(
+        "- 绑定项目：{}",
+        format_bound_projects_summary(wf, project_slug_map)
+    ));
+    lines.push(String::new());
+
+    if format == SlashCommandFormat::ClaudeCommandMarkdown {
+        lines.push("## 本次任务输入".to_string());
+        lines.push("$ARGUMENTS".to_string());
+        lines.push(String::new());
+        lines.push(
+            "> 若上方任务输入为空，请先向用户确认具体任务目标，再严格按本工作流启动执行。"
+                .to_string(),
+        );
+        lines.push(String::new());
+    }
+
+    lines.push("## 启动前同步最新配置（推荐）".to_string());
+    lines.push(format!(
+        "1. 若当前客户端已连接 Work Flow MCP，请先调用 `workflow_get(workflow_id: \"{}\")` 获取本工作流的最新配置；同时可按当前工作区调用 `get_project_context` 读取项目上下文。",
+        wf.id
+    ));
+    lines.push("2. 若 MCP 不可用，直接严格遵循下方已同步的完整工作流快照执行。".to_string());
+    lines.push(String::new());
+
+    lines.push("## 规划者（主控）".to_string());
+    let p_model = if wf.planner.model_id.trim().is_empty() {
+        "默认模型"
+    } else {
+        wf.planner.model_id.trim()
+    };
+    let p_effort = if wf.planner.reasoning_effort.trim().is_empty() {
+        "默认"
+    } else {
+        wf.planner.reasoning_effort.trim()
+    };
+    lines.push(format!(
+        "- 客户端：`{}` | 模型：`{}` | 思考深度：`{}`",
+        wf.planner.client_id, p_model, p_effort
+    ));
+    if !wf.planner.custom_params.trim().is_empty() {
+        lines.push(format!("- 参数：`{}`", wf.planner.custom_params.trim()));
+    }
+    if !wf.planner.responsibility.trim().is_empty() {
+        lines.push(format!("- 职责：{}", wf.planner.responsibility.trim()));
+    }
+
+    lines.push(String::new());
+    lines.push("## 子代理分工（按顺序）".to_string());
+    if wf.subagents.is_empty() {
+        lines.push("- （当前未配置独立子代理，由规划者直接统筹执行）".to_string());
+    } else {
+        for sub in &wf.subagents {
+            let mode_tag = if sub.is_readonly {
+                "[只读检查 — 严禁修改代码]"
+            } else {
+                "[可写实施]"
+            };
+            let s_model = if sub.model_id.trim().is_empty() {
+                "默认模型"
+            } else {
+                sub.model_id.trim()
+            };
+            let s_effort = if sub.reasoning_effort.trim().is_empty() {
+                "默认"
+            } else {
+                sub.reasoning_effort.trim()
+            };
+            lines.push(format!(
+                "{}. **{}** {} | `{}` / `{}` / `{}`",
+                sub.sort_order, sub.name, mode_tag, sub.client_id, s_model, s_effort
+            ));
+            if !sub.custom_params.trim().is_empty() {
+                lines.push(format!("   - 参数：`{}`", sub.custom_params.trim()));
+            }
+            if !sub.responsibility.trim().is_empty() {
+                lines.push(format!("   - 职责：{}", sub.responsibility.trim()));
+            }
+        }
+    }
+
+    if !wf.execution_rules.trim().is_empty() {
+        lines.push(String::new());
+        lines.push("## 核心执行与验收规则".to_string());
+        lines.push(wf.execution_rules.trim().to_string());
+    }
+
+    lines.push(String::new());
+    lines.push("## 交付与验证约束".to_string());
+    lines.push(
+        "- 严格遵守规划者统筹、可写实施与只读复核分离原则；所有只读检查子代理严禁直接改动代码。"
+            .to_string(),
+    );
+    lines.push("- 交付前必须附上实际运行的构建/测试命令及真实输出；完成后如 MCP 可用，调用 `handoff_update` 回写进展。".to_string());
+    lines.push(String::new());
+
+    lines.join("\n")
+}
+
+fn build_skill_slash_specs(
+    skills_root: &Path,
+    all_workflows: &[WorkflowConfig],
+    project_slug_map: &HashMap<String, String>,
+) -> Vec<SlashCommandTargetSpec> {
+    let mut specs = Vec::with_capacity(1 + all_workflows.len());
+    specs.push(SlashCommandTargetSpec {
+        command_name: "/workflow".to_string(),
+        target_path: skills_root.join("workflow").join("SKILL.md"),
+        format: SlashCommandFormat::SkillMarkdown,
+        content: render_unified_workflow_command(
+            all_workflows,
+            project_slug_map,
+            SlashCommandFormat::SkillMarkdown,
+        ),
+    });
+    for wf in all_workflows {
+        specs.push(SlashCommandTargetSpec {
+            command_name: format!("/{}", wf.command_slug),
+            target_path: skills_root.join(&wf.command_slug).join("SKILL.md"),
+            format: SlashCommandFormat::SkillMarkdown,
+            content: render_single_workflow_command(
+                wf,
+                project_slug_map,
+                SlashCommandFormat::SkillMarkdown,
+            ),
+        });
+    }
+    specs
+}
+
+fn build_claude_slash_specs(
+    commands_root: &Path,
+    all_workflows: &[WorkflowConfig],
+    project_slug_map: &HashMap<String, String>,
+) -> Vec<SlashCommandTargetSpec> {
+    let mut specs = Vec::with_capacity(1 + all_workflows.len());
+    specs.push(SlashCommandTargetSpec {
+        command_name: "/workflow".to_string(),
+        target_path: commands_root.join("workflow.md"),
+        format: SlashCommandFormat::ClaudeCommandMarkdown,
+        content: render_unified_workflow_command(
+            all_workflows,
+            project_slug_map,
+            SlashCommandFormat::ClaudeCommandMarkdown,
+        ),
+    });
+    for wf in all_workflows {
+        specs.push(SlashCommandTargetSpec {
+            command_name: format!("/{}", wf.command_slug),
+            target_path: commands_root.join(format!("{}.md", wf.command_slug)),
+            format: SlashCommandFormat::ClaudeCommandMarkdown,
+            content: render_single_workflow_command(
+                wf,
+                project_slug_map,
+                SlashCommandFormat::ClaudeCommandMarkdown,
+            ),
+        });
+    }
+    specs
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_client_targets(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    client_id: &str,
+    bound_project_paths: &[(String, PathBuf)],
+    all_workflows: &[WorkflowConfig],
+    project_slug_map: &HashMap<String, String>,
+    register_mcp: bool,
+) -> WpResult<(
+    Vec<RuleTargetSpec>,
+    Option<McpTargetSpec>,
+    Vec<SlashCommandTargetSpec>,
+)> {
+    let lower = client_id.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "antigravity" => {
+            let gemini_root = roots.gemini_root.as_ref().ok_or_else(|| {
+                WpError::Config("gemini_root is not configured for Antigravity".to_string())
+            })?;
+            let mut rules = vec![RuleTargetSpec {
+                target_path: gemini_root.join("GEMINI.md"),
+                format: RuleSyncFormat::MarkdownManaged,
+            }];
+            for (_, proj_dir) in bound_project_paths {
+                rules.push(RuleTargetSpec {
+                    target_path: proj_dir
+                        .join(".agent")
+                        .join("rules")
+                        .join("work-platform.md"),
+                    format: RuleSyncFormat::MarkdownManaged,
+                });
+            }
+            let mcp = if register_mcp {
+                Some(McpTargetSpec {
+                    target_path: gemini_root.join("config").join("mcp_config.json"),
+                    format: WorkflowMcpFormat::Json,
+                })
+            } else {
+                None
+            };
+            let slash_specs = build_skill_slash_specs(
+                &gemini_root.join("config").join("skills"),
+                all_workflows,
+                project_slug_map,
+            );
+            Ok((rules, mcp, slash_specs))
+        }
+        "codex" => {
+            let codex_home = roots.codex_home.as_ref().ok_or_else(|| {
+                WpError::Config("codex_home is not configured for Codex".to_string())
+            })?;
+            let rules = vec![RuleTargetSpec {
+                target_path: codex_home.join("AGENTS.md"),
+                format: RuleSyncFormat::MarkdownManaged,
+            }];
+            let mcp = if register_mcp {
+                Some(McpTargetSpec {
+                    target_path: codex_home.join("config.toml"),
+                    format: WorkflowMcpFormat::Toml,
+                })
+            } else {
+                None
+            };
+            let slash_specs = build_skill_slash_specs(
+                &codex_home.join("skills"),
+                all_workflows,
+                project_slug_map,
+            );
+            Ok((rules, mcp, slash_specs))
+        }
+        "claude" => {
+            let claude_home = roots.claude_home.as_ref().ok_or_else(|| {
+                WpError::Config("claude_home is not configured for Claude Code".to_string())
+            })?;
+            let rules = vec![RuleTargetSpec {
+                target_path: claude_home.join("CLAUDE.md"),
+                format: RuleSyncFormat::MarkdownManaged,
+            }];
+            let mcp = if register_mcp {
+                let json_path = roots.claude_json_path.as_ref().ok_or_else(|| {
+                    WpError::Config(
+                        "claude_json_path is not configured for Claude Code MCP".to_string(),
+                    )
+                })?;
+                Some(McpTargetSpec {
+                    target_path: json_path.clone(),
+                    format: WorkflowMcpFormat::Json,
+                })
+            } else {
+                None
+            };
+            let slash_specs = build_claude_slash_specs(
+                &claude_home.join("commands"),
+                all_workflows,
+                project_slug_map,
+            );
+            Ok((rules, mcp, slash_specs))
+        }
+        "t3" => {
+            let t3_root = effective_t3_root(data_root, roots);
+            let rules = vec![RuleTargetSpec {
+                target_path: t3_root.join("work-platform-rules.md"),
+                format: RuleSyncFormat::MarkdownManaged,
+            }];
+            let slash_specs =
+                build_skill_slash_specs(&t3_root.join("skills"), all_workflows, project_slug_map);
+            Ok((rules, None, slash_specs))
+        }
+        "cindy" => {
+            let cindy_home = roots.cindy_home.as_ref().ok_or_else(|| {
+                WpError::Config("cindy_home is not configured for Cindy".to_string())
+            })?;
+            let rules = vec![RuleTargetSpec {
+                target_path: cindy_home.join("AGENTS.md"),
+                format: RuleSyncFormat::MarkdownManaged,
+            }];
+            let mcp = if register_mcp {
+                Some(McpTargetSpec {
+                    target_path: cindy_home.join("config.toml"),
+                    format: WorkflowMcpFormat::Toml,
+                })
+            } else {
+                None
+            };
+            let slash_specs = build_skill_slash_specs(
+                &cindy_home.join("skills"),
+                all_workflows,
+                project_slug_map,
+            );
+            Ok((rules, mcp, slash_specs))
+        }
+        "cindy_global" => {
+            let cindy_global = roots.cindy_global_home.as_ref().ok_or_else(|| {
+                WpError::Config("cindy_global_home is not configured for CindyGlobal".to_string())
+            })?;
+            let rules = vec![RuleTargetSpec {
+                target_path: cindy_global.join("AGENTS.md"),
+                format: RuleSyncFormat::MarkdownManaged,
+            }];
+            let mcp = if register_mcp {
+                Some(McpTargetSpec {
+                    target_path: cindy_global.join("config.toml"),
+                    format: WorkflowMcpFormat::Toml,
+                })
+            } else {
+                None
+            };
+            let slash_specs = build_skill_slash_specs(
+                &cindy_global.join("skills"),
+                all_workflows,
+                project_slug_map,
+            );
+            Ok((rules, mcp, slash_specs))
+        }
+        _ => {
+            let custom = get_custom_client(conn, &lower)
+                .or_else(|_| get_custom_client(conn, client_id.trim()))?;
+            let mut rules = Vec::new();
+            if !custom.rule_file_path.trim().is_empty() {
+                let rule_path = resolve_custom_target_path(
+                    &custom.rule_file_path,
+                    roots.use_system_defaults,
+                    "rule_file_path",
+                )?;
+                let format = if custom.rule_format == "dedicated_file" {
+                    RuleSyncFormat::DedicatedFile
+                } else {
+                    RuleSyncFormat::MarkdownManaged
+                };
+                rules.push(RuleTargetSpec {
+                    target_path: rule_path,
+                    format,
+                });
+            }
+
+            let mcp = if register_mcp {
+                if let Some(ref raw_mcp_path) = custom.mcp_config_path {
+                    let mcp_path = resolve_custom_target_path(
+                        raw_mcp_path,
+                        roots.use_system_defaults,
+                        "mcp_config_path",
+                    )?;
+                    let fmt = match custom.mcp_config_format.as_deref() {
+                        Some("toml_mcp_servers") => WorkflowMcpFormat::Toml,
+                        _ => WorkflowMcpFormat::Json,
+                    };
+                    Some(McpTargetSpec {
+                        target_path: mcp_path,
+                        format: fmt,
+                    })
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if rules.is_empty() && mcp.is_none() {
+                return Err(WpError::Validation(format!(
+                    "custom client '{}' has neither rule_file_path nor mcp_config_path configured",
+                    custom.id
+                )));
+            }
+            Ok((rules, mcp, Vec::new()))
+        }
+    }
+}
+
+fn resolve_custom_target_path(
+    raw: &str,
+    use_system_defaults: bool,
+    field: &str,
+) -> WpResult<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(WpError::Validation(format!("{field} cannot be empty")));
+    }
+
+    let expanded = if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        if rest.trim().is_empty()
+            || Path::new(rest).has_root()
+            || Path::new(rest).components().any(|c| {
+                matches!(
+                    c,
+                    Component::Prefix(_) | Component::RootDir | Component::ParentDir
+                )
+            })
+        {
+            return Err(WpError::PathSafety(format!(
+                "{field} has invalid home-relative path: '{trimmed}'"
+            )));
+        }
+        if !use_system_defaults {
+            return Err(WpError::Config(format!(
+                "cannot expand '~/' in {field} when use_system_defaults is false"
+            )));
+        }
+        let home = system_home_dir().ok_or_else(|| {
+            WpError::Config(format!(
+                "cannot resolve system home directory for {field} '{trimmed}'"
+            ))
+        })?;
+        home.join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+
+    if !expanded.is_absolute() {
+        return Err(WpError::PathSafety(format!(
+            "{field} must be an absolute path or '~/...': '{trimmed}'"
+        )));
+    }
+    if expanded
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(WpError::PathSafety(format!(
+            "{field} cannot contain '..' traversal: '{trimmed}'"
+        )));
+    }
+    if is_protected_xdt_path(&expanded) {
+        return Err(WpError::PathSafety(format!(
+            "refusing to target protected file '{}'",
+            expanded.display()
+        )));
+    }
+    Ok(expanded)
+}
+
+fn validate_writable_target(target_path: &Path, kind_label: &str) -> WpResult<()> {
+    if is_protected_xdt_path(target_path) {
+        return Err(WpError::PathSafety(format!(
+            "refusing to modify protected file '{}'",
+            target_path.display()
+        )));
+    }
+    if let Some(parent) = target_path.parent() {
+        if path_or_ancestor_is_non_dir(parent) {
+            return Err(WpError::Validation(format!(
+                "{kind_label} target parent '{}' points to an existing non-directory path",
+                parent.display()
+            )));
+        }
+    }
+    if let Ok(smeta) = std::fs::symlink_metadata(target_path) {
+        let target_meta = std::fs::metadata(target_path);
+        if smeta.is_dir() || target_meta.as_ref().is_ok_and(|m| m.is_dir()) {
+            return Err(WpError::Validation(format!(
+                "{kind_label} target '{}' exists and is a directory",
+                target_path.display()
+            )));
+        }
+        if target_meta.is_err() {
+            return Err(WpError::Validation(format!(
+                "{kind_label} target '{}' is a dangling symlink or reparse point",
+                target_path.display()
+            )));
+        }
+        if is_reparse_or_symlink(&smeta) {
+            return Err(WpError::PathSafety(format!(
+                "{kind_label} target '{}' cannot be a symlink or reparse point",
+                target_path.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn read_existing_bytes(target_path: &Path) -> WpResult<Option<Vec<u8>>> {
+    match std::fs::symlink_metadata(target_path) {
+        Ok(smeta) => {
+            if is_reparse_or_symlink(&smeta) {
+                return Err(WpError::PathSafety(format!(
+                    "sync target '{}' cannot be a symlink or reparse point",
+                    target_path.display()
+                )));
+            }
+            Ok(Some(std::fs::read(target_path)?))
+        }
+        Err(err)
+            if err.kind() == std::io::ErrorKind::NotFound
+                || target_path
+                    .parent()
+                    .is_some_and(path_or_ancestor_is_non_dir) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(err.into()),
+    }
+}

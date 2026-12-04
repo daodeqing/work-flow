@@ -12,19 +12,29 @@ pub mod context;
 #[cfg(feature = "full")]
 pub mod db;
 #[cfg(feature = "full")]
+pub mod friction;
+#[cfg(feature = "full")]
 pub mod git;
 #[cfg(feature = "full")]
 pub mod github;
+#[cfg(feature = "full")]
+pub mod habits;
 #[cfg(feature = "full")]
 pub mod handoffs;
 #[cfg(feature = "full")]
 pub mod ideas;
 #[cfg(feature = "full")]
+pub mod instruction_audit;
+#[cfg(feature = "full")]
 pub mod instructions;
 #[cfg(feature = "full")]
 pub mod knowledge;
 #[cfg(feature = "full")]
+pub mod mcp_inventory;
+#[cfg(feature = "full")]
 pub mod progress;
+#[cfg(feature = "full")]
+pub mod project_advisor;
 #[cfg(feature = "full")]
 pub mod project_discovery;
 #[cfg(feature = "full")]
@@ -34,11 +44,17 @@ pub mod prompts;
 #[cfg(feature = "full")]
 pub mod relay_sync;
 #[cfg(feature = "full")]
+pub mod retro;
+#[cfg(feature = "full")]
 pub mod review;
+#[cfg(feature = "full")]
+pub mod rule_resolver;
 #[cfg(feature = "full")]
 pub mod search;
 #[cfg(feature = "full")]
 pub mod sessions;
+#[cfg(feature = "full")]
+pub mod skill_intel;
 #[cfg(feature = "full")]
 pub mod skill_workbench;
 #[cfg(feature = "full")]
@@ -47,6 +63,10 @@ pub mod skills;
 pub mod sync;
 #[cfg(feature = "full")]
 pub mod usage;
+#[cfg(feature = "full")]
+pub mod verifications;
+#[cfg(feature = "full")]
+pub mod workflows;
 #[cfg(feature = "full")]
 pub mod workspace;
 
@@ -267,8 +287,14 @@ mod core_facade {
 
         pub fn prepare_relay_sync_request(&self) -> WpResult<RelaySyncRequest> {
             let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
             let conn = self.conn()?;
-            crate::relay_sync::prepare_relay_sync_request(&conn, &self.data_root, cfg.stale_days)
+            crate::relay_sync::prepare_relay_sync_request_with_roots(
+                &conn,
+                &self.data_root,
+                &resolved,
+                cfg.stale_days,
+            )
         }
 
         pub fn apply_relay_sync_response(
@@ -728,6 +754,40 @@ mod core_facade {
             )
         }
 
+        pub fn list_skill_backups(
+            &self,
+            slug: &str,
+        ) -> WpResult<Vec<crate::dto::workbench::SkillBackupItemDto>> {
+            crate::skill_workbench::list_skill_backups(&self.data_root, slug)
+        }
+
+        pub fn diff_skill_backup(
+            &self,
+            slug: &str,
+            backup_id: &str,
+            client: Option<ClientSource>,
+        ) -> WpResult<crate::dto::workbench::SkillBackupDiffResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            crate::skill_workbench::diff_skill_backup(
+                &self.data_root,
+                &resolved,
+                slug,
+                backup_id,
+                client,
+            )
+        }
+
+        pub fn restore_skill_backup(
+            &self,
+            slug: &str,
+            req: crate::dto::workbench::RestoreSkillBackupRequest,
+        ) -> WpResult<crate::dto::workbench::RestoreSkillBackupResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            crate::skill_workbench::restore_skill_backup(&self.data_root, &resolved, slug, req)
+        }
+
         pub fn get_instructions_overview(&self) -> WpResult<InstructionsOverviewResponse> {
             let cfg = self.config()?;
             let resolved = self.effective_client_roots(&cfg);
@@ -899,7 +959,7 @@ mod core_facade {
 
         pub fn sync_rollback(&self, req: SyncRollbackRequest) -> WpResult<SyncRollbackResponse> {
             let conn = self.conn()?;
-            crate::sync::sync_rollback(&conn, req)
+            crate::sync::sync_rollback_locked(&conn, &self.data_root, req)
         }
 
         // --- Safe MCP Registration / Rollback (F11) ---
@@ -923,7 +983,7 @@ mod core_facade {
 
         pub fn mcp_rollback(&self, req: SyncRollbackRequest) -> WpResult<SyncRollbackResponse> {
             let conn = self.conn()?;
-            crate::sync::mcp::mcp_rollback(&conn, req)
+            crate::sync::mcp::mcp_rollback_locked(&conn, &self.data_root, req)
         }
 
         // --- Read-Only Session Log Indexer & Search (F17) ---
@@ -1036,6 +1096,48 @@ mod core_facade {
             crate::progress::delete_project_milestone(&conn, milestone_id)
         }
 
+        pub fn list_project_verifications(
+            &self,
+            project_id_or_slug: &str,
+            limit_commits: Option<usize>,
+        ) -> WpResult<crate::dto::progress::ProjectVerificationsResponse> {
+            let conn = self.conn()?;
+            crate::verifications::list_project_verifications(
+                &conn,
+                project_id_or_slug,
+                limit_commits,
+            )
+        }
+
+        pub fn record_commit_verification(
+            &self,
+            project_id_or_slug: &str,
+            req: crate::dto::progress::RecordVerificationRequest,
+        ) -> WpResult<crate::dto::progress::CommitVerificationDto> {
+            let conn = self.conn()?;
+            crate::verifications::record_commit_verification(&conn, project_id_or_slug, req)
+        }
+
+        pub fn mcp_record_verification(
+            &self,
+            input: crate::dto::mcp::RecordVerificationInput,
+        ) -> WpResult<crate::dto::progress::CommitVerificationDto> {
+            let req = crate::dto::progress::RecordVerificationRequest {
+                commit_sha: input.commit_sha,
+                branch: input.branch,
+                check_kind: input.check_kind,
+                status: input.status,
+                label: input.label,
+                command: input.command,
+                exit_code: input.exit_code,
+                summary: input.summary,
+                log_excerpt: input.log_excerpt,
+                source: Some("mcp".to_string()),
+                external_url: None,
+            };
+            self.record_commit_verification(&input.project_slug_or_path, req)
+        }
+
         pub fn apply_milestone_template(
             &self,
             project_id_or_slug: &str,
@@ -1071,9 +1173,24 @@ mod core_facade {
             window_days: Option<u32>,
             limit: Option<usize>,
         ) -> WpResult<GlobalShippedPulseDto> {
+            self.get_global_shipped_pulse_with_refresh(window_days, limit, false)
+        }
+
+        pub fn get_global_shipped_pulse_with_refresh(
+            &self,
+            window_days: Option<u32>,
+            limit: Option<usize>,
+            force_refresh: bool,
+        ) -> WpResult<GlobalShippedPulseDto> {
             let cfg = self.config()?;
             let conn = self.conn()?;
-            crate::progress::get_global_shipped_pulse(&conn, cfg.stale_days, window_days, limit)
+            crate::progress::get_global_shipped_pulse_with_refresh(
+                &conn,
+                cfg.stale_days,
+                window_days,
+                limit,
+                force_refresh,
+            )
         }
 
         // --- GitHub Integration ---
@@ -1153,6 +1270,704 @@ mod core_facade {
             let resolved = self.effective_client_roots(&cfg);
             let conn = self.conn()?;
             crate::project_discovery::sync_tracked_projects_activity(&conn, &resolved)
+        }
+
+        // --- Workflow Intelligence, Skill Reputation, Instructions Audit & Read-Only AI Advisor ---
+        pub fn get_workflow_habits(
+            &self,
+            window_days: Option<u32>,
+        ) -> WpResult<crate::dto::intelligence::WorkflowHabitsDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::habits::compute_workflow_habits(
+                &conn,
+                &self.data_root,
+                &resolved,
+                cfg.stale_days,
+                window_days.unwrap_or(30),
+            )
+        }
+
+        pub fn list_project_hover_tags(
+            &self,
+        ) -> WpResult<std::collections::BTreeMap<String, crate::habits::ProjectHoverTagDto>>
+        {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::habits::list_project_hover_tags(&conn, cfg.stale_days)
+        }
+
+        pub fn list_experience_cards(
+            &self,
+            include_dismissed: bool,
+        ) -> WpResult<Vec<crate::dto::intelligence::HabitExperienceCardDto>> {
+            let conn = self.conn()?;
+            crate::habits::list_experience_cards(&conn, include_dismissed)
+        }
+
+        pub fn upsert_experience_card(
+            &self,
+            req: crate::dto::intelligence::UpsertExperienceCardRequest,
+        ) -> WpResult<crate::dto::intelligence::HabitExperienceCardDto> {
+            let conn = self.conn()?;
+            crate::habits::upsert_experience_card(&conn, req)
+        }
+
+        pub fn patch_experience_card(
+            &self,
+            id: &str,
+            req: crate::dto::intelligence::PatchExperienceCardRequest,
+        ) -> WpResult<crate::dto::intelligence::HabitExperienceCardDto> {
+            let conn = self.conn()?;
+            crate::habits::patch_experience_card(&conn, id, req)
+        }
+
+        pub fn delete_experience_card(&self, id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::habits::delete_experience_card(&conn, id)
+        }
+
+        pub fn list_work_modes(
+            &self,
+        ) -> WpResult<Vec<crate::dto::intelligence::WorkModeProfileDto>> {
+            let conn = self.conn()?;
+            crate::habits::list_work_modes(&conn)
+        }
+
+        pub fn upsert_work_mode(
+            &self,
+            req: crate::dto::intelligence::UpsertWorkModeRequest,
+        ) -> WpResult<crate::dto::intelligence::WorkModeProfileDto> {
+            let conn = self.conn()?;
+            crate::habits::upsert_work_mode(&conn, req)
+        }
+
+        pub fn activate_work_mode(
+            &self,
+            id: &str,
+        ) -> WpResult<crate::dto::intelligence::WorkModeProfileDto> {
+            let conn = self.conn()?;
+            crate::habits::activate_work_mode(&conn, id)
+        }
+
+        pub fn delete_work_mode(&self, id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::habits::delete_work_mode(&conn, id)
+        }
+
+        pub fn upsert_session_feedback(
+            &self,
+            session_id: &str,
+            req: crate::dto::intelligence::UpsertSessionFeedbackRequest,
+        ) -> WpResult<crate::dto::intelligence::SessionFeedbackTagDto> {
+            let conn = self.conn()?;
+            crate::habits::upsert_session_feedback(&conn, session_id, req)
+        }
+
+        pub fn list_session_resume_groups(
+            &self,
+            limit: Option<usize>,
+        ) -> WpResult<Vec<crate::dto::intelligence::SessionResumeGroupDto>> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::habits::list_session_resume_groups(&conn, cfg.stale_days, limit.unwrap_or(50))
+        }
+
+        pub fn get_skill_audit_overview(
+            &self,
+        ) -> WpResult<crate::dto::intelligence::SkillAuditOverviewDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::skill_intel::compute_skill_audit_overview(&conn, &self.data_root, &resolved)
+        }
+
+        pub fn get_skill_reputation_cache(
+            &self,
+            slug: &str,
+        ) -> WpResult<Option<crate::dto::intelligence::SkillReputationDto>> {
+            let conn = self.conn()?;
+            crate::skill_intel::get_skill_reputation_cache(&conn, slug)
+        }
+
+        pub fn save_skill_reputation_cache(
+            &self,
+            slug: &str,
+            rep: &crate::dto::intelligence::SkillReputationDto,
+        ) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::skill_intel::save_skill_reputation_cache(&conn, slug, rep)
+        }
+
+        pub fn upsert_skill_user_review(
+            &self,
+            slug: &str,
+            req: crate::dto::intelligence::UpsertSkillReviewRequest,
+        ) -> WpResult<crate::dto::intelligence::SkillUserReviewDto> {
+            let conn = self.conn()?;
+            crate::skill_intel::upsert_skill_user_review(&conn, slug, req)
+        }
+
+        pub fn simulate_skill_trigger(
+            &self,
+            req: crate::dto::intelligence::SimulateSkillTriggerRequest,
+        ) -> WpResult<crate::dto::intelligence::SimulateSkillTriggerResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::skill_intel::simulate_skill_trigger(&conn, &self.data_root, &resolved, req)
+        }
+
+        pub fn resolve_effective_rules(
+            &self,
+            req: crate::dto::intelligence::ResolveEffectiveRulesRequest,
+        ) -> WpResult<crate::dto::intelligence::ResolveEffectiveRulesResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::rule_resolver::resolve_effective_rules(&conn, &resolved, req)
+        }
+
+        pub fn list_mcp_inventory(
+            &self,
+            project_id: Option<&str>,
+        ) -> WpResult<crate::dto::intelligence::McpInventoryResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::mcp_inventory::list_mcp_inventory(&conn, &resolved, project_id)
+        }
+
+        pub fn resolve_mcp_probe_target(
+            &self,
+            server_id: &str,
+            project_id: Option<&str>,
+        ) -> WpResult<Option<crate::mcp_inventory::McpProbeTarget>> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::mcp_inventory::resolve_mcp_probe_target(&conn, &resolved, server_id, project_id)
+        }
+
+        pub fn audit_instructions(
+            &self,
+        ) -> WpResult<crate::dto::intelligence::InstructionAuditOverviewDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::instruction_audit::audit_instructions(&conn, &self.data_root, &resolved)
+        }
+
+        pub fn create_config_snapshot(
+            &self,
+            req: crate::dto::intelligence::CreateConfigSnapshotRequest,
+        ) -> WpResult<crate::dto::intelligence::ConfigSnapshotDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::instruction_audit::create_config_snapshot(&conn, &self.data_root, &resolved, req)
+        }
+
+        pub fn list_config_snapshots(
+            &self,
+        ) -> WpResult<Vec<crate::dto::intelligence::ConfigSnapshotDto>> {
+            let conn = self.conn()?;
+            crate::instruction_audit::list_config_snapshots(&conn)
+        }
+
+        pub fn diff_config_snapshot(
+            &self,
+            snapshot_id: &str,
+        ) -> WpResult<crate::dto::intelligence::ConfigSnapshotDiffDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::instruction_audit::diff_config_snapshot(
+                &conn,
+                &self.data_root,
+                &resolved,
+                snapshot_id,
+            )
+        }
+
+        pub fn get_portfolio_brief(&self) -> WpResult<crate::dto::intelligence::PortfolioBriefDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::project_advisor::build_portfolio_brief(
+                &conn,
+                &self.data_root,
+                &resolved,
+                cfg.stale_days,
+            )
+        }
+
+        pub fn get_project_advisor_brief(
+            &self,
+            id_or_slug: &str,
+        ) -> WpResult<crate::dto::intelligence::ProjectAdvisorBriefDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::project_advisor::build_project_advisor_brief(
+                &conn,
+                &self.data_root,
+                &resolved,
+                cfg.stale_days,
+                id_or_slug,
+            )
+        }
+
+        pub fn list_project_worktrees(
+            &self,
+            id_or_slug: &str,
+        ) -> WpResult<Vec<crate::dto::intelligence::GitWorktreeItemDto>> {
+            let project = self.resolve_project(id_or_slug)?;
+            Ok(crate::project_advisor::inspect_git_worktrees(
+                project.local_path.as_deref(),
+            ))
+        }
+
+        pub fn build_advisor_context_bundle(
+            &self,
+            req: crate::dto::intelligence::BuildAdvisorContextRequest,
+        ) -> WpResult<crate::dto::intelligence::AdvisorContextBundleDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::project_advisor::build_advisor_context_bundle(
+                &conn,
+                &self.data_root,
+                &resolved,
+                cfg.stale_days,
+                req,
+            )
+        }
+
+        pub fn list_advisor_reports(
+            &self,
+            kind: Option<&str>,
+            limit: Option<usize>,
+        ) -> WpResult<Vec<crate::dto::intelligence::AdvisorReportDto>> {
+            let conn = self.conn()?;
+            crate::project_advisor::list_advisor_reports(&conn, kind, limit.unwrap_or(20))
+        }
+
+        pub fn create_advisor_report(
+            &self,
+            req: crate::dto::intelligence::CreateAdvisorReportRequest,
+        ) -> WpResult<crate::dto::intelligence::AdvisorReportDto> {
+            let conn = self.conn()?;
+            crate::project_advisor::create_advisor_report(&conn, req)
+        }
+
+        pub fn patch_advisor_report(
+            &self,
+            id: &str,
+            req: crate::dto::intelligence::PatchAdvisorReportRequest,
+        ) -> WpResult<crate::dto::intelligence::AdvisorReportDto> {
+            let conn = self.conn()?;
+            crate::project_advisor::patch_advisor_report(&conn, id, req)
+        }
+
+        pub fn delete_advisor_report(&self, id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::project_advisor::delete_advisor_report(&conn, id)
+        }
+
+        pub fn list_advisor_conversations(
+            &self,
+        ) -> WpResult<Vec<crate::dto::intelligence::AdvisorConversationDto>> {
+            let conn = self.conn()?;
+            crate::project_advisor::list_advisor_conversations(&conn)
+        }
+
+        pub fn create_advisor_conversation(
+            &self,
+            req: crate::dto::intelligence::CreateAdvisorConversationRequest,
+        ) -> WpResult<crate::dto::intelligence::AdvisorConversationDto> {
+            let conn = self.conn()?;
+            crate::project_advisor::create_advisor_conversation(&conn, req)
+        }
+
+        pub fn delete_advisor_conversation(&self, id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::project_advisor::delete_advisor_conversation(&conn, id)
+        }
+
+        pub fn list_advisor_messages(
+            &self,
+            conversation_id: &str,
+        ) -> WpResult<Vec<crate::dto::intelligence::AdvisorMessageDto>> {
+            let conn = self.conn()?;
+            crate::project_advisor::list_advisor_messages(&conn, conversation_id)
+        }
+
+        pub fn append_advisor_message(
+            &self,
+            conversation_id: &str,
+            req: crate::dto::intelligence::AppendAdvisorMessageRequest,
+        ) -> WpResult<crate::dto::intelligence::AdvisorMessageDto> {
+            let conn = self.conn()?;
+            crate::project_advisor::append_advisor_message(&conn, conversation_id, req)
+        }
+
+        pub fn get_workflow_brief(
+            &self,
+            input: crate::dto::mcp::GetWorkflowBriefInput,
+        ) -> WpResult<crate::dto::mcp::GetWorkflowBriefOutput> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::project_advisor::get_workflow_brief(
+                &conn,
+                &self.data_root,
+                &resolved,
+                cfg.stale_days,
+                input,
+            )
+        }
+
+        pub fn distill_friction_patterns(
+            &self,
+            limit_sessions: Option<usize>,
+        ) -> WpResult<crate::dto::intelligence::FrictionReportDto> {
+            let conn = self.conn()?;
+            crate::friction::distill_friction_patterns(&conn, limit_sessions.unwrap_or(50))
+        }
+
+        pub fn triage_error(
+            &self,
+            req: crate::dto::intelligence::ErrorTriageRequest,
+        ) -> WpResult<crate::dto::intelligence::ErrorTriageResponseDto> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::friction::triage_error(&conn, &self.data_root, cfg.stale_days, req)
+        }
+
+        pub fn sanitize_text(
+            &self,
+            text: &str,
+        ) -> WpResult<crate::dto::intelligence::SanitizeTextResponse> {
+            let conn = self.conn()?;
+            Ok(crate::friction::sanitize_text(&conn, &self.data_root, text))
+        }
+
+        pub fn recommend_task_route(
+            &self,
+            req: crate::dto::intelligence::TaskRouteRequest,
+        ) -> WpResult<crate::dto::intelligence::TaskRouteRecommendationDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::friction::recommend_task_route(
+                &conn,
+                &self.data_root,
+                &resolved,
+                cfg.stale_days,
+                req,
+            )
+        }
+
+        pub fn generate_weekly_retro(
+            &self,
+            window_days: Option<u32>,
+        ) -> WpResult<crate::dto::intelligence::WeeklyRetroDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::retro::generate_weekly_retro(
+                &conn,
+                &self.data_root,
+                &resolved,
+                cfg.stale_days,
+                window_days.unwrap_or(7),
+            )
+        }
+
+        pub fn get_guardrail_template(
+            &self,
+            client: &str,
+        ) -> WpResult<crate::dto::intelligence::GuardrailTemplateDto> {
+            crate::instruction_audit::get_guardrail_template(client)
+        }
+
+        // --- Multi-Workflow Orchestration, Custom Registry & Safe Sync ---
+
+        pub fn list_workflows(
+            &self,
+            project_id: Option<&str>,
+        ) -> WpResult<Vec<crate::dto::workflows::WorkflowConfig>> {
+            let conn = self.conn()?;
+            crate::workflows::list_workflows(&conn, project_id)
+        }
+
+        pub fn get_workflow(
+            &self,
+            workflow_id: &str,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let conn = self.conn()?;
+            crate::workflows::get_workflow(&conn, workflow_id)
+        }
+
+        pub fn create_workflow(
+            &self,
+            req: crate::dto::workflows::CreateWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let conn = self.conn()?;
+            crate::workflows::create_workflow(&conn, req)
+        }
+
+        pub fn update_workflow(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::UpdateWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let conn = self.conn()?;
+            crate::workflows::update_workflow(&conn, workflow_id, req)
+        }
+
+        pub fn clone_workflow(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::CloneWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let conn = self.conn()?;
+            crate::workflows::clone_workflow(&conn, workflow_id, req)
+        }
+
+        pub fn delete_workflow(&self, workflow_id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::workflows::delete_workflow(&conn, workflow_id)
+        }
+
+        pub fn reset_builtin_workflow(
+            &self,
+            workflow_id: &str,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let conn = self.conn()?;
+            crate::workflows::reset_builtin_workflow(&conn, workflow_id)
+        }
+
+        pub fn set_workflow_projects(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::SetWorkflowProjectsRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::set_workflow_projects(&conn, cfg.stale_days, workflow_id, req)
+        }
+
+        pub fn add_workflow_project(
+            &self,
+            workflow_id: &str,
+            project_id_or_slug: &str,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::add_workflow_project(
+                &conn,
+                cfg.stale_days,
+                workflow_id,
+                project_id_or_slug,
+            )
+        }
+
+        pub fn remove_workflow_project(
+            &self,
+            workflow_id: &str,
+            project_id_or_slug: &str,
+        ) -> WpResult<crate::dto::workflows::WorkflowConfig> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::remove_workflow_project(
+                &conn,
+                cfg.stale_days,
+                workflow_id,
+                project_id_or_slug,
+            )
+        }
+
+        pub fn list_workflows_for_project(
+            &self,
+            project_id_or_path: &str,
+        ) -> WpResult<Vec<crate::dto::workflows::WorkflowConfig>> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            let (_, workflows) = crate::workflows::list_workflows_for_project(
+                &conn,
+                cfg.stale_days,
+                project_id_or_path,
+            )?;
+            Ok(workflows)
+        }
+
+        pub fn list_custom_models(
+            &self,
+            client_id: Option<&str>,
+        ) -> WpResult<Vec<crate::dto::workflows::CustomModelEntry>> {
+            let conn = self.conn()?;
+            crate::workflows::list_custom_models(&conn, client_id)
+        }
+
+        pub fn create_custom_model(
+            &self,
+            req: crate::dto::workflows::UpsertCustomModelRequest,
+        ) -> WpResult<crate::dto::workflows::CustomModelEntry> {
+            let conn = self.conn()?;
+            crate::workflows::create_custom_model(&conn, req)
+        }
+
+        pub fn update_custom_model(
+            &self,
+            id: &str,
+            req: crate::dto::workflows::UpsertCustomModelRequest,
+        ) -> WpResult<crate::dto::workflows::CustomModelEntry> {
+            let conn = self.conn()?;
+            crate::workflows::update_custom_model(&conn, id, req)
+        }
+
+        pub fn delete_custom_model(&self, id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::workflows::delete_custom_model(&conn, id)
+        }
+
+        pub fn list_custom_clients(
+            &self,
+        ) -> WpResult<Vec<crate::dto::workflows::CustomClientEntry>> {
+            let conn = self.conn()?;
+            crate::workflows::list_custom_clients(&conn)
+        }
+
+        pub fn get_custom_client(
+            &self,
+            id: &str,
+        ) -> WpResult<crate::dto::workflows::CustomClientEntry> {
+            let conn = self.conn()?;
+            crate::workflows::get_custom_client(&conn, id)
+        }
+
+        pub fn create_custom_client(
+            &self,
+            req: crate::dto::workflows::UpsertCustomClientRequest,
+        ) -> WpResult<crate::dto::workflows::CustomClientEntry> {
+            let conn = self.conn()?;
+            crate::workflows::create_custom_client(&conn, req)
+        }
+
+        pub fn update_custom_client(
+            &self,
+            id: &str,
+            req: crate::dto::workflows::UpsertCustomClientRequest,
+        ) -> WpResult<crate::dto::workflows::CustomClientEntry> {
+            let conn = self.conn()?;
+            crate::workflows::update_custom_client(&conn, id, req)
+        }
+
+        pub fn delete_custom_client(&self, id: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::workflows::delete_custom_client(&conn, id)
+        }
+
+        pub fn sync_workflow(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::SyncWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::SyncWorkflowResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::sync::workflow::sync_workflow(
+                &conn,
+                &self.data_root,
+                cfg.stale_days,
+                &resolved,
+                workflow_id,
+                req,
+            )
+        }
+
+        pub fn sync_workflow_with_roots(
+            &self,
+            roots: &ClientRootsConfig,
+            workflow_id: &str,
+            req: crate::dto::workflows::SyncWorkflowRequest,
+        ) -> WpResult<crate::dto::workflows::SyncWorkflowResponse> {
+            let cfg = self.config()?;
+            let resolved = roots.resolve_with(&cfg);
+            let conn = self.conn()?;
+            crate::sync::workflow::sync_workflow(
+                &conn,
+                &self.data_root,
+                cfg.stale_days,
+                &resolved,
+                workflow_id,
+                req,
+            )
+        }
+
+        pub fn workflow_sync_rollback(
+            &self,
+            req: SyncRollbackRequest,
+        ) -> WpResult<SyncRollbackResponse> {
+            let (resp, _) = self.workflow_sync_rollback_with_workflow_id(req)?;
+            Ok(resp)
+        }
+
+        pub fn workflow_sync_rollback_with_workflow_id(
+            &self,
+            req: SyncRollbackRequest,
+        ) -> WpResult<(SyncRollbackResponse, Option<String>)> {
+            let conn = self.conn()?;
+            crate::sync::workflow::workflow_sync_rollback_locked_with_workflow_id(
+                &conn,
+                &self.data_root,
+                req,
+            )
+        }
+
+        pub fn build_workflow_launch_prompt(
+            &self,
+            workflow_id: &str,
+            req: crate::dto::workflows::GenerateWorkflowLaunchPromptRequest,
+        ) -> WpResult<crate::dto::workflows::WorkflowLaunchPromptResponse> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::build_workflow_launch_prompt(
+                &conn,
+                &self.data_root,
+                cfg.stale_days,
+                cfg.context_budget_tokens,
+                workflow_id,
+                req,
+            )
+        }
+
+        pub fn mcp_workflow_list(
+            &self,
+            input: crate::dto::mcp::WorkflowListInput,
+        ) -> WpResult<crate::dto::mcp::WorkflowListOutput> {
+            let conn = self.conn()?;
+            crate::workflows::mcp_workflow_list(&conn, input)
+        }
+
+        pub fn mcp_workflow_get(
+            &self,
+            input: crate::dto::mcp::WorkflowGetInput,
+        ) -> WpResult<crate::dto::mcp::WorkflowGetOutput> {
+            let conn = self.conn()?;
+            crate::workflows::mcp_workflow_get(&conn, input)
+        }
+
+        pub fn mcp_workflow_get_for_project(
+            &self,
+            input: crate::dto::mcp::WorkflowGetForProjectInput,
+        ) -> WpResult<crate::dto::mcp::WorkflowGetForProjectOutput> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::workflows::mcp_workflow_get_for_project(&conn, cfg.stale_days, input)
         }
     }
 }

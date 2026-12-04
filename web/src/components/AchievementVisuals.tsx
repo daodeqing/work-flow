@@ -1,4 +1,4 @@
-import { Flag, GitCommitHorizontal, GitPullRequest, Sparkles, Tag } from 'lucide-react';
+import { Flag, GitCommitHorizontal, GitPullRequest, Sparkles, Tag } from '../assets/work-flow-action-icons';
 import { useI18n } from '../i18n';
 import type { AchievementItemDto, AchievementKind } from '../types/api';
 
@@ -12,6 +12,13 @@ const KIND_STYLES: Record<
     Icon: typeof GitPullRequest;
   }
 > = {
+  pr_open: {
+    zh: '待合并 PR',
+    en: 'Open PR',
+    pillCls: 'border-[#A7F3D0] bg-[#ECFDF5] text-[#047857]',
+    dotCls: 'bg-[#10B981]',
+    Icon: GitPullRequest,
+  },
   pr_merged: {
     zh: '合并 PR',
     en: 'PR Merged',
@@ -53,16 +60,28 @@ export function achievementKindMeta(kind: AchievementKind) {
   return KIND_STYLES[kind] ?? KIND_STYLES.feature_commit;
 }
 
-export function AchievementBadge({ kind }: { kind: AchievementKind }) {
+export function AchievementBadge({
+  kind,
+  scope,
+}: {
+  kind: AchievementKind;
+  scope?: string | null;
+}) {
   const { tx } = useI18n();
   const meta = achievementKindMeta(kind);
   const Icon = meta.Icon;
+  const isDraftPr = kind === 'pr_open' && scope === 'draft';
+  const pillCls = isDraftPr
+    ? 'border-[#FDE68A] bg-[#FFFBEB] text-[#B45309]'
+    : meta.pillCls;
+  const label = isDraftPr ? tx('草稿 PR', 'Draft PR') : tx(meta.zh, meta.en);
+
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none whitespace-nowrap ${meta.pillCls}`}
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold leading-none whitespace-nowrap ${pillCls}`}
     >
       <Icon className="h-3 w-3 shrink-0" />
-      <span>{tx(meta.zh, meta.en)}</span>
+      <span>{label}</span>
     </span>
   );
 }

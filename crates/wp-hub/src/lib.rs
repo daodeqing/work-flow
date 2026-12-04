@@ -1,6 +1,7 @@
 pub mod cli;
 pub mod error;
 pub mod github_client;
+pub mod mcp_probe;
 pub mod relay_client;
 pub mod routes;
 pub mod state;
@@ -11,13 +12,15 @@ pub mod watcher;
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, Method};
 use axum::routing::{any, get, post};
 use axum::Router;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
-use tower_http::cors::CorsLayer;
+use tower_http::cors::{AllowHeaders, AllowOrigin, Any, CorsLayer};
 use wp_core::WpCore;
 
 use crate::cli::HubConfig;
@@ -56,6 +59,77 @@ impl RunningHub {
     }
 }
 
+pub fn is_allowed_cors_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("tauri://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else {
+        return false;
+    };
+
+    if rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@') {
+        return false;
+    }
+
+    let (host, port_opt) = if let Some(after_bracket) = rest.strip_prefix('[') {
+        let Some((ipv6, suffix)) = after_bracket.split_once(']') else {
+            return false;
+        };
+        let port_opt = if suffix.is_empty() {
+            None
+        } else if let Some(p) = suffix.strip_prefix(':') {
+            Some(p)
+        } else {
+            return false;
+        };
+        (ipv6, port_opt)
+    } else if let Some((h, p)) = rest.split_once(':') {
+        (h, Some(p))
+    } else {
+        (rest, None)
+    };
+
+    if !matches!(host, "localhost" | "tauri.localhost" | "127.0.0.1" | "::1") {
+        return false;
+    }
+
+    match port_opt {
+        None => true,
+        Some(p) => {
+            !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) && p.parse::<u16>().is_ok()
+        }
+    }
+}
+
+fn origin_matches(origin: &HeaderValue, _parts: &Parts) -> bool {
+    origin.to_str().is_ok_and(is_allowed_cors_origin)
+}
+
+fn build_cors_layer() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin(AllowOrigin::predicate(origin_matches))
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+            Method::HEAD,
+        ])
+        .allow_headers(AllowHeaders::mirror_request())
+        .expose_headers(Any)
+        .allow_private_network(true)
+}
+
 pub fn build_router(state: AppState) -> Router {
     let static_dir = state.static_dir.clone();
     let base = Router::new()
@@ -72,7 +146,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/mcp/message", post(mcp_http::mcp_sse_message));
 
     attach_static_routes(base, static_dir.as_deref())
-        .layer(CorsLayer::permissive())
+        .layer(build_cors_layer())
         .with_state(state)
 }
 

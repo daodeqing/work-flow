@@ -8,7 +8,7 @@ use wp_core::dto::analytics::{ClientActivityCount, GlobalAnalyticsDto, StatusCou
 use wp_core::dto::common::{ClientSource, IdeaStatus, ProjectStatus};
 use wp_core::dto::relay::{
     MobileOverviewResponse, RelayIdeaDto, RelayNoteDto, RelayProjectSnapshot, RelaySyncRequest,
-    RelaySyncResponse, WebhookIdeaRequest, WebhookIdeaResponse,
+    RelaySyncResponse, RelayWorkflowBriefSnapshot, WebhookIdeaRequest, WebhookIdeaResponse,
 };
 
 use crate::error::RelayError;
@@ -66,6 +66,7 @@ CREATE TABLE IF NOT EXISTS snapshot_projects (
 CREATE TABLE IF NOT EXISTS snapshot_state (
     id INTEGER PRIMARY KEY CHECK(id = 1),
     global_metrics_json TEXT NOT NULL,
+    workflow_brief_json TEXT,
     updated_at TEXT NOT NULL
 );
 "#;
@@ -98,6 +99,17 @@ impl RelayDb {
             ",
         )?;
         conn.execute_batch(INIT_SQL)?;
+        let has_brief_col: bool = {
+            let mut stmt = conn.prepare("PRAGMA table_info(snapshot_state)")?;
+            let cols: Vec<String> = stmt
+                .query_map([], |r| r.get::<_, String>(1))?
+                .filter_map(Result::ok)
+                .collect();
+            cols.iter().any(|c| c == "workflow_brief_json")
+        };
+        if !has_brief_col {
+            conn.execute_batch("ALTER TABLE snapshot_state ADD COLUMN workflow_brief_json TEXT;")?;
+        }
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
         })
@@ -280,13 +292,19 @@ impl RelayDb {
                 )?;
             }
 
+            let brief_json = req
+                .workflow_brief
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
             conn.execute(
-                "INSERT INTO snapshot_state (id, global_metrics_json, updated_at)
-                 VALUES (1, ?1, ?2)
+                "INSERT INTO snapshot_state (id, global_metrics_json, workflow_brief_json, updated_at)
+                 VALUES (1, ?1, ?2, ?3)
                  ON CONFLICT(id) DO UPDATE SET
                      global_metrics_json = excluded.global_metrics_json,
+                     workflow_brief_json = COALESCE(excluded.workflow_brief_json, snapshot_state.workflow_brief_json),
                      updated_at = excluded.updated_at",
-                params![metrics_json, now],
+                params![metrics_json, brief_json, now],
             )?;
 
             let mut remote_ideas = Vec::new();
@@ -382,16 +400,19 @@ impl RelayDb {
             }
         }
 
-        let metrics_raw: Option<String> = conn
+        let state_row: Option<(String, Option<String>)> = conn
             .query_row(
-                "SELECT global_metrics_json FROM snapshot_state WHERE id = 1",
+                "SELECT global_metrics_json, workflow_brief_json FROM snapshot_state WHERE id = 1",
                 [],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let global_metrics = match metrics_raw {
-            Some(json) => serde_json::from_str(&json).unwrap_or_else(|_| empty_global_metrics()),
-            None => empty_global_metrics(),
+        let (global_metrics, workflow_brief) = match state_row {
+            Some((metrics_raw, brief_raw)) => (
+                serde_json::from_str(&metrics_raw).unwrap_or_else(|_| empty_global_metrics()),
+                brief_raw.and_then(|b| serde_json::from_str::<RelayWorkflowBriefSnapshot>(&b).ok()),
+            ),
+            None => (empty_global_metrics(), None),
         };
 
         let mut recent_ideas = Vec::new();
@@ -412,6 +433,7 @@ impl RelayDb {
             projects,
             global_metrics,
             recent_ideas,
+            workflow_brief,
         })
     }
 }

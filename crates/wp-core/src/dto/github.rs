@@ -143,6 +143,8 @@ pub struct GitHubCiRunDto {
     pub status: String,
     pub conclusion: Option<String>,
     pub head_branch: Option<String>,
+    #[serde(default)]
+    pub head_sha: Option<String>,
     pub html_url: String,
     pub created_at: String,
 }
@@ -202,4 +204,56 @@ pub struct GitHubAutoMatchResponse {
     pub already_linked: usize,
     pub unmatched: usize,
     pub total_repos: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubRunnerTokenDto {
+    pub token: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubArtifactItemDto {
+    pub id: u64,
+    pub name: String,
+    pub size_in_bytes: u64,
+    pub expired: bool,
+    pub archive_download_url: String,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubActionsRunItemDto {
+    pub id: u64,
+    pub name: String,
+    pub display_title: Option<String>,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub head_branch: Option<String>,
+    pub head_sha: Option<String>,
+    pub html_url: String,
+    pub created_at: String,
+    pub updated_at: String,
+    #[serde(default)]
+    pub artifacts: Vec<GitHubArtifactItemDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DispatchWorkflowRequest {
+    #[serde(default)]
+    pub workflow_file: Option<String>,
+    #[serde(default)]
+    pub git_ref: Option<String>,
+    #[serde(default)]
+    pub try_xwin: Option<bool>,
+    #[serde(default)]
+    pub build_relay: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GitHubWorkflowDispatchDto {
+    pub dispatched: bool,
+    pub workflow_file: String,
+    pub git_ref: String,
+    pub message: String,
 }

@@ -10,6 +10,7 @@ import re
 import socketserver
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import tomllib
@@ -204,7 +205,11 @@ def _sanitized_node_env() -> dict[str, str]:
         "all_proxy",
     ):
         env.pop(var, None)
-    if not env.get("PLAYWRIGHT_BROWSERS_PATH"):
+    if (
+        not env.get("PLAYWRIGHT_BROWSERS_PATH")
+        and sys.platform == "win32"
+        and Path(DEFAULT_PLAYWRIGHT_BROWSERS).is_dir()
+    ):
         env["PLAYWRIGHT_BROWSERS_PATH"] = DEFAULT_PLAYWRIGHT_BROWSERS
     return env
 
@@ -397,7 +402,7 @@ def t3_pair_03(ctx: TestContext) -> None:
     for rel, expected_hdr in (
         ("AGENTS.md", "# Project AGENTS Rules"),
         ("GEMINI.md", "# Project GEMINI Rules"),
-        (".agents/rules/work-platform.md", None),
+        (".agent/rules/work-platform.md", None),
     ):
         fpath = ws.project_dir / rel
         assert fpath.is_file(), f"Missing synced project spec {fpath}"

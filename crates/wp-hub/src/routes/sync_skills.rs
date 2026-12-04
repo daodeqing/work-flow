@@ -12,10 +12,17 @@ use wp_core::dto::sync::{
 use wp_core::dto::workbench::{
     BatchDeleteSkillsRequest, BatchDeleteSkillsResponse, ClientInstructionDto,
     DeleteWorkbenchSkillQuery, InstructionsOverviewResponse, ManagedSkillDetailDto,
-    SkillWorkbenchDetailQuery, SkillWorkbenchListQuery, SkillWorkbenchListResponse,
-    SkillWorkbenchMutationResponse, SyncInstructionsRequest, SyncInstructionsResponse,
-    SyncWorkbenchSkillRequest, UpdateClientInstructionRequest, UpsertWorkbenchSkillRequest,
+    RestoreSkillBackupRequest, RestoreSkillBackupResponse, SkillBackupDiffResponse,
+    SkillBackupItemDto, SkillWorkbenchDetailQuery, SkillWorkbenchListQuery,
+    SkillWorkbenchListResponse, SkillWorkbenchMutationResponse, SyncInstructionsRequest,
+    SyncInstructionsResponse, SyncWorkbenchSkillRequest, UpdateClientInstructionRequest,
+    UpsertWorkbenchSkillRequest,
 };
+
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+pub struct SkillBackupDiffQuery {
+    pub client: Option<ClientSource>,
+}
 
 use crate::error::{ApiError, AppJson, AppQuery, OptionalJson};
 use crate::state::AppState;
@@ -100,6 +107,42 @@ pub async fn batch_delete_skills_workbench(
             drift_count: 0,
         });
     }
+    Ok(Json(resp))
+}
+
+pub async fn list_skill_backups(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+) -> Result<Json<Vec<SkillBackupItemDto>>, ApiError> {
+    let items = state
+        .run_core(move |core| core.list_skill_backups(&slug))
+        .await?;
+    Ok(Json(items))
+}
+
+pub async fn diff_skill_backup(
+    State(state): State<AppState>,
+    Path((slug, backup_id)): Path<(String, String)>,
+    AppQuery(query): AppQuery<SkillBackupDiffQuery>,
+) -> Result<Json<SkillBackupDiffResponse>, ApiError> {
+    let diff = state
+        .run_core(move |core| core.diff_skill_backup(&slug, &backup_id, query.client))
+        .await?;
+    Ok(Json(diff))
+}
+
+pub async fn restore_skill_backup(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    AppJson(req): AppJson<RestoreSkillBackupRequest>,
+) -> Result<Json<RestoreSkillBackupResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.restore_skill_backup(&slug, req))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.restored_paths.clone(),
+        drift_count: 0,
+    });
     Ok(Json(resp))
 }
 

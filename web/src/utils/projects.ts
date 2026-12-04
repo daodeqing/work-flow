@@ -57,6 +57,52 @@ export function filterPrimaryProjectSources(
   return ['manual'];
 }
 
+export interface ProjectClientBadgeItem {
+  source: string;
+  label?: string | null;
+}
+
+export function resolveProjectClientBadges(project: ProjectDto): ProjectClientBadgeItem[] {
+  const customLabel = project.client_label?.trim() || null;
+  const latest = (project.latest_client_source as string | null | undefined)?.trim() || null;
+  const rawSources = (project.client_sources ?? []).filter(
+    (s) => s && s !== 'cindy',
+  );
+
+  const items: ProjectClientBadgeItem[] = [];
+  const pushItem = (source: string, label?: string | null) => {
+    if (!source || source === 'cindy') return;
+    if (items.some((it) => it.source === source && (it.label ?? null) === (label ?? null))) {
+      return;
+    }
+    items.push({ source, label });
+  };
+
+  if (latest && latest !== 'cindy' && (!isPrimaryClient(latest) || customLabel)) {
+    if (!isPrimaryClient(latest)) {
+      pushItem(latest, customLabel);
+    }
+  }
+
+  for (const s of rawSources) {
+    if (isPrimaryClient(s)) {
+      pushItem(s, s === latest ? customLabel : null);
+    } else if (s !== 'manual') {
+      pushItem(s, s === latest ? customLabel : null);
+    }
+  }
+
+  if (items.length === 0 && latest && latest !== 'cindy') {
+    pushItem(latest, customLabel);
+  }
+
+  if (items.length === 0) {
+    pushItem('manual', customLabel);
+  }
+
+  return items;
+}
+
 export function sumRecent7dChats(project: ProjectDto): number {
   const arr = project.recent_activity_7d;
   if (!Array.isArray(arr)) return 0;

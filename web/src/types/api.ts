@@ -84,6 +84,27 @@ export interface QuickCommand {
   command: string;
 }
 
+export interface HandoffContextDto {
+  branch?: string | null;
+  last_test_command?: string | null;
+  last_test_result?: string | null;
+  changed_files?: string[];
+  session_id?: string | null;
+  client?: string | null;
+  sub_path?: string | null;
+}
+
+export interface ProjectLatestSessionDto {
+  client: ClientSource;
+  external_session_id: string;
+  title?: string | null;
+  git_branch?: string | null;
+  updated_at?: string | null;
+  can_direct_resume: boolean;
+  resume_command?: string | null;
+  cd_resume_command?: string | null;
+}
+
 export interface ProjectDto {
   id: string;
   slug: string;
@@ -98,6 +119,7 @@ export interface ProjectDto {
   last_activity_at: string;
   latest_handoff_summary: string | null;
   latest_client_source: ClientSource | null;
+  client_label?: string | null;
   github_repo?: string | null;
   handoff_count?: number;
   session_count?: number;
@@ -106,6 +128,8 @@ export interface ProjectDto {
   recent_activity_dates_7d?: string[];
   recent_activity_14d?: number[];
   recent_activity_dates_14d?: string[];
+  latest_session?: ProjectLatestSessionDto | null;
+  open_milestones_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -216,18 +240,21 @@ export interface HandoffDto {
   id: string;
   project_id: string;
   client_source: ClientSource;
+  client_label?: string | null;
   summary_lines: string[];
   decision: string | null;
   next_action: string | null;
   created_at: string;
+  context?: HandoffContextDto | null;
 }
 
 export interface HandoffUpdateInput {
   project_slug_or_path: string;
   summary_lines: string[];
   next_action?: string;
-  client_source: ClientSource;
+  client_source: ClientSource | string;
   decision?: string;
+  context?: HandoffContextDto;
 }
 
 export interface HandoffUpdateOutput {
@@ -289,6 +316,7 @@ export interface GlobalAnalyticsDto {
   projects_by_status: StatusCount[];
   activity_over_time: DailyActivityPoint[];
   client_activity: ClientActivityCount[];
+  client_activity_14d?: ClientActivityCount[];
   daily_client_chats?: DailyClientChatPoint[];
 }
 
@@ -466,7 +494,10 @@ export interface ManagedSkillItemDto {
   readonly: boolean;
   subfiles: string[];
   locations: SkillLocationDto[];
+  installed_at?: string | null;
   updated_at: string | null;
+  source_url?: string | null;
+  source_repo?: string | null;
 }
 
 export interface SkillWorkbenchResponse {
@@ -493,7 +524,13 @@ export interface SkillDetailDto {
   shared_agents_dir: boolean;
   readonly: boolean;
   selected_client: ClientSource | null;
+  installed_at?: string | null;
+  updated_at?: string | null;
+  source_url?: string | null;
+  source_repo?: string | null;
 }
+
+export type ManagedSkillDetailDto = SkillDetailDto;
 
 export interface ExtraSkillFileInput {
   rel_path: string;
@@ -754,10 +791,16 @@ export interface RelayIdeaDto {
   created_at: string;
 }
 
+export type * from './intelligence';
+export type * from './remoteServers';
+export type * from './workflows';
+import type { RelayWorkflowBriefSnapshot } from './intelligence';
+
 export interface MobileOverviewResponse {
   projects: RelayProjectSnapshot[];
   global_metrics: GlobalAnalyticsDto;
   recent_ideas: RelayIdeaDto[];
+  workflow_brief?: RelayWorkflowBriefSnapshot | null;
 }
 
 export interface WebhookIdeaRequest {
@@ -866,6 +909,7 @@ export interface ProjectMilestoneDto {
 }
 
 export type AchievementKind =
+  | 'pr_open'
   | 'pr_merged'
   | 'release'
   | 'milestone_done'
@@ -1032,8 +1076,69 @@ export interface GitHubCiRunDto {
   status: string;
   conclusion: string | null;
   head_branch: string | null;
+  head_sha?: string | null;
   html_url: string;
   created_at: string;
+}
+
+export type VerificationKind =
+  | 'build'
+  | 'test'
+  | 'lint'
+  | 'host_test'
+  | 'ci'
+  | 'custom';
+
+export type VerificationStatus = 'pass' | 'fail' | 'running' | 'skipped';
+
+export interface CommitVerificationDto {
+  id: string;
+  project_id: string;
+  commit_sha: string;
+  commit_short: string;
+  branch: string | null;
+  check_kind: VerificationKind;
+  status: VerificationStatus;
+  label: string;
+  command: string | null;
+  exit_code: number | null;
+  summary: string | null;
+  log_excerpt: string | null;
+  source: string;
+  external_url: string | null;
+  created_at: string;
+}
+
+export interface CommitVerificationGroupDto {
+  commit_sha: string;
+  commit_short: string;
+  branch: string | null;
+  is_current_head: boolean;
+  is_stale_sha: boolean;
+  overall_status: VerificationStatus;
+  latest_at: string;
+  checks: CommitVerificationDto[];
+}
+
+export interface ProjectVerificationsResponse {
+  project_id: string;
+  current_head_sha: string | null;
+  current_branch: string | null;
+  groups: CommitVerificationGroupDto[];
+}
+
+export interface RecordVerificationRequest {
+  commit_sha?: string;
+  branch?: string;
+  check_kind: VerificationKind;
+  status: VerificationStatus;
+  label?: string;
+  command?: string;
+  exit_code?: number;
+  summary?: string;
+  log_excerpt?: string;
+  source?: string;
+  external_url?: string;
 }
 
 export interface GitHubReleaseDto {
@@ -1120,6 +1225,7 @@ export interface GlobalAchievementItemDto {
 }
 
 export interface ShippedPulseStatsDto {
+  open_prs_count?: number;
   merged_prs_14d: number;
   releases_14d: number;
   milestones_done_14d: number;
@@ -1130,7 +1236,38 @@ export interface ShippedPulseStatsDto {
 export interface GlobalShippedPulseDto {
   window_days: number;
   stats: ShippedPulseStatsDto;
+  open_prs?: GlobalAchievementItemDto[];
   recent_achievements: GlobalAchievementItemDto[];
   project_summaries: Record<string, ProjectProgressSummaryDto>;
   generated_at: string;
+}
+
+export interface SkillBackupItemDto {
+  backup_id: string;
+  slug: string;
+  operation: string;
+  created_at: string;
+  clients: ClientSource[];
+  has_manifest: boolean;
+}
+
+export interface SkillBackupDiffResponse {
+  backup_id: string;
+  slug: string;
+  client: ClientSource;
+  unified_diff: string;
+  changed_files: string[];
+}
+
+export interface RestoreSkillBackupRequest {
+  backup_id: string;
+  client?: ClientSource | null;
+}
+
+export interface RestoreSkillBackupResponse {
+  slug: string;
+  backup_id: string;
+  restored_clients: ClientSource[];
+  restored_paths: string[];
+  pre_restore_backup_path: string | null;
 }

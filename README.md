@@ -2,6 +2,8 @@
 
 A 100% Local-First personal multi-agent control-plane hub (`wp-hub` + `wp-mcp`) with a lightweight static-Rust cloud relay & mobile PWA (`wp-relay`). Execution stays in native clients (Antigravity, Codex, Cindy/CindyGlobal, Claude, Hermes, T3); Work Flow manages ideas, projects, SSOT rules/skills, progress tracking, GitHub sync, and read-only session search with zero external LLM or model-proxy coupling.
 
+[Interface previews and brand assets](docs/media/work-flow/README.md)
+
 ## Repository Layout
 
 - `crates/wp-core`: SQLite WAL+FTS5 storage, Markdown workspaces, Git CLI wrapper, managed-block SSOT sync, `toml_edit`/JSON MCP injectors, read-only session indexers, analytics & slimming.

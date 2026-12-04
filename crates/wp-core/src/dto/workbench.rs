@@ -35,7 +35,13 @@ pub struct ManagedSkillItemDto {
     pub readonly: bool,
     pub subfiles: Vec<String>,
     pub locations: Vec<SkillLocationDto>,
+    #[serde(default)]
+    pub installed_at: Option<String>,
     pub updated_at: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub source_repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -89,6 +95,14 @@ pub struct ManagedSkillDetailDto {
     pub readonly: bool,
     #[serde(default)]
     pub selected_client: Option<ClientSource>,
+    #[serde(default)]
+    pub installed_at: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub source_repo: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -213,4 +227,58 @@ pub struct SyncInstructionsRequest {
 pub struct SyncInstructionsResponse {
     pub updated: Vec<ClientInstructionDto>,
     pub backup_paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillBackupClientEntry {
+    pub client: ClientSource,
+    pub subdir: String,
+    pub source_path: String,
+    pub file_count: usize,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillBackupManifestDto {
+    pub backup_id: String,
+    pub slug: String,
+    pub operation: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub clients: Vec<SkillBackupClientEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillBackupItemDto {
+    pub backup_id: String,
+    pub slug: String,
+    pub operation: String,
+    pub created_at: String,
+    pub clients: Vec<ClientSource>,
+    pub has_manifest: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillBackupDiffResponse {
+    pub backup_id: String,
+    pub slug: String,
+    pub client: ClientSource,
+    pub unified_diff: String,
+    pub changed_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct RestoreSkillBackupRequest {
+    pub backup_id: String,
+    #[serde(default)]
+    pub client: Option<ClientSource>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RestoreSkillBackupResponse {
+    pub slug: String,
+    pub backup_id: String,
+    pub restored_clients: Vec<ClientSource>,
+    pub restored_paths: Vec<String>,
+    pub pre_restore_backup_path: Option<String>,
 }

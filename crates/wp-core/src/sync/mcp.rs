@@ -14,7 +14,9 @@ use crate::error::{WpError, WpResult};
 use crate::sync::backup::{
     create_backup_batch, rollback_batch, rollback_partial_batch, BackupTargetSpec,
 };
-use crate::workspace::{atomic_write_bytes, strip_verbatim_prefix};
+use crate::workspace::{
+    acquire_sync_file_lock, atomic_write_bytes, is_reparse_or_symlink, strip_verbatim_prefix,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum McpConfigFormat {
@@ -49,6 +51,7 @@ pub fn mcp_register_with_args(
             "at least one MCP target client must be specified".to_string(),
         ));
     }
+    let _sync_lock = acquire_sync_file_lock(data_root)?;
 
     let command = req
         .command_path
@@ -93,9 +96,22 @@ pub fn mcp_register_with_args(
                         target_path.display()
                     )));
                 }
+                if is_reparse_or_symlink(&smeta) {
+                    return Err(WpError::PathSafety(format!(
+                        "MCP target '{}' cannot be a symlink or reparse point",
+                        target_path.display()
+                    )));
+                }
                 Some(std::fs::read(&target_path)?)
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(err)
+                if err.kind() == std::io::ErrorKind::NotFound
+                    || target_path
+                        .parent()
+                        .is_some_and(path_or_ancestor_is_non_dir) =>
+            {
+                None
+            }
             Err(err) => return Err(err.into()),
         };
 
@@ -118,7 +134,7 @@ pub fn mcp_register_with_args(
     let backup_specs: Vec<BackupTargetSpec> = prepared
         .iter()
         .map(|p| BackupTargetSpec {
-            client: p.client,
+            client: p.client.as_str().to_string(),
             target_path: p.target_path.clone(),
         })
         .collect();
@@ -144,7 +160,16 @@ pub fn mcp_rollback(conn: &Connection, req: SyncRollbackRequest) -> WpResult<Syn
     rollback_batch(conn, Some("mcp_register"), req.backup_id.as_deref())
 }
 
-fn resolve_default_mcp_command() -> String {
+pub fn mcp_rollback_locked(
+    conn: &Connection,
+    data_root: &std::path::Path,
+    req: SyncRollbackRequest,
+) -> WpResult<SyncRollbackResponse> {
+    let _sync_lock = acquire_sync_file_lock(data_root)?;
+    mcp_rollback(conn, req)
+}
+
+pub(crate) fn resolve_default_mcp_command() -> String {
     let bin_name = if cfg!(windows) {
         "wp-mcp.exe"
     } else {
@@ -217,7 +242,7 @@ fn resolve_mcp_target(
     }
 }
 
-fn render_json_mcp_config(
+pub(crate) fn render_json_mcp_config(
     existing_bytes: Option<&[u8]>,
     command: &str,
     args: &[String],
@@ -259,7 +284,7 @@ fn render_json_mcp_config(
     Ok(out)
 }
 
-fn render_toml_mcp_config(
+pub(crate) fn render_toml_mcp_config(
     existing_bytes: Option<&[u8]>,
     command: &str,
     args: &[String],

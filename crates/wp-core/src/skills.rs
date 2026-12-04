@@ -174,19 +174,7 @@ fn default_scan_roots(roots: &ResolvedClientRoots) -> Vec<ScanRoot> {
     out
 }
 
-pub(crate) fn is_reparse_or_symlink(meta: &std::fs::Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
-    #[cfg(not(windows))]
-    {
-        meta.file_type().is_symlink()
-    }
-}
+pub(crate) use crate::workspace::is_reparse_or_symlink;
 
 fn should_skip_dir_name(name: &str) -> bool {
     name.starts_with('.') || name == "node_modules" || name == "__pycache__" || name == "target"

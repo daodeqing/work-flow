@@ -1,194 +1,133 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
-  Activity,
   ArrowRight,
-  Copy,
+  ChevronRight,
   FileCode2,
-  FileText,
   FolderKanban,
+  GitBranch,
   Lightbulb,
-  Plus,
+  Link2,
   Radar,
-  Scissors,
   Search,
+  SearchX,
+  ShieldCheck,
   Sparkles,
   X,
-} from 'lucide-react';
-import { hubApi } from '../api/client';
+} from '../assets/work-flow-action-icons';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useI18n } from '../i18n';
-import type { ManagedSkillItemDto, PrimaryClient, ProjectDto } from '../types/api';
+import type { DesktopTab } from '../lib/uiPrefs';
+import type { ProjectDto, WorkflowConfig } from '../types/api';
+import { Button, IconButton } from './ui/Button';
+import { EmptyState } from './ui/EmptyState';
 import { useModalLayer } from './ui/modalStack';
+import { FAST_EXIT_TRANSITION, SPRING_MODAL_ENTER } from './ui/motion';
 
-export type DesktopTab =
-  | 'analytics'
-  | 'board'
-  | 'ideas'
-  | 'usage'
-  | 'sync'
-  | 'sessions'
-  | 'settings';
+export type { DesktopTab } from '../lib/uiPrefs';
+
+export interface PaletteSkillSummary {
+  slug: string;
+  name: string;
+  description?: string | null;
+}
 
 interface PaletteItem {
   id: string;
   label: string;
   detail: string;
   searchText: string;
-  kind: 'action' | 'skill' | 'project' | 'nav';
+  kind: 'action' | 'nav' | 'project' | 'workflow' | 'skill';
   run: () => void | Promise<void>;
 }
 
-interface CommandPaletteProps {
+export interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   projects: ProjectDto[];
-  skills?: ManagedSkillItemDto[];
-  activeProject: ProjectDto | null;
+  workflows?: WorkflowConfig[];
+  skills?: PaletteSkillSummary[];
   onNavigate: (tab: DesktopTab) => void;
-  onOpenSkillCreator?: () => void;
-  onOpenClientInstructions?: (client: PrimaryClient) => void;
-  onInspectSkill?: (slug: string) => void;
   onSelectProject: (project: ProjectDto) => void;
+  onSelectWorkflow: (workflowId: string) => void;
+  onSelectSkill: (query: string) => void;
   onOpenDiscovery: () => void;
-  onIdeasChanged: () => void;
-  onNotice: (msg: string) => void;
+  onOpenQuickIdea: () => void;
 }
 
 export function CommandPalette({
   open,
   onClose,
   projects,
+  workflows = [],
   skills = [],
-  activeProject,
   onNavigate,
-  onOpenSkillCreator,
-  onOpenClientInstructions,
-  onInspectSkill,
   onSelectProject,
+  onSelectWorkflow,
+  onSelectSkill,
   onOpenDiscovery,
-  onIdeasChanged,
-  onNotice,
+  onOpenQuickIdea,
 }: CommandPaletteProps) {
-  if (!open) {
-    return null;
-  }
-
   return (
-    <CommandPaletteModal
-      onClose={onClose}
-      projects={projects}
-      skills={skills}
-      activeProject={activeProject}
-      onNavigate={onNavigate}
-      onOpenSkillCreator={onOpenSkillCreator}
-      onOpenClientInstructions={onOpenClientInstructions}
-      onInspectSkill={onInspectSkill}
-      onSelectProject={onSelectProject}
-      onOpenDiscovery={onOpenDiscovery}
-      onIdeasChanged={onIdeasChanged}
-      onNotice={onNotice}
-    />
+    <AnimatePresence>
+      {open && (
+        <CommandPaletteModal
+          key="command-palette-modal"
+          onClose={onClose}
+          projects={projects}
+          workflows={workflows}
+          skills={skills}
+          onNavigate={onNavigate}
+          onSelectProject={onSelectProject}
+          onSelectWorkflow={onSelectWorkflow}
+          onSelectSkill={onSelectSkill}
+          onOpenDiscovery={onOpenDiscovery}
+          onOpenQuickIdea={onOpenQuickIdea}
+        />
+      )}
+    </AnimatePresence>
   );
 }
 
 function CommandPaletteModal({
   onClose,
   projects,
+  workflows = [],
   skills = [],
-  activeProject,
   onNavigate,
-  onOpenSkillCreator,
-  onOpenClientInstructions,
-  onInspectSkill,
   onSelectProject,
+  onSelectWorkflow,
+  onSelectSkill,
   onOpenDiscovery,
-  onIdeasChanged,
-  onNotice,
+  onOpenQuickIdea,
 }: Omit<CommandPaletteProps, 'open'>) {
   const { tx, statusLabel } = useI18n();
+  const reduceMotion = useReducedMotion();
   const [query, setQuery] = useState('');
-  const [captureMode, setCaptureMode] = useState(false);
-  const [ideaContent, setIdeaContent] = useState('');
-  const [ideaProjectId, setIdeaProjectId] = useState('');
-  const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [activeIdx, setActiveIdx] = useState(0);
 
+  const dialogRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const captureRef = useRef<HTMLTextAreaElement>(null);
   const itemRefs = useRef<(HTMLElement | null)[]>([]);
+  const resultsId = useId();
 
-  useEffect(() => {
-    if (captureMode) {
-      captureRef.current?.focus();
-    } else {
-      searchRef.current?.focus();
-    }
-  }, [captureMode]);
-
-  useModalLayer('command-palette', onClose);
+  useModalLayer('command-palette', onClose, { dialogRef, initialFocusRef: searchRef });
 
   const items = useMemo<PaletteItem[]>(() => {
     const rawList: Omit<PaletteItem, 'searchText'>[] = [
       {
-        id: 'create-skill',
-        label: tx('新建技能', 'New Skill'),
-        detail: 'SKILL.md',
+        id: 'capture-idea',
+        label: tx('记灵感', 'Capture Idea'),
+        detail: tx('快速记录想法并关联项目 (Ctrl+I)', 'Quickly capture an idea (Ctrl+I)'),
         kind: 'action',
         run: () => {
           onClose();
-          if (onOpenSkillCreator) {
-            onOpenSkillCreator();
-          } else {
-            onNavigate('sync');
-          }
-        },
-      },
-      {
-        id: 'edit-chatgpt-instructions',
-        label: tx('ChatGPT 指令', 'ChatGPT Rules'),
-        detail: '~/.codex/AGENTS.md',
-        kind: 'action',
-        run: () => {
-          onClose();
-          if (onOpenClientInstructions) {
-            onOpenClientInstructions('codex');
-          } else {
-            onNavigate('sync');
-          }
-        },
-      },
-      {
-        id: 'edit-antigravity-instructions',
-        label: tx('Antigravity 指令', 'Antigravity Rules'),
-        detail: '~/.gemini/GEMINI.md',
-        kind: 'action',
-        run: () => {
-          onClose();
-          if (onOpenClientInstructions) {
-            onOpenClientInstructions('antigravity');
-          } else {
-            onNavigate('sync');
-          }
-        },
-      },
-      {
-        id: 'edit-claude-instructions',
-        label: tx('Claude 指令', 'Claude Rules'),
-        detail: '~/.claude/CLAUDE.md',
-        kind: 'action',
-        run: () => {
-          onClose();
-          if (onOpenClientInstructions) {
-            onOpenClientInstructions('claude');
-          } else {
-            onNavigate('sync');
-          }
+          onOpenQuickIdea();
         },
       },
       {
         id: 'discover-projects',
-        label: tx('扫描项目', 'Discover Projects'),
-        detail: tx('本地工程', 'Local workspaces'),
+        label: tx('发现新项目', 'Discover Projects'),
+        detail: tx('扫描本机 AI 会话与代码目录', 'Scan local AI sessions & repos'),
         kind: 'action',
         run: () => {
           onClose();
@@ -196,66 +135,53 @@ function CommandPaletteModal({
         },
       },
       {
-        id: 'capture-idea',
-        label: tx('闪记灵感', 'Capture Idea'),
-        detail: tx('快速记录', 'Quick note'),
+        id: 'auto-match-github',
+        label: tx('自动匹配 GitHub 项目', 'Auto-match GitHub repos'),
+        detail: tx('打开连接页匹配并同步 GitHub 仓库', 'Open Connections to match GitHub repos'),
         kind: 'action',
         run: () => {
-          setCaptureMode(true);
-          setErrorMsg(null);
+          onNavigate('connections');
+          onClose();
         },
       },
     ];
 
-    if (activeProject) {
-      rawList.push(
-        {
-          id: 'copy-capsule',
-          label: `${tx('复制胶囊', 'Copy Capsule')}: ${activeProject.name}`,
-          detail: tx('上下文胶囊', 'Handoff capsule'),
-          kind: 'action',
-          run: async () => {
-            try {
-              const res = await hubApi.getProjectCapsule(activeProject.id);
-              await navigator.clipboard?.writeText(res.capsule_text).catch(() => undefined);
-              onNotice(tx(`已复制胶囊（${res.line_count} 行）`, `Copied capsule (${res.line_count} lines)`));
-            } catch (err) {
-              onNotice(err instanceof Error ? err.message : tx('复制胶囊失败', 'Failed to copy capsule'));
-            }
-            onClose();
-          },
-        },
-        {
-          id: 'slim-context',
-          label: `${tx('归档上下文', 'Slim Context')}: ${activeProject.name}`,
-          detail: 'STATUS.md / MEMORY.md',
-          kind: 'action',
-          run: async () => {
-            try {
-              const res = await hubApi.slimContext(activeProject.id, false);
-              onNotice(tx(`已归档 ${res.archived_entries} 条历史`, `Archived ${res.archived_entries} entries`));
-            } catch (err) {
-              onNotice(err instanceof Error ? err.message : tx('瘦身归档失败', 'Slimming failed'));
-            }
-            onClose();
-          },
-        },
-      );
-    }
-
-    for (const sk of skills) {
+    const navTargets: { tab: DesktopTab; label: string; detail: string }[] = [
+      {
+        tab: 'overview',
+        label: tx('总览', 'Overview'),
+        detail: tx('协作总览图与快捷详情 (Alt+1)', 'Workspace Map & Quick Inspector (Alt+1)'),
+      },
+      {
+        tab: 'ideas',
+        label: tx('灵感', 'Ideas'),
+        detail: tx('灵感收集与项目孵化 (Alt+2)', 'Capture & incubate ideas (Alt+2)'),
+      },
+      {
+        tab: 'workflows',
+        label: tx('工作流', 'Workflows'),
+        detail: tx('AI 工作流与规则同步 (Alt+3)', 'AI workflows & rule sync (Alt+3)'),
+      },
+      {
+        tab: 'skills',
+        label: tx('技能体检', 'Skill Audit'),
+        detail: tx('技能使用率、触发与健康体检 (Alt+4)', 'Skill health, triggers & usage (Alt+4)'),
+      },
+      {
+        tab: 'connections',
+        label: tx('连接', 'Connections'),
+        detail: tx('GitHub 账号与远程服务器 (Alt+5)', 'GitHub & remote servers (Alt+5)'),
+      },
+    ];
+    for (const nav of navTargets) {
       rawList.push({
-        id: `skill-${sk.slug}`,
-        label: `${tx('技能', 'Skill')}: ${sk.name}`,
-        detail: sk.description.trim() || `skills/${sk.slug}/SKILL.md`,
-        kind: 'skill',
+        id: `nav-${nav.tab}`,
+        label: nav.label,
+        detail: nav.detail,
+        kind: 'nav',
         run: () => {
+          onNavigate(nav.tab);
           onClose();
-          if (onInspectSkill) {
-            onInspectSkill(sk.slug);
-          } else {
-            onNavigate('sync');
-          }
         },
       });
     }
@@ -270,29 +196,32 @@ function CommandPaletteModal({
         kind: 'project',
         run: () => {
           onSelectProject(p);
-          onNavigate('board');
           onClose();
         },
       });
     }
 
-    const navTargets: { tab: DesktopTab; label: string }[] = [
-      { tab: 'analytics', label: tx('总览', 'Overview') },
-      { tab: 'board', label: tx('项目', 'Projects') },
-      { tab: 'ideas', label: tx('灵感', 'Ideas') },
-      { tab: 'usage', label: tx('用量统计', 'Usage') },
-      { tab: 'sync', label: tx('技能与指令', 'Skills') },
-      { tab: 'sessions', label: tx('会话', 'Sessions') },
-      { tab: 'settings', label: tx('设置', 'Settings') },
-    ];
-    for (const nav of navTargets) {
+    for (const wf of workflows) {
       rawList.push({
-        id: `nav-${nav.tab}`,
-        label: nav.label,
-        detail: tx('视图', 'View'),
-        kind: 'nav',
+        id: `workflow-${wf.id}`,
+        label: `${tx('工作流', 'Workflow')}: ${wf.name}`,
+        detail: wf.description?.trim() || tx('打开工作流详情', 'Open workflow'),
+        kind: 'workflow',
         run: () => {
-          onNavigate(nav.tab);
+          onSelectWorkflow(wf.id);
+          onClose();
+        },
+      });
+    }
+
+    for (const sk of skills) {
+      rawList.push({
+        id: `skill-${sk.slug}`,
+        label: `${tx('技能', 'Skill')}: ${sk.name}`,
+        detail: sk.description?.trim() || sk.slug,
+        kind: 'skill',
+        run: () => {
+          onSelectSkill(sk.slug);
           onClose();
         },
       });
@@ -304,43 +233,41 @@ function CommandPaletteModal({
     }));
 
     const q = query.trim().toLowerCase();
-    if (!q) {
-      return list;
-    }
+    if (!q) return list;
     return list.filter((item) => item.searchText.includes(q));
   }, [
-    activeProject,
     onClose,
-    onInspectSkill,
     onNavigate,
-    onNotice,
-    onOpenClientInstructions,
     onOpenDiscovery,
-    onOpenSkillCreator,
+    onOpenQuickIdea,
     onSelectProject,
+    onSelectSkill,
+    onSelectWorkflow,
     projects,
     query,
     skills,
     statusLabel,
     tx,
+    workflows,
   ]);
 
   const clampedIdx = items.length === 0 ? 0 : Math.min(activeIdx, items.length - 1);
 
   useEffect(() => {
     itemRefs.current[clampedIdx]?.scrollIntoView({ block: 'nearest' });
-  }, [clampedIdx]);
+  }, [clampedIdx, items]);
 
   const handleInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (items.length > 0) {
-        setActiveIdx((prev) => (prev + 1) % items.length);
+        setActiveIdx((clampedIdx + 1) % items.length);
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       if (items.length > 0) {
-        setActiveIdx((prev) => (prev - 1 + items.length) % items.length);
+        setActiveIdx((clampedIdx - 1 + items.length) % items.length);
       }
     } else if (e.key === 'Enter' && items.length > 0) {
       e.preventDefault();
@@ -348,145 +275,89 @@ function CommandPaletteModal({
     }
   };
 
-  const handleCaptureSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = ideaContent.trim();
-    if (!trimmed) {
-      setErrorMsg(tx('请输入灵感内容', 'Enter idea content first'));
-      return;
-    }
-    setSubmitting(true);
-    setErrorMsg(null);
-    try {
-      await hubApi.createIdea({
-        content: trimmed,
-        project_id: ideaProjectId || null,
-        source: 'palette',
-      });
-      onIdeasChanged();
-      onNotice(tx('灵感已闪记', 'Idea captured'));
-      onClose();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : tx('保存灵感失败', 'Failed to capture idea'));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-[#0F172A]/45 px-4 pt-16 sm:pt-24"
+    <motion.div
+      initial={reduceMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1, transition: { duration: 0.14 } }}
+      exit={{ opacity: 0, transition: FAST_EXIT_TRANSITION }}
+      className="wf-dialog-overlay fixed inset-0 z-[1050] flex items-start justify-center px-3 sm:px-4"
       onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          onClose();
-        }
+        if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
+      <motion.div
+        ref={dialogRef}
         data-testid="command-palette"
         role="dialog"
         aria-modal="true"
         aria-label={tx('命令面板', 'Command palette')}
-        className="panel-enter w-full max-w-xl rounded-2xl border border-[#CBD5E1] bg-white shadow-[0_24px_60px_-16px_rgb(15_23_42/0.25)] overflow-hidden"
+        tabIndex={-1}
+        initial={reduceMotion ? false : { opacity: 0, scale: 0.96, y: -8 }}
+        animate={{ opacity: 1, scale: 1, y: 0, transition: SPRING_MODAL_ENTER }}
+        exit={
+          reduceMotion
+            ? { opacity: 0, transition: FAST_EXIT_TRANSITION }
+            : { opacity: 0, scale: 0.97, y: -4, transition: FAST_EXIT_TRANSITION }
+        }
+        className="wf-dialog wf-palette"
       >
-        <div className="flex items-center gap-2.5 border-b border-[#E3E8F0] px-4 py-3.5">
-          <Search className="h-4 w-4 shrink-0 text-[#2563EB]" />
-          <input
-            ref={searchRef}
-            type="text"
-            value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setActiveIdx(0);
-            }}
-            onKeyDown={handleInputKeyDown}
-            placeholder={tx('搜索项目、技能或命令…', 'Search...')}
-            className="min-w-0 flex-1 bg-transparent text-[14.5px] text-[#0F172A] placeholder:text-[#526074] focus:outline-none"
-          />
-          <button
-            type="button"
+        <div className="wf-dialog__header wf-palette__header">
+          <div className="wf-field-icon">
+            <Search aria-hidden="true" />
+            <input
+              ref={searchRef}
+              type="text"
+              role="combobox"
+              aria-label={tx('搜索项目、工作流、技能或视图', 'Search projects, workflows, skills or views')}
+              aria-autocomplete="list"
+              aria-controls={resultsId}
+              aria-expanded={true}
+              aria-activedescendant={items.length ? `${resultsId}-option-${clampedIdx}` : undefined}
+              value={query}
+              onChange={(e) => {
+                setQuery(e.target.value);
+                setActiveIdx(0);
+              }}
+              onKeyDown={handleInputKeyDown}
+              placeholder={tx('搜索项目、工作流、技能或命令…', 'Search projects, workflows, skills...')}
+              className="wf-input"
+            />
+          </div>
+          <Button
+            variant="secondary"
+            size="sm"
+            className="wf-palette__capture"
             data-testid="palette-capture-idea"
+            leadingIcon={<Lightbulb />}
             onClick={() => {
-              setCaptureMode((prev) => !prev);
-              setErrorMsg(null);
+              onClose();
+              onOpenQuickIdea();
             }}
-            className="tactile-press inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1 text-[12.5px] font-semibold text-[#1D4ED8] hover:bg-[#DBEAFE]"
           >
-            <Lightbulb className="h-3.5 w-3.5" />
-            <span>{tx('闪记灵感', 'Capture Idea')}</span>
-          </button>
-          <button
-            type="button"
+            {tx('记灵感', 'Capture Idea')}
+          </Button>
+          <IconButton
             onClick={onClose}
-            aria-label={tx('关闭', 'Close')}
-            className="tactile-press rounded-lg p-1.5 text-[#526074] hover:bg-[#F1F4F9] hover:text-[#0F172A]"
-          >
-            <X className="h-4 w-4" />
-          </button>
+            label={tx('关闭', 'Close')}
+            icon={<X />}
+            className="wf-palette__close"
+          />
         </div>
 
-        {captureMode && (
-          <form
-            onSubmit={handleCaptureSubmit}
-            className="border-b border-[#E3E8F0] bg-[#F8FAFC] p-4 space-y-3"
+        <div className="wf-dialog__body">
+          <div
+            id={resultsId}
+            role="listbox"
+            aria-label={tx('搜索结果', 'Search results')}
+            className="wf-palette__results"
           >
-            <textarea
-              ref={captureRef}
-              data-testid="quick-capture-input"
-              rows={2}
-              value={ideaContent}
-              onChange={(e) => setIdeaContent(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault();
-                  if (ideaContent.trim() && !submitting) {
-                    e.currentTarget.form?.requestSubmit();
-                  }
-                }
-              }}
-              placeholder={tx('写下你的灵感…', 'Write your idea...')}
-              className="rubber-input w-full resize-y rounded-lg border border-[#D6DCE6] bg-white px-3 py-2 text-[14px] text-[#0F172A] placeholder:text-[#526074] focus:outline-none"
-            />
-            <div className="flex items-center justify-between gap-2">
-              <select
-                aria-label={tx('关联项目', 'Linked project')}
-                value={ideaProjectId}
-                onChange={(e) => setIdeaProjectId(e.target.value)}
-                className="min-w-0 flex-1 rounded-lg border border-[#D6DCE6] bg-white px-2.5 py-1.5 text-[13px] text-[#0F172A] sm:max-w-xs focus:border-[#2563EB] focus:outline-none"
-              >
-                <option value="">{tx('通用', 'General')}</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="submit"
-                data-testid="quick-capture-submit"
-                disabled={!ideaContent.trim() || submitting}
-                className="tactile-press shrink-0 rounded-lg border border-[#1D4ED8] bg-[#2563EB] px-4 py-1.5 text-[13px] font-semibold text-white shadow-[var(--shadow-btn-primary)] hover:bg-[#1D4ED8] disabled:pointer-events-none disabled:bg-[#E5E9F0] disabled:border-[#D8DEE8] disabled:text-[#64748B] disabled:shadow-none"
-              >
-                {submitting ? tx('保存中…', 'Saving...') : tx('保存', 'Save')}
-              </button>
-            </div>
-            {errorMsg && (
-              <div className="text-[13px] text-[#BE123C]">{errorMsg}</div>
-            )}
-          </form>
-        )}
-
-        <div role="listbox" className="max-h-80 overflow-y-auto divide-y divide-[#EEF2F7]">
-          {items.length === 0 ? (
-            <div className="px-4 py-7 text-center text-[13px] text-[#64748B]">
-              {tx('无匹配结果', 'No results')}
-            </div>
-          ) : (
-            items.map((item, idx) => {
+            {items.map((item, idx) => {
               const selected = idx === clampedIdx;
               return (
                 <div
                   key={item.id}
+                  id={`${resultsId}-option-${idx}`}
+                  data-testid={`palette-item-${item.id}`}
                   ref={(el) => {
                     itemRefs.current[idx] = el;
                   }}
@@ -496,37 +367,25 @@ function CommandPaletteModal({
                   title={`${item.label} — ${item.detail}`}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => void item.run()}
-                  className={`relative w-full cursor-pointer flex items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-100 ${
-                    selected ? 'bg-[#EFF6FF]/90' : 'bg-white hover:bg-[#F8FAFD]'
-                  }`}
+                  className="wf-palette__option"
                 >
-                  {selected && (
-                    <span
-                      aria-hidden="true"
-                      className="absolute left-0 top-1.5 bottom-1.5 w-1 rounded-r bg-gradient-to-b from-[#2563EB] to-[#06B6D4]"
-                    />
-                  )}
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                    {item.id === 'create-skill' ? (
-                      <Plus className="h-4 w-4 shrink-0 text-[#2563EB]" />
-                    ) : item.id.startsWith('edit-') ? (
-                      <FileText className="h-4 w-4 shrink-0 text-[#059669]" />
+                    {item.id === 'capture-idea' ? (
+                      <Lightbulb className="h-4 w-4 shrink-0 text-[#7C3AED]" />
                     ) : item.id === 'discover-projects' ? (
                       <Radar className="h-4 w-4 shrink-0 text-[#0891B2]" />
-                    ) : item.id === 'capture-idea' ? (
-                      <Lightbulb className="h-4 w-4 shrink-0 text-[#7C3AED]" />
-                    ) : item.id === 'copy-capsule' ? (
-                      <Copy className="h-4 w-4 shrink-0 text-[#059669]" />
-                    ) : item.id === 'slim-context' ? (
-                      <Scissors className="h-4 w-4 shrink-0 text-[#D97706]" />
-                    ) : item.kind === 'skill' ? (
-                      <FileCode2 className="h-4 w-4 shrink-0 text-[#7C3AED]" />
+                    ) : item.id === 'auto-match-github' ? (
+                      <GitBranch className="h-4 w-4 shrink-0 text-[#059669]" />
                     ) : item.kind === 'project' ? (
                       <FolderKanban className="h-4 w-4 shrink-0 text-[#2563EB]" />
-                    ) : item.id === 'nav-sync' ? (
-                      <Sparkles className="h-4 w-4 shrink-0 text-[#2563EB]" />
-                    ) : item.id === 'nav-usage' ? (
-                      <Activity className="h-4 w-4 shrink-0 text-[#059669]" />
+                    ) : item.kind === 'workflow' ? (
+                      <Sparkles className="h-4 w-4 shrink-0 text-[#0891B2]" />
+                    ) : item.kind === 'skill' ? (
+                      <FileCode2 className="h-4 w-4 shrink-0 text-[#7C3AED]" />
+                    ) : item.id === 'nav-skills' ? (
+                      <ShieldCheck className="h-4 w-4 shrink-0 text-[#059669]" />
+                    ) : item.id === 'nav-connections' ? (
+                      <Link2 className="h-4 w-4 shrink-0 text-[#2563EB]" />
                     ) : (
                       <ArrowRight className="h-4 w-4 shrink-0 text-[#64748B]" />
                     )}
@@ -539,35 +398,37 @@ function CommandPaletteModal({
                       </div>
                     </div>
                   </div>
+                  <ChevronRight aria-hidden="true" className="wf-palette__indicator" />
                 </div>
               );
-            })
+            })}
+          </div>
+          {items.length === 0 && (
+            <EmptyState
+              title={tx('无匹配结果', 'No results')}
+              description={tx('试试更短的关键词。', 'Try a shorter search term.')}
+              icon={<SearchX size={16} />}
+            />
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-[#E6EDF7] bg-[#F8FAFD] px-3.5 py-2 text-[12px] text-[#64748B]">
+        <div className="wf-dialog__footer flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#475569]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F172A]">
-                ↑↓
-              </kbd>
+              <kbd className="wf-palette__key">↑↓</kbd>
               <span>{tx('切换', 'Navigate')}</span>
             </span>
             <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F172A]">
-                ↵
-              </kbd>
+              <kbd className="wf-palette__key">↵</kbd>
               <span>{tx('执行', 'Run')}</span>
             </span>
           </div>
           <span className="inline-flex items-center gap-1">
-            <kbd className="rounded border border-[#CBD5E1] bg-white px-1.5 py-0.5 font-mono text-[11px] text-[#0F172A]">
-              Esc
-            </kbd>
+            <kbd className="wf-palette__key">Esc</kbd>
             <span>{tx('关闭', 'Close')}</span>
           </span>
         </div>
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
