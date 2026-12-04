@@ -2,14 +2,14 @@ import { FolderGit2, Plus } from '../../../assets/work-flow-action-icons';
 import { Button } from '../../../components/ui/Button';
 import { EmptyState } from '../../../components/ui/EmptyState';
 import { useI18n } from '../../../i18n';
-import { truncateLabel } from '../../../lib/advisorPrefs';
 import type { WorkflowConfig } from '../../../types/api';
-import { formatWorkflowSlashCommand } from './workflowHelpers';
+import { formatWorkflowSlashCommand, truncateLabel } from './workflowHelpers';
 
 interface WorkflowListSidebarProps {
   workflows: WorkflowConfig[];
   activeWorkflowId: string | null;
   isCreatingNew: boolean;
+  dirtyWorkflowIds?: Set<string>;
   onSelectWorkflow: (wf: WorkflowConfig) => void;
   onCreateNew: () => void;
 }
@@ -18,6 +18,7 @@ export function WorkflowListSidebar({
   workflows,
   activeWorkflowId,
   isCreatingNew,
+  dirtyWorkflowIds,
   onSelectWorkflow,
   onCreateNew,
 }: WorkflowListSidebarProps) {
@@ -48,6 +49,7 @@ export function WorkflowListSidebar({
       <div data-testid="workflow-list" className="space-y-1.5 max-h-[280px] overflow-y-auto pr-0.5">
         {workflows.map((wf) => {
           const selected = !isCreatingNew && activeWorkflowId === wf.id;
+          const isDirtyItem = Boolean(dirtyWorkflowIds?.has(wf.id));
           // Keep button label <= 48 chars to obey e08 compact copy rules
           const btnLabel = wf.name.length > 44 ? truncateLabel(wf.name, 44) : wf.name;
           const slashCmd = formatWorkflowSlashCommand(wf);
@@ -69,9 +71,16 @@ export function WorkflowListSidebar({
                 aria-label={wf.name}
                 aria-pressed={selected}
                 onClick={() => onSelectWorkflow(wf)}
-                className="w-full justify-start whitespace-normal text-left leading-snug"
+                className="w-full justify-between whitespace-normal text-left leading-snug"
               >
                 <span className="min-w-0 wrap-anywhere">{btnLabel}</span>
+                {isDirtyItem && (
+                  <span
+                    title={tx('有未保存草稿', 'Unsaved draft')}
+                    aria-label={tx('未保存', 'Unsaved')}
+                    className="h-2 w-2 shrink-0 rounded-full bg-[#F59E0B]"
+                  />
+                )}
               </Button>
               <div className="flex flex-wrap items-center gap-1 text-[10.5px] text-[#64748B] min-w-0">
                 <span

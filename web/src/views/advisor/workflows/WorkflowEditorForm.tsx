@@ -16,13 +16,12 @@ import {
   ShieldCheck,
   Trash2,
 } from '../../../assets/work-flow-action-icons';
+import { toast } from 'sonner';
 import { Button, IconButton } from '../../../components/ui/Button';
 import { useI18n } from '../../../i18n';
-import { truncateLabel } from '../../../lib/advisorPrefs';
 import type {
   AdvisorBackendDto,
   CustomModelEntry,
-  ProjectDto,
   WorkflowDiscoveredClientDto,
 } from '../../../types/api';
 import {
@@ -30,22 +29,27 @@ import {
   buildSelectableModels,
   formatClientDisplayName,
   formatWorkflowSlashCommand,
+  truncateLabel,
   type ClientOption,
   type SubagentDraft,
   type WorkflowDraft,
+  type WorkflowProjectSummary,
 } from './workflowHelpers';
 import { WorkflowModelSelect } from './WorkflowModelSelect';
 
 interface WorkflowEditorFormProps {
   draft: WorkflowDraft;
   isNew: boolean;
+  isDirty?: boolean;
+  hasRecoverableDraft?: boolean;
+  externalUpdatePending?: boolean;
   saving: boolean;
   cloning: boolean;
   deleting: boolean;
   resetting: boolean;
   refreshing: boolean;
   nameError: string | null;
-  projects: ProjectDto[];
+  projects: WorkflowProjectSummary[];
   clientOptions: ClientOption[];
   customModels: CustomModelEntry[];
   discoveredClients: WorkflowDiscoveredClientDto[];
@@ -53,6 +57,9 @@ interface WorkflowEditorFormProps {
   onChangeDraft: (updater: (prev: WorkflowDraft) => WorkflowDraft) => void;
   onToggleProject: (projectId: string) => Promise<void> | void;
   onClearNameError: () => void;
+  onRestoreDraft?: () => void;
+  onDiscardDraft?: () => void;
+  onReloadExternal?: () => void;
   onSave: () => void;
   onClone: () => void;
   onDelete: () => void;
@@ -63,6 +70,9 @@ interface WorkflowEditorFormProps {
 export function WorkflowEditorForm({
   draft,
   isNew,
+  isDirty = false,
+  hasRecoverableDraft = false,
+  externalUpdatePending = false,
   saving,
   cloning,
   deleting,
@@ -77,6 +87,9 @@ export function WorkflowEditorForm({
   onChangeDraft,
   onToggleProject,
   onClearNameError,
+  onRestoreDraft,
+  onDiscardDraft,
+  onReloadExternal,
   onSave,
   onClone,
   onDelete,
@@ -245,6 +258,9 @@ export function WorkflowEditorForm({
   };
 
   const handleRemoveSubagent = (idx: number) => {
+    const removed = draft.subagents[idx];
+    if (!removed) return;
+    const wasExpanded = expandedSubagents.has(idx);
     onChangeDraft((prev) => ({
       ...prev,
       subagents: prev.subagents.filter((_, i) => i !== idx),
@@ -256,6 +272,31 @@ export function WorkflowEditorForm({
         else if (i > idx) next.add(i - 1);
       }
       return next;
+    });
+    const label = removed.name.trim() || tx(`子代理 #${idx + 1}`, `Subagent #${idx + 1}`);
+    toast(tx(`已移除子代理「${truncateLabel(label, 20)}」`, `Removed "${truncateLabel(label, 20)}"`), {
+      duration: 5000,
+      action: {
+        label: tx('撤销', 'Undo'),
+        onClick: () => {
+          onChangeDraft((prev) => {
+            const insertAt = Math.min(idx, prev.subagents.length);
+            const next = [...prev.subagents];
+            next.splice(insertAt, 0, removed);
+            return { ...prev, subagents: next };
+          });
+          if (wasExpanded) {
+            setExpandedSubagents((prev) => {
+              const next = new Set<number>();
+              for (const i of prev) {
+                next.add(i >= idx ? i + 1 : i);
+              }
+              next.add(idx);
+              return next;
+            });
+          }
+        },
+      },
     });
   };
 
@@ -289,6 +330,46 @@ export function WorkflowEditorForm({
             <span className="rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[10.5px] font-medium text-[#1D4ED8]">
               {tx('内置模板', 'Built-in')}
             </span>
+          )}
+          {isDirty && (
+            <span
+              data-testid="workflow-dirty-badge"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[#FCD34D] bg-[#FFFBEB] px-2 py-0.5 text-[10.5px] font-medium text-[#92400E]"
+            >
+              <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
+              <span>{tx('未保存', 'Unsaved')}</span>
+            </span>
+          )}
+          {isDirty && onDiscardDraft && (
+            <Button
+              size="xs"
+              variant="ghost"
+              data-testid="workflow-discard-draft-btn"
+              onClick={onDiscardDraft}
+            >
+              {tx('放弃改动', 'Discard')}
+            </Button>
+          )}
+          {hasRecoverableDraft && !isDirty && onRestoreDraft && (
+            <Button
+              size="xs"
+              variant="subtle"
+              data-testid="workflow-restore-draft-btn"
+              onClick={onRestoreDraft}
+            >
+              {tx('恢复草稿', 'Restore Draft')}
+            </Button>
+          )}
+          {externalUpdatePending && onReloadExternal && (
+            <Button
+              size="xs"
+              variant="subtle"
+              data-testid="workflow-external-update-pill"
+              onClick={onReloadExternal}
+              className="border-[#FCD34D] bg-[#FFFBEB] text-[#92400E]"
+            >
+              {tx('外部已更新 · 重新加载', 'Updated · Reload')}
+            </Button>
           )}
         </div>
 
@@ -451,7 +532,7 @@ export function WorkflowEditorForm({
 
           <div className="space-y-1 min-w-0">
             <span className="block text-[11.5px] font-medium text-[#475569]">
-              {tx('使用模型（ECPA 已启用）', 'Model (ECPA Enabled)')}
+              {tx('使用模型', 'Model')}
             </span>
             <WorkflowModelSelect
               label={tx('规划者模型', 'Planner model')}

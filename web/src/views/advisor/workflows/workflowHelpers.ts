@@ -1,5 +1,6 @@
 import type {
   AdvisorBackendDto,
+  ClientSource,
   CreateWorkflowRequest,
   CustomClientEntry,
   CustomModelEntry,
@@ -9,6 +10,20 @@ import type {
   WorkflowPlannerConfig,
   WorkflowSubagentInput,
 } from '../../../types/api';
+
+export interface WorkflowProjectSummary {
+  id: string;
+  name: string;
+  slug?: string;
+  latest_client_source?: ClientSource | null;
+  client_label?: string | null;
+}
+
+export function truncateLabel(text: string, maxChars: number): string {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(1, maxChars - 1))}…`;
+}
 
 export interface SubagentDraft {
   id?: string;
@@ -215,7 +230,7 @@ function inferModelProvider(modelId: string): string {
   if (m.includes('qwen')) return 'Qwen';
   if (m.includes('kimi') || m.includes('moonshot')) return 'Kimi';
   if (m.includes('glm')) return 'GLM';
-  return 'ECPA 已启用模型';
+  return '已启用模型';
 }
 
 function isModelRecommendedForClient(modelId: string, clientId: string): boolean {
@@ -403,27 +418,27 @@ export function buildSelectableModels(
     return l === 'ecpa_kernel' || l.startsWith('ecpa_oauth:') || l.startsWith('acp:');
   };
 
-  // 1. Live ECPA kernel & bound account models (/v1/models aggregated from all active accounts)
+  // 1. Live aggregated & bound account models (/v1/models)
   for (const d of discovered) {
     if (d.clientId.trim().toLowerCase() === 'ecpa_kernel') {
-      for (const m of d.discoveredModels ?? []) push(m, 'ECPA 已启用模型');
+      for (const m of d.discoveredModels ?? []) push(m, '已启用模型');
     }
   }
   for (const b of backends) {
     if (b.id.trim().toLowerCase() === 'ecpa_kernel') {
-      for (const m of b.models ?? []) push(m, 'ECPA 已启用模型');
+      for (const m of b.models ?? []) push(m, '已启用模型');
     }
   }
   for (const d of discovered) {
     const did = d.clientId.trim().toLowerCase();
     if (did !== 'ecpa_kernel' && isEcpaId(did)) {
-      for (const m of d.discoveredModels ?? []) push(m, 'ECPA 账号模型');
+      for (const m of d.discoveredModels ?? []) push(m, '已发现模型');
     }
   }
   for (const b of backends) {
     const bid = b.id.trim().toLowerCase();
     if (bid !== 'ecpa_kernel' && isEcpaId(bid)) {
-      for (const m of b.models ?? []) push(m, 'ECPA 账号模型');
+      for (const m of b.models ?? []) push(m, '已发现模型');
     }
   }
 
@@ -554,4 +569,44 @@ export function formatWorkflowSlashCommand(wf: {
     return '/wf-...';
   }
   return `/${computeFallbackCommandSlug(wf.name, wf.id, wf.is_builtin)}`;
+}
+
+/**
+ * Compare editable fields of two WorkflowDrafts (excluding bound_project_ids & synced_clients
+ * which are persisted immediately via dedicated endpoints).
+ */
+export function areWorkflowDraftsEqual(a: WorkflowDraft, b: WorkflowDraft): boolean {
+  if (
+    a.name !== b.name ||
+    a.description !== b.description ||
+    a.execution_rules !== b.execution_rules
+  ) {
+    return false;
+  }
+  if (
+    a.planner.client_id !== b.planner.client_id ||
+    a.planner.model_id !== b.planner.model_id ||
+    a.planner.reasoning_effort !== b.planner.reasoning_effort ||
+    a.planner.custom_params !== b.planner.custom_params ||
+    a.planner.responsibility !== b.planner.responsibility
+  ) {
+    return false;
+  }
+  if (a.subagents.length !== b.subagents.length) return false;
+  for (let i = 0; i < a.subagents.length; i += 1) {
+    const sa = a.subagents[i];
+    const sb = b.subagents[i];
+    if (
+      sa.name !== sb.name ||
+      sa.responsibility !== sb.responsibility ||
+      Boolean(sa.is_readonly) !== Boolean(sb.is_readonly) ||
+      sa.client_id !== sb.client_id ||
+      sa.model_id !== sb.model_id ||
+      sa.reasoning_effort !== sb.reasoning_effort ||
+      sa.custom_params !== sb.custom_params
+    ) {
+      return false;
+    }
+  }
+  return true;
 }

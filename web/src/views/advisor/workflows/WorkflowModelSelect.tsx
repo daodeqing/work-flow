@@ -213,7 +213,7 @@ export function WorkflowModelSelect({
             <EmptyState
               title={options.length === 0 ? tx('暂无已启用模型', 'No enabled models') : tx('没有匹配的模型', 'No matching models')}
               description={emptyHint || (options.length === 0
-                ? tx('在 ECPA 启用账号，或刷新探测。', 'Enable an ECPA account or click Refresh.')
+                ? tx('点击「刷新探测」加载本地客户端模型。', 'Click Refresh to discover local client models.')
                 : tx('请更换搜索关键词。', 'Try a different search term.'))}
               icon={<Search size={18} />}
             />
