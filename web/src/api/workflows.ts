@@ -4,6 +4,8 @@ import type {
   CreateWorkflowRequest,
   CustomClientEntry,
   CustomModelEntry,
+  DispatchWorkflowSubagentRequest,
+  DispatchWorkflowSubagentResponse,
   RegistryUpdatedEventData,
   SyncWorkflowRequest,
   SyncWorkflowResponse,
@@ -12,6 +14,7 @@ import type {
   WorkflowSyncCompletedEventData,
   WorkflowSyncRollbackResponse,
   WorkflowUpdatedEventData,
+  WorkflowVerifyResponse,
 } from '../types/api';
 
 export const workflowsApi = {
@@ -75,6 +78,21 @@ export const workflowsApi = {
       method: 'POST',
       body: JSON.stringify(backupId ? { backup_id: backupId } : {}),
     }),
+
+  verify: (id: string) =>
+    requestJson<WorkflowVerifyResponse>(
+      `/api/v1/workflows/${encodeURIComponent(id)}/verify`,
+      { method: 'POST' },
+    ),
+
+  dispatch: (id: string, body: DispatchWorkflowSubagentRequest) =>
+    requestJson<DispatchWorkflowSubagentResponse>(
+      `/api/v1/workflows/${encodeURIComponent(id)}/dispatch`,
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
 
   // Custom Model Registry
   listCustomModels: (clientId?: string) => {

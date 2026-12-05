@@ -82,7 +82,7 @@ const BASELINE_CLIENT_NAMES: Record<string, string> = {
   gemini: 'Gemini CLI',
 };
 
-export function emptyWorkflowDraft(defaultClientId = 'claude'): WorkflowDraft {
+export function emptyWorkflowDraft(defaultClientId = 'codex'): WorkflowDraft {
   return {
     id: null,
     is_builtin: false,
@@ -103,7 +103,202 @@ export function emptyWorkflowDraft(defaultClientId = 'claude'): WorkflowDraft {
   };
 }
 
+export interface WorkflowTemplateSpec {
+  id: string;
+  labelZh: string;
+  labelEn: string;
+  summaryZh: string;
+  summaryEn: string;
+  name: string;
+  description: string;
+  plannerResponsibility: string;
+  plannerEffort: string;
+  executionRules: string;
+  subagents: {
+    name: string;
+    responsibility: string;
+    is_readonly: boolean;
+    reasoning_effort: string;
+  }[];
+}
+
+export const WORKFLOW_TEMPLATES: WorkflowTemplateSpec[] = [
+  {
+    id: 'master-fullstack-review',
+    labelZh: '主控统筹 + 全栈实现 + 独立复核 + 周期检查',
+    labelEn: 'Master Orchestration + Full-Stack + Independent Review',
+    summaryZh: '适合中大型功能开发：含实现者、前端/后端只读复核、周期清理检查与核实官。',
+    summaryEn: 'For complex delivery: implementer, frontend/backend read-only reviewers, cleanup check & verifier.',
+    name: '主控统筹 + 全栈实现 + 跨模型独立复核 + 周期检查',
+    description: '由整体规划者统筹拆解任务与分支隔离，子代理协作实现、只读复核与清理验证。',
+    plannerEffort: 'high',
+    plannerResponsibility:
+      '拆解任务并先提交任务计划、验收标准和规范到主分支；为写代码任务分配隔离的工作副本和临时分支；协调全栈实现与只读复核；每完成 4-5 个任务安排全局只读清理检查并核实真问题；全部通过后重跑全量测试与关键流程实测，确认无误再合并主分支、保留归档记录并更新文档。',
+    executionRules: [
+      '1. 先提交任务计划、验收标准和开发规范到主分支，子代理按规范执行。',
+      '2. 需要修改代码的子代理使用独立工作副本与临时分支，禁止直接修改主分支。',
+      '3. 只读检查子代理严格保持只读，不修改业务代码，仅输出问题清单与位置。',
+      '4. 每完成 4-5 个开发任务触发一次周期全局清理检查，并由核实官逐条核验。',
+      '5. 所有检查通过并重跑全量测试后，再合并主分支并更新文档。',
+    ].join('\n'),
+    subagents: [
+      {
+        name: '全栈实现执行者',
+        is_readonly: false,
+        reasoning_effort: 'high',
+        responsibility:
+          '在独立工作分支中按主控拆解的任务计划完成前后端代码编写、单元测试补充与本地构建验证。',
+      },
+      {
+        name: '前端只读检查子代理',
+        is_readonly: true,
+        reasoning_effort: 'high',
+        responsibility:
+          '以只读模式审核前端改动、交互逻辑、深色主题对比度与文案规范；发现问题退回实现者修改并复核。',
+      },
+      {
+        name: '后端只读检查子代理',
+        is_readonly: true,
+        reasoning_effort: 'xhigh',
+        responsibility:
+          '以只读模式审核接口边界、持久化安全、并发锁、错误处理与测试覆盖，输出明确修改建议。',
+      },
+      {
+        name: '周期全局清理检查',
+        is_readonly: true,
+        reasoning_effort: 'high',
+        responsibility:
+          '每完成阶段性任务后全局扫描冗余代码、未清理临时文件、不一致接口契约与潜在回归。',
+      },
+      {
+        name: '清理问题核实官',
+        is_readonly: true,
+        reasoning_effort: 'high',
+        responsibility:
+          '逐条复核清理检查发现的问题，区分真实缺陷与误报，并确认修复后测试全部通过。',
+      },
+    ],
+  },
+  {
+    id: 'feature-delivery',
+    labelZh: '功能开发 + 测试验证 + 安全审计',
+    labelEn: 'Feature Delivery + QA Verification + Security Audit',
+    summaryZh: '轻量三段式协作：需求拆解 -> 开发实现 -> 测试回归与安全只读审计。',
+    summaryEn: 'Lean 3-stage pipeline: planning -> implementation -> QA & read-only security audit.',
+    name: '功能迭代 + 测试验证 + 安全审计',
+    description: '高效完成中等规模需求：专注代码实现、自动化回归测试与边界安全检查。',
+    plannerEffort: 'high',
+    plannerResponsibility:
+      '明确需求边界与验收标准，安排功能开发子代理交付改动，并组织测试验证官与安全审计员并发只读把关。',
+    executionRules: [
+      '1. 先定义接口契约与测试用例清单，再开始编码。',
+      '2. 任何公共接口变更必须配套单元测试或集成测试。',
+      '3. 安全审计与回归测试未全部通过前禁止合并。',
+    ].join('\n'),
+    subagents: [
+      {
+        name: '功能实现工程师',
+        is_readonly: false,
+        reasoning_effort: 'high',
+        responsibility: '负责核心功能模块实现、类型定义对齐与单元测试编写。',
+      },
+      {
+        name: '测试与回归验证官',
+        is_readonly: true,
+        reasoning_effort: 'high',
+        responsibility: '以只读方式审阅测试覆盖度、边界条件与命令实测输出，确保无静默跳过或回归。',
+      },
+      {
+        name: '安全与契约审计员',
+        is_readonly: true,
+        reasoning_effort: 'high',
+        responsibility: '以只读方式检查权限边界、凭证安全、路径校验与错误降级行为。',
+      },
+    ],
+  },
+  {
+    id: 'bugfix-triage',
+    labelZh: '故障排查 + 最小修复 + 复测闭环',
+    labelEn: 'Root Cause Triage + Minimal Fix + Regression Check',
+    summaryZh: '适合线上缺陷排查：先只读定位根因，再最小改动修复与回归复测。',
+    summaryEn: 'For bugfixing: read-only root cause diagnosis followed by minimal targeted fix & regression check.',
+    name: '故障排查 + 最小修复 + 复测闭环',
+    description: '围绕复现路径只读定位根因，限制修改范围在最小必要集合并完成复测验证。',
+    plannerEffort: 'high',
+    plannerResponsibility:
+      '收集故障现象与日志上下文，先调度根因分析员复现与定位，审核修复方案后再交由修复执行者落地并验证。',
+    executionRules: [
+      '1. 未找到可复现根因前禁止盲目修改无关代码。',
+      '2. 修复补丁应保持最小改动范围，并补充对应的防回归测试。',
+    ].join('\n'),
+    subagents: [
+      {
+        name: '根因只读分析员',
+        is_readonly: true,
+        reasoning_effort: 'high',
+        responsibility: '只读追踪调用链、日志与状态流转，准确定位问题触发条件与影响面。',
+      },
+      {
+        name: '最小修复与复测员',
+        is_readonly: false,
+        reasoning_effort: 'high',
+        responsibility: '基于根因分析实施最小必要修复，编写回归测试并实测确认故障消除。',
+      },
+    ],
+  },
+];
+
+export function applyTemplateToDraft(
+  template: WorkflowTemplateSpec,
+  prev: WorkflowDraft,
+  fallbackClientId = 'codex',
+): WorkflowDraft {
+  const clientId = prev.planner.client_id?.trim() || fallbackClientId;
+  return {
+    ...prev,
+    name: template.name,
+    description: template.description,
+    planner: {
+      ...prev.planner,
+      client_id: clientId,
+      reasoning_effort: template.plannerEffort || prev.planner.reasoning_effort || 'high',
+      responsibility: template.plannerResponsibility,
+    },
+    subagents: template.subagents.map((s) => ({
+      name: s.name,
+      responsibility: s.responsibility,
+      is_readonly: s.is_readonly,
+      client_id: clientId,
+      model_id: '',
+      reasoning_effort: s.reasoning_effort || 'high',
+      custom_params: '',
+    })),
+    execution_rules: template.executionRules,
+  };
+}
+
+export function pickDefaultClientId(
+  clientOptions: ClientOption[],
+  discovered: WorkflowDiscoveredClientDto[],
+): string {
+  const withModels = new Set(
+    discovered
+      .filter((d) => (d.discoveredModels?.length ?? 0) > 0 || (d.modelDetails?.length ?? 0) > 0)
+      .map((d) => d.clientId.trim().toLowerCase()),
+  );
+  const preferredOrder = ['codex', 't3', 'claude', 'antigravity'];
+  for (const cid of preferredOrder) {
+    const opt = clientOptions.find((c) => c.id.trim().toLowerCase() === cid);
+    if (opt && withModels.has(cid)) return opt.id;
+  }
+  const anyWithModels = clientOptions.find((c) => withModels.has(c.id.trim().toLowerCase()));
+  if (anyWithModels) return anyWithModels.id;
+  const anyInstalled = clientOptions.find((c) => c.installed || c.detected);
+  return anyInstalled?.id || clientOptions[0]?.id || 'codex';
+}
+
 export function workflowToDraft(wf: WorkflowConfig): WorkflowDraft {
+  const plannerClientId = wf.planner?.client_id || 'codex';
   return {
     id: wf.id,
     is_builtin: wf.is_builtin,
@@ -111,7 +306,7 @@ export function workflowToDraft(wf: WorkflowConfig): WorkflowDraft {
     name: wf.name,
     description: wf.description ?? '',
     planner: {
-      client_id: wf.planner?.client_id || 'claude',
+      client_id: plannerClientId,
       model_id: wf.planner?.model_id ?? '',
       reasoning_effort: wf.planner?.reasoning_effort || 'auto',
       custom_params: wf.planner?.custom_params ?? '',
@@ -122,7 +317,7 @@ export function workflowToDraft(wf: WorkflowConfig): WorkflowDraft {
       name: s.name,
       responsibility: s.responsibility ?? '',
       is_readonly: Boolean(s.is_readonly),
-      client_id: s.client_id || 'codex',
+      client_id: plannerClientId,
       model_id: s.model_id ?? '',
       reasoning_effort: s.reasoning_effort || 'auto',
       custom_params: s.custom_params ?? '',
@@ -135,15 +330,17 @@ export function workflowToDraft(wf: WorkflowConfig): WorkflowDraft {
 
 function draftToSubagentInputs(
   subagents: SubagentDraft[],
+  plannerClientId: string,
   preserveExistingIds: boolean,
 ): WorkflowSubagentInput[] {
+  const resolvedClient = plannerClientId.trim() || 'codex';
   return subagents.map((s, idx) => {
     const input: WorkflowSubagentInput = {
       sort_order: idx + 1,
       name: s.name.trim(),
       responsibility: s.responsibility.trim(),
       is_readonly: Boolean(s.is_readonly),
-      client_id: s.client_id.trim() || 'codex',
+      client_id: resolvedClient,
       model_id: s.model_id.trim(),
       reasoning_effort: s.reasoning_effort.trim(),
       custom_params: s.custom_params.trim(),
@@ -157,34 +354,36 @@ function draftToSubagentInputs(
 }
 
 export function draftToCreateRequest(draft: WorkflowDraft): CreateWorkflowRequest {
+  const plannerClientId = draft.planner.client_id.trim() || 'codex';
   return {
     name: draft.name.trim(),
     description: draft.description.trim(),
     planner: {
-      client_id: draft.planner.client_id.trim() || 'claude',
+      client_id: plannerClientId,
       model_id: draft.planner.model_id.trim(),
       reasoning_effort: draft.planner.reasoning_effort.trim(),
       custom_params: draft.planner.custom_params.trim(),
       responsibility: draft.planner.responsibility.trim(),
     },
-    subagents: draftToSubagentInputs(draft.subagents, false),
+    subagents: draftToSubagentInputs(draft.subagents, plannerClientId, false),
     execution_rules: draft.execution_rules.trim(),
     bound_project_ids: draft.bound_project_ids,
   };
 }
 
 export function draftToUpdateRequest(draft: WorkflowDraft): UpdateWorkflowRequest {
+  const plannerClientId = draft.planner.client_id.trim() || 'codex';
   return {
     name: draft.name.trim(),
     description: draft.description.trim(),
     planner: {
-      client_id: draft.planner.client_id.trim() || 'claude',
+      client_id: plannerClientId,
       model_id: draft.planner.model_id.trim(),
       reasoning_effort: draft.planner.reasoning_effort.trim(),
       custom_params: draft.planner.custom_params.trim(),
       responsibility: draft.planner.responsibility.trim(),
     },
-    subagents: draftToSubagentInputs(draft.subagents, true),
+    subagents: draftToSubagentInputs(draft.subagents, plannerClientId, true),
     execution_rules: draft.execution_rules.trim(),
   };
 }
@@ -208,8 +407,10 @@ function isAgentClientId(id: string, kind?: string): boolean {
 
 export interface WorkflowModelOption {
   id: string;
+  displayName?: string;
   provider: string;
   sourceLabel: string;
+  supportedEfforts?: string[];
   recommended: boolean;
 }
 
@@ -389,7 +590,15 @@ export function buildSelectableModels(
   const lowerClient = clientId.trim().toLowerCase();
   const byId = new Map<
     string,
-    { id: string; sourceLabel: string; explicitRecommended: boolean; order: number }
+    {
+      id: string;
+      displayName?: string;
+      provider: string;
+      sourceLabel: string;
+      supportedEfforts?: string[];
+      explicitRecommended: boolean;
+      order: number;
+    }
   >();
   let seq = 0;
 
@@ -397,6 +606,11 @@ export function buildSelectableModels(
     m: string | null | undefined,
     sourceLabel: string,
     explicitRecommended = false,
+    extra?: {
+      displayName?: string;
+      provider?: string;
+      supportedEfforts?: string[];
+    },
   ) => {
     const clean = (m ?? '').trim();
     if (!clean) return;
@@ -404,7 +618,10 @@ export function buildSelectableModels(
     if (!existing) {
       byId.set(clean, {
         id: clean,
+        displayName: extra?.displayName,
+        provider: extra?.provider || inferModelProvider(clean),
         sourceLabel,
+        supportedEfforts: extra?.supportedEfforts,
         explicitRecommended,
         order: seq++,
       });
@@ -413,41 +630,24 @@ export function buildSelectableModels(
     }
   };
 
-  const isEcpaId = (id: string) => {
-    const l = id.trim().toLowerCase();
-    return l === 'ecpa_kernel' || l.startsWith('ecpa_oauth:') || l.startsWith('acp:');
-  };
-
-  // 1. Live aggregated & bound account models (/v1/models)
+  // Strictly only show models discovered for the currently selected client
   for (const d of discovered) {
-    if (d.clientId.trim().toLowerCase() === 'ecpa_kernel') {
-      for (const m of d.discoveredModels ?? []) push(m, '已启用模型');
+    if (d.clientId.trim().toLowerCase() !== lowerClient) continue;
+    for (const detail of d.modelDetails ?? []) {
+      push(detail.id, detail.sourceLabel || '客户端已发现', true, {
+        displayName: detail.displayName || undefined,
+        provider: detail.provider || undefined,
+        supportedEfforts:
+          detail.supportedEfforts && detail.supportedEfforts.length > 0
+            ? detail.supportedEfforts
+            : undefined,
+      });
     }
-  }
-  for (const b of backends) {
-    if (b.id.trim().toLowerCase() === 'ecpa_kernel') {
-      for (const m of b.models ?? []) push(m, '已启用模型');
-    }
-  }
-  for (const d of discovered) {
-    const did = d.clientId.trim().toLowerCase();
-    if (did !== 'ecpa_kernel' && isEcpaId(did)) {
-      for (const m of d.discoveredModels ?? []) push(m, '已发现模型');
-    }
-  }
-  for (const b of backends) {
-    const bid = b.id.trim().toLowerCase();
-    if (bid !== 'ecpa_kernel' && isEcpaId(bid)) {
-      for (const m of b.models ?? []) push(m, '已发现模型');
+    for (const m of d.discoveredModels ?? []) {
+      push(m, '客户端已发现', true);
     }
   }
 
-  // 2. Client-scoped discovered & custom models (marked recommended for active client)
-  for (const d of discovered) {
-    if (d.clientId.trim().toLowerCase() === lowerClient) {
-      for (const m of d.discoveredModels ?? []) push(m, '客户端已发现', true);
-    }
-  }
   for (const b of backends) {
     const bid = b.id.trim().toLowerCase();
     const bKind = (b.cliKind ?? '').trim().toLowerCase();
@@ -455,6 +655,7 @@ export function buildSelectableModels(
       for (const m of b.models ?? []) push(m, '客户端已发现', true);
     }
   }
+
   for (const cm of customModels) {
     const scope = (cm.client_id ?? '').trim().toLowerCase();
     if (scope && (scope === lowerClient || scope === `cli:custom:${lowerClient}`)) {
@@ -462,35 +663,20 @@ export function buildSelectableModels(
     }
   }
 
-  // 3. Remaining global / discovered / backend / custom models
-  for (const cm of customModels) {
-    if (!cm.client_id || !cm.client_id.trim()) {
-      push(cm.model_id, '全局已启用模型');
-    }
-  }
-  for (const d of discovered) {
-    for (const m of d.discoveredModels ?? []) push(m, '客户端已发现');
-  }
-  for (const b of backends) {
-    for (const m of b.models ?? []) push(m, '已发现模型');
-  }
-  for (const cm of customModels) {
-    push(cm.model_id, '自定义模型');
-  }
-
-  // 4. Preserve already-saved model value if absent from live list
+  // Preserve an already-saved model value if absent from the live catalog
   const saved = currentModelId.trim();
   if (saved && !byId.has(saved)) {
-    push(saved, '当前已保存配置');
+    push(saved, '当前已保存配置', false);
   }
 
   const options: WorkflowModelOption[] = Array.from(byId.values())
     .map((item) => ({
       id: item.id,
-      provider: inferModelProvider(item.id),
+      displayName: item.displayName,
+      provider: item.provider,
       sourceLabel: item.sourceLabel,
-      recommended:
-        item.explicitRecommended || isModelRecommendedForClient(item.id, clientId),
+      supportedEfforts: item.supportedEfforts,
+      recommended: item.explicitRecommended,
       _order: item.order,
     }))
     .sort((a, b) => {

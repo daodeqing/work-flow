@@ -1,8 +1,8 @@
 use serde_json::{json, Map, Value};
 use wp_core::dto::mcp::{
     mcp_tools_schema, CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput,
-    HandoffUpdateInput, RecordVerificationInput, SearchMemoryInput, WorkflowGetForProjectInput,
-    WorkflowGetInput, WorkflowListInput,
+    HandoffUpdateInput, RecordVerificationInput, SearchMemoryInput, WorkflowDispatchSubagentInput,
+    WorkflowGetForProjectInput, WorkflowGetInput, WorkflowListInput, WorkflowVerifyInput,
 };
 
 use crate::bridge::{format_tool_outcome, McpBridge};
@@ -210,6 +210,21 @@ impl McpServer {
             "workflow_get_for_project" => {
                 match serde_json::from_value::<WorkflowGetForProjectInput>(args) {
                     Ok(input) => self.bridge.execute_workflow_get_for_project(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
+            "workflow_discover_clients" => self.bridge.execute_workflow_discover_clients(),
+            "workflow_verify" => match serde_json::from_value::<WorkflowVerifyInput>(args) {
+                Ok(input) => self.bridge.execute_workflow_verify(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
+            "workflow_dispatch_subagent" => {
+                match serde_json::from_value::<WorkflowDispatchSubagentInput>(args) {
+                    Ok(input) => self.bridge.execute_workflow_dispatch_subagent(input),
                     Err(err) => {
                         return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
                     }

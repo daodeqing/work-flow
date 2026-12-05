@@ -239,10 +239,26 @@ pub fn api_v1_router() -> Router<AppState> {
             post(mcp_http::internal_workflow_get_for_project),
         )
         .route(
+            "/internal/mcp/workflow_discover_clients",
+            post(mcp_http::internal_workflow_discover_clients),
+        )
+        .route(
+            "/internal/mcp/workflow_verify",
+            post(mcp_http::internal_workflow_verify),
+        )
+        .route(
+            "/internal/mcp/workflow_dispatch_subagent",
+            post(mcp_http::internal_workflow_dispatch_subagent),
+        )
+        .route(
             "/internal/mcp/project_record_verification",
             post(mcp_http::internal_record_verification),
         )
         // Multi-Workflow Orchestration & Custom Models/Clients Registry
+        .route(
+            "/workflows/clients/discover",
+            get(workflows::discover_clients),
+        )
         .route(
             "/workflows",
             get(workflows::list_workflows).post(workflows::create_workflow),
@@ -278,6 +294,11 @@ pub fn api_v1_router() -> Router<AppState> {
         .route(
             "/workflows/{id}/launch-prompt",
             post(workflows::launch_prompt),
+        )
+        .route("/workflows/{id}/verify", post(workflows::verify_workflow))
+        .route(
+            "/workflows/{id}/dispatch",
+            post(workflows::dispatch_subagent),
         )
         .route(
             "/registry/models",

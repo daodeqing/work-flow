@@ -25,9 +25,10 @@ import type {
   WorkflowDiscoveredClientDto,
 } from '../../../types/api';
 import {
+  WORKFLOW_TEMPLATES,
+  applyTemplateToDraft,
   buildEffortOptions,
   buildSelectableModels,
-  formatClientDisplayName,
   formatWorkflowSlashCommand,
   truncateLabel,
   type ClientOption,
@@ -99,6 +100,7 @@ export function WorkflowEditorForm({
   const { tx, clientLabel } = useI18n();
 
   const [projectDropdownOpen, setProjectDropdownOpen] = useState(false);
+  const [templateDropdownOpen, setTemplateDropdownOpen] = useState(false);
   const [expandedSubagents, setExpandedSubagents] = useState<Set<number>>(() => new Set());
   const [rulesExpanded, setRulesExpanded] = useState(false);
   const nameErrorId = useId();
@@ -107,6 +109,8 @@ export function WorkflowEditorForm({
   const subagentContentId = useId();
   const projectDropdownRef = useRef<HTMLDivElement | null>(null);
   const projectTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const templateDropdownRef = useRef<HTMLDivElement | null>(null);
+  const templateTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Reset collapsible states and popover whenever switching workflows
   const workflowSelectionKey = isNew ? '__new__' : (draft.id ?? '__none__');
@@ -114,25 +118,43 @@ export function WorkflowEditorForm({
     setExpandedSubagents(new Set());
     setRulesExpanded(false);
     setProjectDropdownOpen(false);
+    setTemplateDropdownOpen(false);
   }, [workflowSelectionKey]);
 
-  // Close project dropdown on outside click.
+  // Close dropdowns on outside click.
   useEffect(() => {
-    if (!projectDropdownOpen) return;
+    if (!projectDropdownOpen && !templateDropdownOpen) return;
 
     const handleMouseDown = (event: MouseEvent) => {
       if (
+        projectDropdownOpen &&
         projectDropdownRef.current &&
         !projectDropdownRef.current.contains(event.target as Node)
       ) {
         setProjectDropdownOpen(false);
+      }
+      if (
+        templateDropdownOpen &&
+        templateDropdownRef.current &&
+        !templateDropdownRef.current.contains(event.target as Node)
+      ) {
+        setTemplateDropdownOpen(false);
       }
     };
     document.addEventListener('mousedown', handleMouseDown);
     return () => {
       document.removeEventListener('mousedown', handleMouseDown);
     };
-  }, [projectDropdownOpen]);
+  }, [projectDropdownOpen, templateDropdownOpen]);
+
+  const activeDiscoveredClient = useMemo(
+    () =>
+      discoveredClients.find(
+        (d) =>
+          d.clientId.trim().toLowerCase() === draft.planner.client_id.trim().toLowerCase(),
+      ) ?? null,
+    [discoveredClients, draft.planner.client_id],
+  );
 
   const plannerModels = useMemo(
     () =>
@@ -374,6 +396,65 @@ export function WorkflowEditorForm({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <div
+            ref={templateDropdownRef}
+            className="relative"
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape' || !templateDropdownOpen) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setTemplateDropdownOpen(false);
+              templateTriggerRef.current?.focus();
+            }}
+          >
+            <Button
+              ref={templateTriggerRef}
+              size="xs"
+              variant="secondary"
+              data-testid="workflow-template-picker-btn"
+              aria-expanded={templateDropdownOpen}
+              onClick={() => setTemplateDropdownOpen((v) => !v)}
+            >
+              <span>{tx('模板一键填写', 'Fill Template')}</span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            </Button>
+            {templateDropdownOpen && (
+              <div
+                data-testid="workflow-template-picker-menu"
+                className="absolute right-0 top-full z-40 mt-1 w-80 rounded-xl border border-[#CBD5E1] bg-white p-1.5 shadow-xl space-y-1"
+              >
+                <div className="px-2 py-1 text-[10.5px] font-semibold text-[#64748B]">
+                  {tx('选择模板后自动填入名称、职责与子代理', 'Auto-fill workflow structure & subagents')}
+                </div>
+                {WORKFLOW_TEMPLATES.map((tpl) => (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    data-testid={`workflow-template-opt-${tpl.id}`}
+                    onClick={() => {
+                      onChangeDraft((prev) =>
+                        applyTemplateToDraft(tpl, prev, prev.planner.client_id || 'codex'),
+                      );
+                      onClearNameError();
+                      setExpandedSubagents(new Set([0]));
+                      setTemplateDropdownOpen(false);
+                      toast.success(
+                        tx(`已填入模板「${tpl.name}」`, `Applied template "${tpl.labelEn}"`),
+                      );
+                    }}
+                    className="w-full rounded-lg px-2 py-1.5 text-left hover:bg-[#F8FAFC] transition-colors"
+                  >
+                    <div className="text-[12px] font-semibold text-[#0F172A]">
+                      {tx(tpl.labelZh, tpl.labelEn)}
+                    </div>
+                    <div className="mt-0.5 text-[10.5px] leading-snug text-[#64748B]">
+                      {tx(tpl.summaryZh, tpl.summaryEn)}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
           <Button
             size="xs"
             variant="primary"
@@ -513,12 +594,42 @@ export function WorkflowEditorForm({
             <select
               data-testid="planner-client-select"
               value={draft.planner.client_id}
-              onChange={(e) =>
-                onChangeDraft((prev) => ({
-                  ...prev,
-                  planner: { ...prev.planner, client_id: e.target.value },
-                }))
-              }
+              onChange={(e) => {
+                const nextClientId = e.target.value;
+                const allowedModelIds = new Set(
+                  buildSelectableModels(
+                    nextClientId,
+                    customModels,
+                    discoveredClients,
+                    backends,
+                    '',
+                  ).map((m) => m.id),
+                );
+                onChangeDraft((prev) => {
+                  const switched = prev.planner.client_id !== nextClientId;
+                  return {
+                    ...prev,
+                    planner: {
+                      ...prev.planner,
+                      client_id: nextClientId,
+                      model_id:
+                        switched &&
+                        prev.planner.model_id &&
+                        !allowedModelIds.has(prev.planner.model_id)
+                          ? ''
+                          : prev.planner.model_id,
+                    },
+                    subagents: prev.subagents.map((s) => ({
+                      ...s,
+                      client_id: nextClientId,
+                      model_id:
+                        switched && s.model_id && !allowedModelIds.has(s.model_id)
+                          ? ''
+                          : s.model_id,
+                    })),
+                  };
+                });
+              }}
               className="wf-input"
             >
               {clientOptions.map((c) => (
@@ -676,6 +787,24 @@ export function WorkflowEditorForm({
           </div>
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
+          <span>
+            {activeDiscoveredClient && plannerModels.length > 0
+              ? tx(
+                  `当前主控客户端已探测 ${plannerModels.length} 个模型（来源：${
+                    activeDiscoveredClient.runtimeSources?.join(' · ') || '本地配置'
+                  }），所有子代理将统一继承该客户端与模型目录。`,
+                  `Detected ${plannerModels.length} models (${
+                    activeDiscoveredClient.runtimeSources?.join(' · ') || 'local config'
+                  }); subagents inherit this client.`,
+                )
+              : tx(
+                  '子代理统一继承整体规划者选择的客户端与该客户端模型目录。',
+                  'All subagents inherit the planner client and its discovered model catalog.',
+                )}
+          </span>
+        </div>
+
         <label className="block space-y-1">
           <span className="text-[11.5px] font-medium text-[#475569]">
             {tx('规划者职责说明', 'Planner Responsibility')}
@@ -750,7 +879,7 @@ export function WorkflowEditorForm({
             {draft.subagents.map((sub, idx) => {
               const isExpanded = expandedSubagents.has(idx);
               const subModels = buildSelectableModels(
-                sub.client_id,
+                draft.planner.client_id,
                 customModels,
                 discoveredClients,
                 backends,
@@ -760,7 +889,6 @@ export function WorkflowEditorForm({
               const displayName = sub.name.trim()
                 ? truncateLabel(sub.name.trim(), 24)
                 : tx('未命名子代理', 'Untitled Subagent');
-              const clientDisplay = formatClientDisplayName(sub.client_id, clientOptions);
               const modelDisplay = sub.model_id.trim() || tx('默认模型', 'Default');
 
               return (
@@ -799,13 +927,10 @@ export function WorkflowEditorForm({
                         <span className="truncate">{displayName}</span>
                       </Button>
 
-                      {/* Summary metadata chips */}
-                      <span className="rounded border border-[#E2E8F0] bg-white px-1.5 py-0.2 text-[10.5px] font-medium text-[#334155] shrink-0">
-                        {clientDisplay}
-                      </span>
+                      {/* Summary metadata chips (client inherited from planner) */}
                       <span
                         title={modelDisplay}
-                        className="max-w-[140px] truncate rounded border border-[#E2E8F0] bg-white px-1.5 py-0.2 font-mono text-[10.5px] text-[#475569]"
+                        className="max-w-[160px] truncate rounded border border-[#E2E8F0] bg-white px-1.5 py-0.2 font-mono text-[10.5px] text-[#475569]"
                       >
                         {modelDisplay}
                       </span>
@@ -882,28 +1007,8 @@ export function WorkflowEditorForm({
                         </label>
                       </div>
 
-                      {/* Row 2: Client | Model | Reasoning Effort (3 columns, no extra params) */}
-                      <div className="grid grid-cols-1 gap-2 md:grid-cols-3">
-                        <label className="block space-y-1 min-w-0">
-                          <span className="text-[11px] font-medium text-[#475569]">
-                            {tx('客户端', 'Client')}
-                          </span>
-                          <select
-                            data-testid={`subagent-client-${idx}`}
-                            value={sub.client_id}
-                            onChange={(e) =>
-                              handleUpdateSubagent(idx, { client_id: e.target.value })
-                            }
-                            className="wf-input"
-                          >
-                            {clientOptions.map((c) => (
-                              <option key={c.id} value={c.id}>
-                                {c.label}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-
+                      {/* Row 2: Model | Reasoning Effort (Client inherited from planner) */}
+                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                         <div className="space-y-1 min-w-0">
                           <span className="block text-[11px] font-medium text-[#475569]">
                             {tx('使用模型', 'Model')}
@@ -914,7 +1019,10 @@ export function WorkflowEditorForm({
                             value={sub.model_id}
                             options={subModels}
                             onChange={(modelId) =>
-                              handleUpdateSubagent(idx, { model_id: modelId })
+                              handleUpdateSubagent(idx, {
+                                client_id: draft.planner.client_id,
+                                model_id: modelId,
+                              })
                             }
                             dataTestId={`subagent-model-${idx}`}
                           />
@@ -928,7 +1036,10 @@ export function WorkflowEditorForm({
                             data-testid={`subagent-effort-${idx}`}
                             value={sub.reasoning_effort}
                             onChange={(e) =>
-                              handleUpdateSubagent(idx, { reasoning_effort: e.target.value })
+                              handleUpdateSubagent(idx, {
+                                client_id: draft.planner.client_id,
+                                reasoning_effort: e.target.value,
+                              })
                             }
                             className="wf-input"
                           >

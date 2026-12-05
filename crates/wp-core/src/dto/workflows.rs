@@ -64,6 +64,7 @@ pub struct WorkflowSubagentInput {
     pub responsibility: String,
     #[serde(default)]
     pub is_readonly: bool,
+    #[serde(default)]
     pub client_id: String,
     #[serde(default)]
     pub model_id: String,
@@ -129,6 +130,8 @@ pub struct SyncWorkflowRequest {
 pub struct SyncWorkflowClientResultDto {
     pub client_id: String,
     pub rule_target_paths: Vec<String>,
+    #[serde(default)]
+    pub native_agent_paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_target_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,4 +251,93 @@ pub struct UpsertCustomClientRequest {
     pub mcp_config_path: Option<String>,
     #[serde(default)]
     pub mcp_config_format: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowDiscoveredModelDto {
+    pub id: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_instance_id: Option<String>,
+    #[serde(default)]
+    pub source_label: String,
+    #[serde(default)]
+    pub supported_efforts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowDiscoveredClientDto {
+    pub client_id: String,
+    pub name: String,
+    pub kind: String,
+    pub installed: bool,
+    pub detected: bool,
+    pub binary_path: Option<String>,
+    pub config_path: Option<String>,
+    pub discovered_models: Vec<String>,
+    #[serde(default)]
+    pub model_details: Vec<WorkflowDiscoveredModelDto>,
+    #[serde(default)]
+    pub runtime_sources: Vec<String>,
+    pub capabilities: Vec<String>,
+    pub rule_sync_supported: bool,
+    pub mcp_sync_supported: bool,
+    pub removable: bool,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowVerifyCheckDto {
+    pub key: String,
+    pub label: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkflowVerifyResponse {
+    pub ok: bool,
+    pub workflow_id: String,
+    pub client_id: String,
+    pub client_detected: bool,
+    #[serde(default)]
+    pub runtime_sources: Vec<String>,
+    #[serde(default)]
+    pub checks: Vec<WorkflowVerifyCheckDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DispatchWorkflowSubagentRequest {
+    #[serde(default)]
+    pub subagent_id: Option<String>,
+    #[serde(default)]
+    pub subagent_name: Option<String>,
+    pub task_prompt: String,
+    #[serde(default)]
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DispatchWorkflowSubagentResponse {
+    pub ok: bool,
+    pub workflow_id: String,
+    pub subagent_id: String,
+    pub subagent_name: String,
+    pub runner: String,
+    pub client_id: String,
+    pub model_id: String,
+    pub is_readonly: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub output: String,
+    pub duration_ms: u64,
 }

@@ -62,6 +62,35 @@ pub fn parse_colors_toml(raw: &str) -> BTreeMap<String, String> {
     colors
 }
 
+fn parse_theme_mode(raw: &str) -> Option<bool> {
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('[') {
+            continue;
+        }
+        let Some((raw_key, raw_rest)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim().trim_matches('"').trim_matches('\'');
+        if !key.eq_ignore_ascii_case("mode") {
+            continue;
+        }
+        let val = raw_rest
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'')
+            .trim()
+            .to_ascii_lowercase();
+        if val == "light" {
+            return Some(true);
+        }
+        if val == "dark" {
+            return Some(false);
+        }
+    }
+    None
+}
+
 fn hex_is_light(hex: &str) -> bool {
     let trimmed = hex.trim_start_matches('#');
     if trimmed.len() < 6 {
@@ -87,25 +116,53 @@ fn resolve_omarchy_theme_dir() -> Option<PathBuf> {
             return Some(PathBuf::from(trimmed));
         }
     }
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        let trimmed = xdg.trim();
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(xdg_state) = std::env::var("XDG_STATE_HOME") {
+        let trimmed = xdg_state.trim();
         if !trimmed.is_empty() {
-            let candidate = PathBuf::from(trimmed).join("omarchy/current/theme");
-            if candidate.exists() {
-                return Some(candidate);
-            }
+            candidates.push(PathBuf::from(trimmed).join("omarchy/current/theme"));
         }
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from)?;
-    Some(home.join(".config/omarchy/current/theme"))
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.push(home.join(".local/state/omarchy/current/theme"));
+    }
+    if let Ok(xdg_cfg) = std::env::var("XDG_CONFIG_HOME") {
+        let trimmed = xdg_cfg.trim();
+        if !trimmed.is_empty() {
+            candidates.push(PathBuf::from(trimmed).join("omarchy/current/theme"));
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        candidates.push(home.join(".config/omarchy/current/theme"));
+    }
+
+    for candidate in &candidates {
+        if candidate.join("colors.toml").is_file() {
+            return Some(candidate.clone());
+        }
+    }
+    for candidate in &candidates {
+        if candidate.exists() {
+            return Some(candidate.clone());
+        }
+    }
+    candidates.into_iter().next()
 }
 
 fn detect_theme_name(theme_dir: &Path) -> Option<String> {
-    let name_file = theme_dir.join("theme.name");
-    if let Ok(raw) = std::fs::read_to_string(&name_file) {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
+    for candidate in [
+        Some(theme_dir.join("theme.name")),
+        theme_dir.parent().map(|p| p.join("theme.name")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(raw) = std::fs::read_to_string(&candidate) {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
         }
     }
     let canonical = std::fs::canonicalize(theme_dir).ok()?;
@@ -139,8 +196,10 @@ pub fn load_omarchy_theme_from_dir(theme_dir: &Path) -> OmarchyThemeResponse {
         };
     }
 
-    let is_light = theme_dir.join("light.mode").exists()
-        || colors.get("background").is_some_and(|bg| hex_is_light(bg));
+    let is_light = parse_theme_mode(&raw).unwrap_or_else(|| {
+        theme_dir.join("light.mode").exists()
+            || colors.get("background").is_some_and(|bg| hex_is_light(bg))
+    });
 
     OmarchyThemeResponse {
         available: true,
@@ -236,6 +295,44 @@ bad_hex = "#12345"
         assert_eq!(
             loaded.colors.get("accent").map(String::as_str),
             Some("#1e66f5")
+        );
+    }
+
+    #[test]
+    fn loads_quattro_state_theme_with_mode_and_sibling_theme_name() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let current_dir = tmp.path().join("current");
+        let theme_dir = current_dir.join("theme");
+        std::fs::create_dir_all(&theme_dir).expect("mkdir");
+        std::fs::write(current_dir.join("theme.name"), "tokyo-night\n").expect("write theme.name");
+        std::fs::write(
+            theme_dir.join("colors.toml"),
+            r##"
+mode = "dark"
+accent = "#7aa2f7"
+background = "#1a1b26"
+lighter_background = "#24283b"
+darker_background = "#0e0e14"
+foreground = "#a9b1d6"
+bright_foreground = "#c0caf5"
+red = "#f7768e"
+yellow = "#e0af68"
+green = "#9ece6a"
+"##,
+        )
+        .expect("write colors.toml");
+
+        let loaded = load_omarchy_theme_from_dir(&theme_dir);
+        assert!(loaded.available);
+        assert!(!loaded.is_light);
+        assert_eq!(loaded.theme_name.as_deref(), Some("tokyo-night"));
+        assert_eq!(
+            loaded.colors.get("lighter_background").map(String::as_str),
+            Some("#24283b")
+        );
+        assert_eq!(
+            loaded.colors.get("bright_foreground").map(String::as_str),
+            Some("#c0caf5")
         );
     }
 }

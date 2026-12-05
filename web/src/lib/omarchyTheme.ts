@@ -65,12 +65,27 @@ export function applyOmarchyTheme(theme: OmarchyThemeDto): void {
   const c = theme.colors ?? {};
   const isLight = Boolean(theme.is_light);
   const bg = safeHex(c.background, isLight ? '#eff1f5' : '#1a1b26');
-  const fg = safeHex(c.foreground, isLight ? '#2c2f3e' : '#c0caf5');
+  const bgSurface = safeHex(
+    c.lighter_background,
+    isLight ? '#ffffff' : '#24283b',
+  );
+  const bgSunken = safeHex(
+    c.darker_background || c.color0,
+    isLight ? '#e6e9ef' : '#0e0e14',
+  );
+  const fg = safeHex(c.foreground, isLight ? '#2c2f3e' : '#a9b1d6');
+  const fgBright = safeHex(c.bright_foreground, fg);
+  const fgDim = safeHex(
+    c.dark_foreground || c.color8,
+    isLight ? '#6c6f85' : '#565f89',
+  );
   const accent = safeHex(c.accent || c.color4 || c.color12, isLight ? '#1e66f5' : '#7aa2f7');
   const red = safeHex(c.color1 || c.color9, isLight ? '#d20f39' : '#f7768e');
   const green = safeHex(c.color2 || c.color10, isLight ? '#40a02b' : '#9ece6a');
   const yellow = safeHex(c.color3 || c.color11, isLight ? '#df8e1d' : '#e0af68');
-  const muted = safeHex(c.color8, isLight ? '#6c6f85' : '#565f89');
+  const magenta = safeHex(c.color5 || c.color13, isLight ? '#8839ef' : '#bb9af7');
+  const cyan = safeHex(c.color6 || c.color14, isLight ? '#179299' : '#7dcfff');
+  const muted = safeHex(c.color8 || c.dark_foreground, fgDim);
 
   const root = document.documentElement;
   root.dataset.omarchyTheme = 'active';
@@ -80,11 +95,17 @@ export function applyOmarchyTheme(theme: OmarchyThemeDto): void {
   }
 
   root.style.setProperty('--omarchy-bg', bg);
+  root.style.setProperty('--omarchy-bg-surface', bgSurface);
+  root.style.setProperty('--omarchy-bg-sunken', bgSunken);
   root.style.setProperty('--omarchy-fg', fg);
+  root.style.setProperty('--omarchy-fg-bright', fgBright);
+  root.style.setProperty('--omarchy-fg-dim', fgDim);
   root.style.setProperty('--omarchy-accent', accent);
   root.style.setProperty('--omarchy-red', red);
   root.style.setProperty('--omarchy-green', green);
   root.style.setProperty('--omarchy-yellow', yellow);
+  root.style.setProperty('--omarchy-magenta', magenta);
+  root.style.setProperty('--omarchy-cyan', cyan);
   root.style.setProperty('--omarchy-muted', muted);
 }
 

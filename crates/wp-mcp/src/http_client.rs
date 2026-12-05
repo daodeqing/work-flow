@@ -112,6 +112,15 @@ pub fn post_json(
     endpoint_path: &str,
     body: &[u8],
 ) -> Result<HttpResponse, TransportError> {
+    post_json_with_timeout(hub_url, endpoint_path, body, IO_READ_TIMEOUT)
+}
+
+pub fn post_json_with_timeout(
+    hub_url: &str,
+    endpoint_path: &str,
+    body: &[u8],
+    read_timeout: Duration,
+) -> Result<HttpResponse, TransportError> {
     let parsed = parse_http_url(hub_url)?;
     let full_path = if endpoint_path.starts_with('/') {
         format!("{}{}", parsed.base_path, endpoint_path)
@@ -154,7 +163,7 @@ pub fn post_json(
     })?;
 
     stream
-        .set_read_timeout(Some(IO_READ_TIMEOUT))
+        .set_read_timeout(Some(read_timeout))
         .map_err(|err| TransportError(format!("failed to set read timeout: {err}")))?;
     stream
         .set_write_timeout(Some(IO_WRITE_TIMEOUT))

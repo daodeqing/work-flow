@@ -1,4 +1,4 @@
-import { invokeNativeTauri, isNativeTauriRuntime } from './client';
+import { invokeNativeTauri, isNativeTauriRuntime, requestJson } from './client';
 import { workflowsApi } from './workflows';
 import type {
   CustomClientEntry,
@@ -8,6 +8,16 @@ import type {
 
 export const advisorApi = {
   discoverWorkflowClients: async (): Promise<WorkflowDiscoveredClientDto[]> => {
+    try {
+      const live = await requestJson<WorkflowDiscoveredClientDto[]>(
+        '/api/v1/workflows/clients/discover',
+      );
+      if (Array.isArray(live) && live.length > 0) {
+        return live;
+      }
+    } catch {
+      // Fallback to native Tauri IPC or browser static discovery when hub endpoint is unavailable
+    }
     if (isNativeTauriRuntime()) {
       return invokeNativeTauri<WorkflowDiscoveredClientDto[]>('workflow_discover_clients');
     }

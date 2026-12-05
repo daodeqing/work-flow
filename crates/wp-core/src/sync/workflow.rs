@@ -49,6 +49,7 @@ enum TargetWriteKind {
     Rule(RuleSyncFormat),
     Mcp(WorkflowMcpFormat),
     SlashCommand(SlashCommandFormat),
+    NativeAgent,
 }
 
 struct ClaimedTarget {
@@ -128,6 +129,11 @@ struct SlashCommandTargetSpec {
     content: String,
 }
 
+struct NativeAgentTargetSpec {
+    target_path: PathBuf,
+    content: String,
+}
+
 struct PreparedFileWrite {
     client_id: String,
     target_path: PathBuf,
@@ -143,6 +149,7 @@ pub fn sync_workflow(
     workflow_id: &str,
     req: SyncWorkflowRequest,
 ) -> WpResult<SyncWorkflowResponse> {
+    let wf = get_workflow(conn, workflow_id)?;
     let mut client_ids = Vec::new();
     let mut seen_clients = HashSet::new();
     for raw in &req.client_ids {
@@ -156,9 +163,7 @@ pub fn sync_workflow(
         }
     }
     if client_ids.is_empty() {
-        return Err(WpError::Validation(
-            "at least one client_id must be specified for workflow sync".to_string(),
-        ));
+        client_ids.push(wf.planner.client_id.clone());
     }
 
     let _sync_lock = if !req.dry_run {
@@ -166,8 +171,6 @@ pub fn sync_workflow(
     } else {
         None
     };
-
-    let wf = get_workflow(conn, workflow_id)?;
     let mut all_workflows = list_workflows(conn, None)?;
     // Use a stable ordering independent of `updated_at` so syncing one workflow
     // (which bumps its `updated_at`) never churns `/workflow` table rows or `slash_commands`.
@@ -198,11 +201,12 @@ pub fn sync_workflow(
     let mut claimed_targets: HashMap<String, ClaimedTarget> = HashMap::new();
 
     for client_id in &client_ids {
-        let (rule_specs, mcp_spec, slash_specs) = resolve_client_targets(
+        let (rule_specs, mcp_spec, slash_specs, native_agent_specs) = resolve_client_targets(
             conn,
             data_root,
             roots,
             client_id,
+            &wf,
             &bound_project_paths,
             &all_workflows,
             &project_slug_map,
@@ -303,6 +307,27 @@ pub fn sync_workflow(
             )?;
         }
 
+        let mut native_agent_paths = Vec::with_capacity(native_agent_specs.len());
+        for spec in native_agent_specs {
+            validate_writable_target(&spec.target_path, "workflow native agent")?;
+            let existing_bytes = read_existing_bytes(&spec.target_path)?;
+            let desired_bytes = spec.content.into_bytes();
+            let changed = existing_bytes.as_deref() != Some(desired_bytes.as_slice());
+            if changed {
+                client_changed = true;
+            }
+            native_agent_paths.push(strip_verbatim_prefix(&spec.target_path));
+            claim_target_write(
+                &mut claimed_targets,
+                &mut all_writes,
+                client_id,
+                spec.target_path,
+                TargetWriteKind::NativeAgent,
+                desired_bytes,
+                changed,
+            )?;
+        }
+
         let (mcp_target_path, mcp_status) = if let Some(mcp) = mcp_spec {
             validate_writable_target(&mcp.target_path, "MCP config")?;
             let existing_bytes = read_existing_bytes(&mcp.target_path)?;
@@ -363,6 +388,7 @@ pub fn sync_workflow(
         client_results.push(SyncWorkflowClientResultDto {
             client_id: client_id.clone(),
             rule_target_paths,
+            native_agent_paths,
             mcp_target_path,
             mcp_status,
             status,
@@ -569,27 +595,34 @@ fn cleanup_empty_workflow_skill_dirs(restored_files: &[String]) {
         if path.exists() {
             continue;
         }
+        let Some(parent) = path.parent() else {
+            continue;
+        };
         let is_skill_md = path
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.eq_ignore_ascii_case("SKILL.md"));
-        if !is_skill_md {
+        if is_skill_md {
+            let is_workflow_dir = parent
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "workflow" || n.starts_with("wf-"));
+            let is_under_skills = parent
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("skills"));
+            if is_workflow_dir && is_under_skills {
+                let _ = std::fs::remove_dir(parent);
+            }
             continue;
         }
-        let Some(skill_dir) = path.parent() else {
-            continue;
-        };
-        let is_workflow_dir = skill_dir
+        if parent
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n == "workflow" || n.starts_with("wf-"));
-        let is_under_skills = skill_dir
-            .parent()
-            .and_then(|p| p.file_name())
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.eq_ignore_ascii_case("skills"));
-        if is_workflow_dir && is_under_skills {
-            let _ = std::fs::remove_dir(skill_dir);
+            .is_some_and(|n| matches!(n, "agents" | "workflows" | "global_workflows"))
+        {
+            let _ = std::fs::remove_dir(parent);
         }
     }
 }
@@ -1017,10 +1050,309 @@ fn render_single_workflow_command(
         "- 严格遵守规划者统筹、可写实施与只读复核分离原则；所有只读检查子代理严禁直接改动代码。"
             .to_string(),
     );
+    lines.push("- 可优先使用已同步的客户端原生子代理配置，或在 MCP 可用时先调用 `workflow_verify` 校验环境，再按步骤调用 `workflow_dispatch_subagent` 调度真实模型子代理。".to_string());
     lines.push("- 交付前必须附上实际运行的构建/测试命令及真实输出；完成后如 MCP 可用，调用 `handoff_update` 回写进展。".to_string());
     lines.push(String::new());
 
     lines.join("\n")
+}
+
+fn subagent_native_name(wf: &WorkflowConfig, sub: &crate::dto::workflows::WorkflowSubagentConfig) -> String {
+    format!("{}--step-{}", wf.command_slug, sub.sort_order)
+}
+
+fn first_line_summary(raw: &str, max_chars: usize, fallback: &str) -> String {
+    let first = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or(fallback);
+    let truncated: String = first.chars().take(max_chars).collect();
+    if truncated.trim().is_empty() {
+        fallback.to_string()
+    } else {
+        truncated.trim().to_string()
+    }
+}
+
+fn build_codex_native_agents(codex_home: &Path, wf: &WorkflowConfig) -> Vec<NativeAgentTargetSpec> {
+    let agents_dir = codex_home.join("agents");
+    wf.subagents
+        .iter()
+        .map(|sub| {
+            let agent_name = subagent_native_name(wf, sub);
+            let mut tbl = toml::map::Map::new();
+            tbl.insert("name".to_string(), toml::Value::String(agent_name.clone()));
+            tbl.insert(
+                "description".to_string(),
+                toml::Value::String(first_line_summary(&sub.responsibility, 180, &sub.name)),
+            );
+            if !sub.model_id.trim().is_empty() {
+                tbl.insert(
+                    "model".to_string(),
+                    toml::Value::String(sub.model_id.trim().to_string()),
+                );
+            }
+            if !sub.reasoning_effort.trim().is_empty() {
+                tbl.insert(
+                    "model_reasoning_effort".to_string(),
+                    toml::Value::String(sub.reasoning_effort.trim().to_string()),
+                );
+            }
+            tbl.insert(
+                "sandbox_mode".to_string(),
+                toml::Value::String(if sub.is_readonly {
+                    "read-only".to_string()
+                } else {
+                    "workspace-write".to_string()
+                }),
+            );
+            let mut instr = format!(
+                "Work Flow 子代理：{}\n所属工作流：{} ({})\n权限模式：{}\n",
+                sub.name,
+                wf.name,
+                wf.id,
+                if sub.is_readonly {
+                    "只读检查（严禁修改代码）"
+                } else {
+                    "可写实施"
+                }
+            );
+            if !sub.responsibility.trim().is_empty() {
+                instr.push_str("\n具体职责：\n");
+                instr.push_str(sub.responsibility.trim());
+                instr.push('\n');
+            }
+            if !wf.execution_rules.trim().is_empty() {
+                instr.push_str("\n工作流协同规则：\n");
+                instr.push_str(wf.execution_rules.trim());
+                instr.push('\n');
+            }
+            tbl.insert("developer_instructions".to_string(), toml::Value::String(instr));
+            let content = toml::to_string_pretty(&toml::Value::Table(tbl)).unwrap_or_default();
+            NativeAgentTargetSpec {
+                target_path: agents_dir.join(format!("{agent_name}.toml")),
+                content,
+            }
+        })
+        .collect()
+}
+
+fn build_claude_native_agents(claude_home: &Path, wf: &WorkflowConfig) -> Vec<NativeAgentTargetSpec> {
+    let agents_dir = claude_home.join("agents");
+    wf.subagents
+        .iter()
+        .map(|sub| {
+            let agent_name = subagent_native_name(wf, sub);
+            let desc = first_line_summary(&sub.responsibility, 180, &sub.name);
+            let mut lines = Vec::new();
+            lines.push("---".to_string());
+            lines.push(format!("name: {agent_name}"));
+            lines.push(format!("description: {}", yaml_double_quoted(&desc, 180)));
+            if !sub.model_id.trim().is_empty() {
+                lines.push(format!("model: {}", sub.model_id.trim()));
+            }
+            if sub.is_readonly {
+                lines.push("tools: Read, Grep, Glob, Bash".to_string());
+                lines.push("disallowedTools: Edit, Write, MultiEdit, NotebookEdit".to_string());
+                lines.push("permissionMode: plan".to_string());
+            }
+            lines.push("---".to_string());
+            lines.push(String::new());
+            lines.push(format!("# {}", sub.name));
+            lines.push(String::new());
+            if !sub.responsibility.trim().is_empty() {
+                lines.push(sub.responsibility.trim().to_string());
+                lines.push(String::new());
+            }
+            if !wf.execution_rules.trim().is_empty() {
+                lines.push("## 工作流协同规则".to_string());
+                lines.push(wf.execution_rules.trim().to_string());
+                lines.push(String::new());
+            }
+            NativeAgentTargetSpec {
+                target_path: agents_dir.join(format!("{agent_name}.md")),
+                content: lines.join("\n"),
+            }
+        })
+        .collect()
+}
+
+fn resolve_t3_model_target(
+    use_system_defaults: bool,
+    model_id: &str,
+    effort: &str,
+) -> Option<serde_json::Value> {
+    let clean_model = model_id.trim();
+    if clean_model.is_empty() {
+        return None;
+    }
+    let mut driver_kind = if clean_model.starts_with("claude-") {
+        "claudeAgent".to_string()
+    } else if clean_model.starts_with("gemini-") {
+        "antigravity".to_string()
+    } else {
+        "codex".to_string()
+    };
+    let mut provider_instance_id = driver_kind.clone();
+
+    if use_system_defaults {
+        if let Some(home) = system_home_dir() {
+            let userdata = home.join(".t3").join("userdata");
+            if let Ok(manifest_raw) = std::fs::read_to_string(userdata.join("model-manifest.json")) {
+                if let Ok(manifest_val) = serde_json::from_str::<serde_json::Value>(&manifest_raw) {
+                    if let Some(providers) = manifest_val
+                        .get("manifest")
+                        .and_then(|m| m.get("providers"))
+                        .and_then(|p| p.as_object())
+                    {
+                        for (drv, info) in providers {
+                            let found_in_models = info
+                                .get("models")
+                                .and_then(|m| m.as_array())
+                                .is_some_and(|arr| {
+                                    arr.iter().any(|item| {
+                                        item.get("id").and_then(|v| v.as_str()) == Some(clean_model)
+                                            || item.get("slug").and_then(|v| v.as_str()) == Some(clean_model)
+                                            || item.as_str() == Some(clean_model)
+                                    })
+                                });
+                            if found_in_models {
+                                driver_kind = drv.clone();
+                                provider_instance_id = drv.clone();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(settings_raw) = std::fs::read_to_string(userdata.join("settings.json")) {
+                if let Ok(settings_val) = serde_json::from_str::<serde_json::Value>(&settings_raw) {
+                    if let Some(instances) = settings_val
+                        .get("providerInstances")
+                        .and_then(|v| v.as_object())
+                    {
+                        for (inst_id, cfg) in instances {
+                            let enabled = cfg
+                                .get("enabled")
+                                .and_then(|v| v.as_bool())
+                                .unwrap_or(true);
+                            let drv = cfg.get("driver").and_then(|v| v.as_str()).unwrap_or("");
+                            if enabled && drv == driver_kind {
+                                provider_instance_id = inst_id.clone();
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut obj = serde_json::json!({
+        "driverKind": driver_kind,
+        "providerInstanceId": provider_instance_id,
+        "model": clean_model,
+    });
+    if !effort.trim().is_empty() {
+        obj["options"] = serde_json::json!({ "reasoningEffort": effort.trim() });
+    }
+    Some(obj)
+}
+
+fn build_t3_native_workflows(
+    t3_root: &Path,
+    use_system_defaults: bool,
+    wf: &WorkflowConfig,
+) -> Vec<NativeAgentTargetSpec> {
+    let workflows_dir = t3_root.join("workflows");
+    let planner_target = resolve_t3_model_target(
+        use_system_defaults,
+        &wf.planner.model_id,
+        &wf.planner.reasoning_effort,
+    );
+    let subagents_json: Vec<serde_json::Value> = wf
+        .subagents
+        .iter()
+        .map(|sub| {
+            let target = resolve_t3_model_target(
+                use_system_defaults,
+                &sub.model_id,
+                &sub.reasoning_effort,
+            );
+            serde_json::json!({
+                "id": sub.id,
+                "sortOrder": sub.sort_order,
+                "name": sub.name,
+                "role": if sub.is_readonly { "review" } else { "implementation" },
+                "isReadonly": sub.is_readonly,
+                "model": sub.model_id,
+                "reasoningEffort": sub.reasoning_effort,
+                "responsibility": sub.responsibility,
+                "delegateTarget": target,
+            })
+        })
+        .collect();
+
+    let payload = serde_json::json!({
+        "schemaVersion": 1,
+        "workflowId": wf.id,
+        "commandSlug": wf.command_slug,
+        "name": wf.name,
+        "description": wf.description,
+        "planner": {
+            "clientId": wf.planner.client_id,
+            "model": wf.planner.model_id,
+            "reasoningEffort": wf.planner.reasoning_effort,
+            "responsibility": wf.planner.responsibility,
+            "target": planner_target,
+        },
+        "subagents": subagents_json,
+        "executionRules": wf.execution_rules,
+    });
+    let content = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string());
+    vec![NativeAgentTargetSpec {
+        target_path: workflows_dir.join(format!("{}.json", wf.command_slug)),
+        content,
+    }]
+}
+
+fn build_antigravity_native_workflows(
+    gemini_root: &Path,
+    wf: &WorkflowConfig,
+    project_slug_map: &HashMap<String, String>,
+) -> Vec<NativeAgentTargetSpec> {
+    let mut base = render_single_workflow_command(
+        wf,
+        project_slug_map,
+        SlashCommandFormat::SkillMarkdown,
+    );
+    if !wf.subagents.is_empty() {
+        base.push_str("\n## Antigravity 原生子代理与模型调度指引\n");
+        for sub in &wf.subagents {
+            let model_note = if sub.model_id.trim().is_empty() {
+                "跟随默认".to_string()
+            } else {
+                sub.model_id.trim().to_string()
+            };
+            base.push_str(&format!(
+                "- **{}** (`{}`): `define_subagent` 设置 `EnableWriteTools: {}`；若需指定模型 `{}` 或跨 ECPA/Cockpit 执行，优先调用 MCP 工具 `workflow_dispatch_subagent(workflow_id: \"{}\", subagent_id: \"{}\", task_prompt: \"...\")`。\n",
+                sub.name,
+                sub.id,
+                if sub.is_readonly { "false" } else { "true" },
+                model_note,
+                wf.id,
+                sub.id,
+            ));
+        }
+    }
+    vec![NativeAgentTargetSpec {
+        target_path: gemini_root
+            .join("config")
+            .join("global_workflows")
+            .join(format!("{}.md", wf.command_slug)),
+        content: base,
+    }]
 }
 
 fn build_skill_slash_specs(
@@ -1091,6 +1423,7 @@ fn resolve_client_targets(
     data_root: &Path,
     roots: &ResolvedClientRoots,
     client_id: &str,
+    wf: &WorkflowConfig,
     bound_project_paths: &[(String, PathBuf)],
     all_workflows: &[WorkflowConfig],
     project_slug_map: &HashMap<String, String>,
@@ -1099,6 +1432,7 @@ fn resolve_client_targets(
     Vec<RuleTargetSpec>,
     Option<McpTargetSpec>,
     Vec<SlashCommandTargetSpec>,
+    Vec<NativeAgentTargetSpec>,
 )> {
     let lower = client_id.trim().to_ascii_lowercase();
     match lower.as_str() {
@@ -1132,7 +1466,8 @@ fn resolve_client_targets(
                 all_workflows,
                 project_slug_map,
             );
-            Ok((rules, mcp, slash_specs))
+            let native_agents = build_antigravity_native_workflows(gemini_root, wf, project_slug_map);
+            Ok((rules, mcp, slash_specs, native_agents))
         }
         "codex" => {
             let codex_home = roots.codex_home.as_ref().ok_or_else(|| {
@@ -1155,7 +1490,8 @@ fn resolve_client_targets(
                 all_workflows,
                 project_slug_map,
             );
-            Ok((rules, mcp, slash_specs))
+            let native_agents = build_codex_native_agents(codex_home, wf);
+            Ok((rules, mcp, slash_specs, native_agents))
         }
         "claude" => {
             let claude_home = roots.claude_home.as_ref().ok_or_else(|| {
@@ -1183,7 +1519,8 @@ fn resolve_client_targets(
                 all_workflows,
                 project_slug_map,
             );
-            Ok((rules, mcp, slash_specs))
+            let native_agents = build_claude_native_agents(claude_home, wf);
+            Ok((rules, mcp, slash_specs, native_agents))
         }
         "t3" => {
             let t3_root = effective_t3_root(data_root, roots);
@@ -1193,7 +1530,9 @@ fn resolve_client_targets(
             }];
             let slash_specs =
                 build_skill_slash_specs(&t3_root.join("skills"), all_workflows, project_slug_map);
-            Ok((rules, None, slash_specs))
+            let native_agents =
+                build_t3_native_workflows(&t3_root, roots.use_system_defaults, wf);
+            Ok((rules, None, slash_specs, native_agents))
         }
         "cindy" => {
             let cindy_home = roots.cindy_home.as_ref().ok_or_else(|| {
@@ -1216,7 +1555,7 @@ fn resolve_client_targets(
                 all_workflows,
                 project_slug_map,
             );
-            Ok((rules, mcp, slash_specs))
+            Ok((rules, mcp, slash_specs, Vec::new()))
         }
         "cindy_global" => {
             let cindy_global = roots.cindy_global_home.as_ref().ok_or_else(|| {
@@ -1239,7 +1578,7 @@ fn resolve_client_targets(
                 all_workflows,
                 project_slug_map,
             );
-            Ok((rules, mcp, slash_specs))
+            Ok((rules, mcp, slash_specs, Vec::new()))
         }
         _ => {
             let custom = get_custom_client(conn, &lower)
@@ -1290,7 +1629,7 @@ fn resolve_client_targets(
                     custom.id
                 )));
             }
-            Ok((rules, mcp, Vec::new()))
+            Ok((rules, mcp, Vec::new(), Vec::new()))
         }
     }
 }

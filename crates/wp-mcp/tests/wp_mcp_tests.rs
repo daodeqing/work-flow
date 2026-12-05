@@ -245,6 +245,9 @@ fn wp_mcp_stdio_protocol_and_offline_wal_fallback_subsecond() {
             "workflow_list",
             "workflow_get",
             "workflow_get_for_project",
+            "workflow_discover_clients",
+            "workflow_verify",
+            "workflow_dispatch_subagent",
             "project_record_verification"
         ]
     );
@@ -688,8 +691,12 @@ fn wp_mcp_workflow_3_tools_and_custom_handoff_offline_wal() {
         spawn_wp_mcp_and_communicate(&data_dir, &closed_hub_url, &requests_phase1, &[]);
     assert_eq!(resps1.len(), 7);
 
-    // tools/list has no enum restriction on handoff_update.client_source
+    // tools/list has no enum restriction on handoff_update.client_source and exposes new workflow tools
     let tools = resps1[1]["result"]["tools"].as_array().unwrap();
+    let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(tool_names.contains(&"workflow_discover_clients"));
+    assert!(tool_names.contains(&"workflow_verify"));
+    assert!(tool_names.contains(&"workflow_dispatch_subagent"));
     let hu_schema = tools
         .iter()
         .find(|t| t["name"] == "handoff_update")
@@ -699,7 +706,7 @@ fn wp_mcp_workflow_3_tools_and_custom_handoff_offline_wal() {
         .is_none());
 
     assert_eq!(resps1[2]["result"]["isError"], false);
-    assert_eq!(resps1[2]["result"]["structuredContent"]["total"], 2);
+    assert_eq!(resps1[2]["result"]["structuredContent"]["total"], 1);
     assert_eq!(resps1[3]["result"]["isError"], false);
     assert_eq!(
         resps1[3]["result"]["structuredContent"]["workflow"]["name"],
@@ -710,7 +717,7 @@ fn wp_mcp_workflow_3_tools_and_custom_handoff_offline_wal() {
     assert_eq!(resps1[5]["result"]["structuredContent"]["total"], 0);
     assert_eq!(
         resps1[5]["result"]["structuredContent"]["default_workflow"]["id"],
-        "builtin-master-fullstack-review"
+        custom_wf.id
     );
     assert_eq!(resps1[6]["result"]["isError"], false);
     assert!(resps1[6]["result"]["structuredContent"]["capsule"]

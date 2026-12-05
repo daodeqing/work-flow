@@ -263,12 +263,17 @@ fn validate_planner(mut planner: WorkflowPlannerConfig) -> WpResult<WorkflowPlan
     Ok(planner)
 }
 
-fn validate_subagents(inputs: Vec<WorkflowSubagentInput>) -> WpResult<Vec<WorkflowSubagentConfig>> {
+fn validate_subagents(
+    inputs: Vec<WorkflowSubagentInput>,
+    planner_client_id: &str,
+) -> WpResult<Vec<WorkflowSubagentConfig>> {
     if inputs.len() > 64 {
         return Err(WpError::Validation(
             "workflow cannot have more than 64 subagents".to_string(),
         ));
     }
+    let normalized_client =
+        validate_text_field(planner_client_id, "planner.client_id", 1, 64, true)?;
     let mut seen_ids = HashSet::new();
     let mut out = Vec::with_capacity(inputs.len());
     for (idx, sub) in inputs.into_iter().enumerate() {
@@ -300,7 +305,11 @@ fn validate_subagents(inputs: Vec<WorkflowSubagentInput>) -> WpResult<Vec<Workfl
             4000,
             false,
         )?;
-        let client_id = validate_text_field(&sub.client_id, "subagent.client_id", 1, 64, true)?;
+        // Enforce single-client alignment: subagents always inherit planner's selected client.
+        if !sub.client_id.trim().is_empty() {
+            let _ = validate_text_field(&sub.client_id, "subagent.client_id", 1, 64, true)?;
+        }
+        let client_id = normalized_client.clone();
         let model_id = validate_text_field(&sub.model_id, "subagent.model_id", 0, 200, true)?;
         let reasoning_effort = validate_text_field(
             &sub.reasoning_effort,
@@ -499,7 +508,7 @@ pub fn create_workflow(conn: &Connection, req: CreateWorkflowRequest) -> WpResul
     let description =
         validate_text_field(&req.description, "workflow description", 0, 2000, false)?;
     let planner = validate_planner(req.planner)?;
-    let subagents = validate_subagents(req.subagents)?;
+    let subagents = validate_subagents(req.subagents, &planner.client_id)?;
     let execution_rules =
         validate_text_field(&req.execution_rules, "execution_rules", 0, 64_000, false)?;
 
@@ -615,6 +624,7 @@ pub fn update_workflow(
         Some(v) => validate_text_field(&v, "workflow description", 0, 2000, false)?,
         None => current.description,
     };
+    let prev_planner_client = current.planner.client_id.clone();
     let planner = match req.planner {
         Some(p) => validate_planner(p)?,
         None => current.planner,
@@ -624,7 +634,7 @@ pub fn update_workflow(
         None => current.execution_rules,
     };
     let new_subagents = match req.subagents {
-        Some(list) => Some(validate_subagents(list)?),
+        Some(list) => Some(validate_subagents(list, &planner.client_id)?),
         None => None,
     };
 
@@ -699,6 +709,11 @@ pub fn update_workflow(
                     ],
                 )?;
             }
+        } else if planner.client_id != prev_planner_client {
+            conn.execute(
+                "UPDATE workflow_subagents SET client_id = ?1 WHERE workflow_id = ?2",
+                params![planner.client_id, current.id],
+            )?;
         }
         Ok(())
     })();
@@ -1659,7 +1674,11 @@ pub fn mcp_workflow_get_for_project(
 
     let (project, workflows) = list_workflows_for_project(conn, stale_days, needle)?;
     let default_workflow = if workflows.is_empty() {
-        get_workflow(conn, BUILTIN_WORKFLOW_ID).ok()
+        get_workflow(conn, BUILTIN_WORKFLOW_ID).ok().or_else(|| {
+            list_workflows(conn, None)
+                .ok()
+                .and_then(|mut all| (!all.is_empty()).then(|| all.remove(0)))
+        })
     } else {
         None
     };

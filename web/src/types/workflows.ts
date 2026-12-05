@@ -84,6 +84,7 @@ export interface SyncWorkflowRequest {
 export interface SyncWorkflowClientResultDto {
   client_id: string;
   rule_target_paths: string[];
+  native_agent_paths?: string[];
   slash_commands?: string[];
   mcp_target_path?: string;
   mcp_status?:
@@ -206,6 +207,15 @@ export interface WorkflowSyncCompletedEventData {
 // Desktop Tauri IPC DTOs (camelCase — matches crates/wp-desktop/src/workflow_clients.rs)
 // ---------------------------------------------------------------------------
 
+export interface WorkflowDiscoveredModelDto {
+  id: string;
+  displayName: string;
+  provider: string;
+  providerInstanceId?: string | null;
+  sourceLabel: string;
+  supportedEfforts: string[];
+}
+
 export interface WorkflowDiscoveredClientDto {
   clientId: string;
   name: string;
@@ -215,11 +225,52 @@ export interface WorkflowDiscoveredClientDto {
   binaryPath: string | null;
   configPath: string | null;
   discoveredModels: string[];
+  modelDetails?: WorkflowDiscoveredModelDto[];
+  runtimeSources?: string[];
   capabilities: string[];
   ruleSyncSupported: boolean;
   mcpSyncSupported: boolean;
   removable: boolean;
   note: string | null;
+}
+
+export interface WorkflowVerifyCheckDto {
+  key: string;
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface WorkflowVerifyResponse {
+  ok: boolean;
+  workflow_id: string;
+  client_id: string;
+  client_detected: boolean;
+  runtime_sources: string[];
+  checks: WorkflowVerifyCheckDto[];
+}
+
+export interface DispatchWorkflowSubagentRequest {
+  subagent_id?: string;
+  subagent_name?: string;
+  task_prompt: string;
+  working_dir?: string;
+  mode?: string;
+  timeout_sec?: number;
+}
+
+export interface DispatchWorkflowSubagentResponse {
+  ok: boolean;
+  workflow_id: string;
+  subagent_id: string;
+  subagent_name: string;
+  runner: string;
+  client_id: string;
+  model_id: string;
+  is_readonly: boolean;
+  exit_code?: number | null;
+  output: string;
+  duration_ms: number;
 }
 
 export interface WorkflowLaunchClientRequest {

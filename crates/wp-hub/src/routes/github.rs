@@ -60,6 +60,22 @@ fn resolve_gh_bin() -> Option<String> {
     if is_truthy_env("WP_ISOLATED_CLIENTS") || is_truthy_env("WP_TEST_ISOLATE_ENV") {
         return None;
     }
+    #[cfg(not(windows))]
+    {
+        if let Some(path_os) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_os) {
+                let candidate = dir.join("gh");
+                if candidate.is_file() {
+                    return Some("gh".to_string());
+                }
+            }
+        }
+        for std_path in ["/usr/bin/gh", "/usr/local/bin/gh", "/opt/homebrew/bin/gh"] {
+            if std::path::Path::new(std_path).is_file() {
+                return Some(std_path.to_string());
+            }
+        }
+    }
     Some("gh".to_string())
 }
 

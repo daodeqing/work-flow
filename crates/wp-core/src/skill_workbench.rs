@@ -60,10 +60,18 @@ pub fn validate_primary_client(client: ClientSource) -> WpResult<()> {
 }
 
 pub(crate) fn effective_t3_root(data_root: &Path, roots: &ResolvedClientRoots) -> PathBuf {
-    roots
-        .t3_export_dir
-        .clone()
-        .unwrap_or_else(|| data_root.join("exports").join("t3"))
+    if let Some(dir) = roots.t3_export_dir.clone() {
+        return dir;
+    }
+    if roots.use_system_defaults {
+        if let Some(home) = crate::config::system_home_dir() {
+            let native_t3 = home.join(".t3");
+            if native_t3.is_dir() {
+                return native_t3;
+            }
+        }
+    }
+    data_root.join("exports").join("t3")
 }
 
 pub(crate) fn effective_client_user_skills_dir(

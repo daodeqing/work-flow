@@ -129,6 +129,8 @@ function buildProjectRows(projects, pulse) {
       localPath: p.local_path || "",
       githubRepo: p.github_repo || (sum && sum.github_repo) || "",
       nextAction: p.next_action || p.latest_handoff_summary || "",
+      clientSources: Array.isArray(p.client_sources) ? p.client_sources.slice() : [],
+      latestClientSource: p.latest_client_source || "",
       health: health
     });
   }
@@ -188,4 +190,328 @@ function statusLabel(status) {
   if (status === "completed") return "Done";
   if (status === "paused") return "Paused";
   return "Active";
+}
+
+var BASELINE_CLIENTS = ["codex", "antigravity", "claude", "t3"];
+var CLIENT_DISPLAY_NAMES = {
+  codex: "Codex",
+  antigravity: "Antigravity",
+  claude: "Claude",
+  t3: "T3"
+};
+
+function sanitizePlainText(raw, maxLen) {
+  var s = String(raw === undefined || raw === null ? "" : raw)
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/[<>]/g, "")
+    .trim();
+  if (maxLen && s.length > maxLen) {
+    return s.slice(0, Math.max(1, maxLen - 1)) + "…";
+  }
+  return s;
+}
+
+function normalizeClientId(raw) {
+  var s = String(raw || "").trim().toLowerCase();
+  if (!s) return "";
+  if (s === "claude_code") return "claude";
+  if (s === "gemini") return "antigravity";
+  return s;
+}
+
+function evalCubicBezier(p0, cp1, cp2, p3, t) {
+  var u = 1 - t;
+  var tt = t * t;
+  var uu = u * u;
+  var uuu = uu * u;
+  var ttt = tt * t;
+  return {
+    x: uuu * p0.x + 3 * uu * t * cp1.x + 3 * u * tt * cp2.x + ttt * p3.x,
+    y: uuu * p0.y + 3 * uu * t * cp1.y + 3 * u * tt * cp2.y + ttt * p3.y
+  };
+}
+
+function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjects) {
+  var limit = Math.max(1, Number(maxProjects || 5));
+  var allRows = buildProjectRows(projects, pulse);
+  var visProjects = allRows.slice(0, limit);
+  var counts = summarizeHealthCounts(allRows);
+
+  var sessionMap = {};
+  var byClient = (analytics && Array.isArray(analytics.by_client)) ? analytics.by_client : [];
+  for (var i = 0; i < byClient.length; i++) {
+    var row = byClient[i];
+    if (!row) continue;
+    var cid = normalizeClientId(row.client_source);
+    if (!cid) continue;
+    var val = Number(row.sessions || 0) > 0 ? Number(row.sessions || 0) : Number(row.total || 0);
+    if (isFinite(val) && val > 0) {
+      sessionMap[cid] = (sessionMap[cid] || 0) + val;
+    }
+  }
+
+  var detectedMap = {};
+  var modelCountMap = {};
+  var disc = Array.isArray(discoveredClients) ? discoveredClients : [];
+  for (var j = 0; j < disc.length; j++) {
+    var dc = disc[j];
+    if (!dc || !dc.clientId) continue;
+    var dcid = normalizeClientId(dc.clientId);
+    if (!dcid) continue;
+    var mCount = Array.isArray(dc.discoveredModels) ? dc.discoveredModels.length : 0;
+    modelCountMap[dcid] = mCount;
+    if (dc.installed || dc.detected || mCount > 0) {
+      detectedMap[dcid] = true;
+    }
+  }
+
+  var clientIdSet = {};
+  for (var b = 0; b < BASELINE_CLIENTS.length; b++) {
+    clientIdSet[BASELINE_CLIENTS[b]] = true;
+  }
+  for (var sKey in sessionMap) {
+    if (Object.prototype.hasOwnProperty.call(sessionMap, sKey)) clientIdSet[sKey] = true;
+  }
+  for (var dKey in detectedMap) {
+    if (Object.prototype.hasOwnProperty.call(detectedMap, dKey)) clientIdSet[dKey] = true;
+  }
+
+  var clientList = [];
+  for (var key in clientIdSet) {
+    if (!Object.prototype.hasOwnProperty.call(clientIdSet, key)) continue;
+    if (key === "ecpa_kernel" || key.indexOf("ecpa_oauth:") === 0 || key.indexOf("local:") === 0) continue;
+    clientList.push({
+      id: key,
+      label: CLIENT_DISPLAY_NAMES[key] || sanitizePlainText(key, 16),
+      sessions: sessionMap[key] || 0,
+      modelCount: modelCountMap[key] || 0,
+      detected: !!detectedMap[key]
+    });
+  }
+
+  clientList.sort(function(a, b) {
+    if (b.sessions !== a.sessions) return b.sessions - a.sessions;
+    if ((b.detected ? 1 : 0) !== (a.detected ? 1 : 0)) return (b.detected ? 1 : 0) - (a.detected ? 1 : 0);
+    return b.modelCount - a.modelCount;
+  });
+  var clients = clientList.slice(0, 5);
+  var activeClientIds = {};
+  for (var ci = 0; ci < clients.length; ci++) {
+    activeClientIds[clients[ci].id] = true;
+  }
+
+  var topClientId = clients.length > 0 ? clients[0].id : "codex";
+  var activeClientCount = 0;
+  for (var c2 = 0; c2 < clients.length; c2++) {
+    if (clients[c2].sessions > 0 || clients[c2].detected) activeClientCount += 1;
+  }
+
+  var stats = (pulse && pulse.stats) ? pulse.stats : {};
+  var shippedTotal =
+    Math.max(0, Number(stats.merged_prs_14d || 0)) +
+    Math.max(0, Number(stats.releases_14d || 0)) +
+    Math.max(0, Number(stats.milestones_done_14d || 0));
+
+  var outputs = [
+    {
+      id: "open_pr",
+      label: "Open PR",
+      value: counts.openPrs,
+      color: counts.openPrs > 0 ? "#F59E0B" : "#10B981",
+      tone: counts.openPrs > 0 ? "yellow" : "green"
+    },
+    {
+      id: "shipped",
+      label: "14d Shipped",
+      value: shippedTotal,
+      color: "#10B981",
+      tone: "green"
+    },
+    {
+      id: "alert",
+      label: counts.red > 0 ? "Alert" : "Healthy",
+      value: counts.red > 0 ? counts.red : counts.total,
+      color: counts.red > 0 ? "#EF4444" : "#10B981",
+      tone: counts.red > 0 ? "red" : "green"
+    }
+  ];
+
+  var edges = [];
+  var projectNodes = [];
+
+  if (visProjects.length > 0) {
+    for (var pi = 0; pi < visProjects.length; pi++) {
+      var pr = visProjects[pi];
+      projectNodes.push(pr);
+
+      var linked = [];
+      var seenLinked = {};
+      var srcs = Array.isArray(pr.clientSources) ? pr.clientSources.slice() : [];
+      if (pr.latestClientSource) srcs.push(pr.latestClientSource);
+      for (var si = 0; si < srcs.length; si++) {
+        var norm = normalizeClientId(srcs[si]);
+        if (norm && activeClientIds[norm] && !seenLinked[norm]) {
+          seenLinked[norm] = true;
+          linked.push(norm);
+        }
+      }
+      var inferred = linked.length === 0;
+      if (inferred) linked.push(topClientId);
+
+      for (var li = 0; li < linked.length; li++) {
+        var fromClient = linked[li];
+        edges.push({
+          id: "cp:" + fromClient + "->" + pr.id,
+          kind: "client-project",
+          fromId: fromClient,
+          toId: pr.id,
+          color: pr.health.color,
+          lineWidth: inferred ? 1.25 : 1.9,
+          baseAlpha: inferred ? 0.44 : 0.72,
+          dashed: inferred,
+          animated: !inferred || pr.health.tone !== "green"
+        });
+      }
+
+      var targetOut = pr.health.tone === "red"
+        ? "alert"
+        : (pr.health.tone === "yellow" ? "open_pr" : "shipped");
+      edges.push({
+        id: "po:" + pr.id + "->" + targetOut,
+        kind: "project-output",
+        fromId: pr.id,
+        toId: targetOut,
+        color: pr.health.color,
+        lineWidth: pr.health.tone === "green" ? 1.7 : 2.1,
+        baseAlpha: 0.78,
+        dashed: false,
+        animated: pr.health.tone !== "green" || pr.health.chats14d > 0
+      });
+    }
+  } else {
+    projectNodes.push({
+      id: "__scan__",
+      name: "Scan local projects",
+      isPlaceholder: true,
+      health: {
+        tone: "yellow",
+        color: "#7AA2F7",
+        reason: "Click Scan",
+        openPrs: 0,
+        openIssues: 0,
+        chats14d: 0
+      }
+    });
+    var sampleCount = Math.min(3, clients.length);
+    for (var sci = 0; sci < sampleCount; sci++) {
+      edges.push({
+        id: "cp:" + clients[sci].id + "->__scan__",
+        kind: "client-project",
+        fromId: clients[sci].id,
+        toId: "__scan__",
+        color: "#7AA2F7",
+        lineWidth: 1.4,
+        baseAlpha: 0.46,
+        dashed: true,
+        animated: true
+      });
+    }
+    edges.push({
+      id: "po:__scan__->shipped",
+      kind: "project-output",
+      fromId: "__scan__",
+      toId: "shipped",
+      color: "#10B981",
+      lineWidth: 1.5,
+      baseAlpha: 0.55,
+      dashed: true,
+      animated: true
+    });
+  }
+
+  return {
+    clients: clients,
+    projects: projectNodes,
+    outputs: outputs,
+    edges: edges,
+    activeClientCount: activeClientCount,
+    openPrs: counts.openPrs,
+    shippedTotal: shippedTotal,
+    alertCount: counts.red
+  };
+}
+
+function computeHighlightSets(edges, activeKind, activeId) {
+  var out = {
+    filtering: false,
+    activeEdges: {},
+    activeClients: {},
+    activeProjects: {},
+    activeOutputs: {}
+  };
+  if (!activeKind || !activeId || !Array.isArray(edges)) return out;
+  out.filtering = true;
+  if (activeKind === "client") out.activeClients[activeId] = true;
+  if (activeKind === "project") out.activeProjects[activeId] = true;
+  if (activeKind === "output") out.activeOutputs[activeId] = true;
+
+  for (var i = 0; i < edges.length; i++) {
+    var e = edges[i];
+    if (!e) continue;
+    var match = false;
+    if (activeKind === "client" && e.kind === "client-project" && e.fromId === activeId) {
+      match = true;
+      out.activeProjects[e.toId] = true;
+    } else if (activeKind === "project") {
+      if (e.kind === "client-project" && e.toId === activeId) {
+        match = true;
+        out.activeClients[e.fromId] = true;
+      } else if (e.kind === "project-output" && e.fromId === activeId) {
+        match = true;
+        out.activeOutputs[e.toId] = true;
+      }
+    } else if (activeKind === "output" && e.kind === "project-output" && e.toId === activeId) {
+      match = true;
+      out.activeProjects[e.fromId] = true;
+    }
+    if (match) out.activeEdges[e.id] = true;
+  }
+  return out;
+}
+
+function formatSseEventLine(eventName, dataJson) {
+  var name = sanitizePlainText(eventName || "event", 32);
+  var payload = {};
+  if (dataJson && String(dataJson).length <= 4096) {
+    try {
+      payload = JSON.parse(String(dataJson)) || {};
+    } catch (_e) {
+      payload = {};
+    }
+  }
+  if (name === "session_indexed" || name === "session_reply_detected") {
+    var src = sanitizePlainText(payload.client_source || payload.client || "agent", 18);
+    var pid = sanitizePlainText(payload.project_id || "", 24);
+    return "Live: " + src + (pid ? " · " + pid : " · active session");
+  }
+  if (name === "watcher_synced") {
+    var ch = Number(payload.changes || 0);
+    return "Live: watcher synced" + (ch > 0 ? " (" + ch + ")" : "");
+  }
+  if (name === "workflow_updated") {
+    return "Live: workflow " + sanitizePlainText(payload.action || payload.workflow_id || "updated", 28);
+  }
+  if (name === "project_updated") {
+    return "Live: project " + sanitizePlainText(payload.project_id || "updated", 28);
+  }
+  if (name === "idea_created") {
+    return "Live: new idea captured";
+  }
+  if (name === "sync_completed") {
+    return "Live: client sync completed";
+  }
+  if (name === "theme_changed") {
+    return "Live: Omarchy theme " + sanitizePlainText(payload.theme_name || "updated", 20);
+  }
+  return "Live: " + name;
 }

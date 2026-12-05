@@ -164,6 +164,45 @@ assert.equal(counts.green, 1);
 assert.equal(ctx.filterProjectRows(rows, "yel", "all").length, 1);
 assert.equal(ctx.nextProjectStatus("incubating"), "in_progress");
 assert.equal(ctx.nextProjectStatus("in_progress"), "completed");
+
+// Flow graph + Bezier + highlight + SSE sanitization
+const bezMid = ctx.evalCubicBezier({ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 100 }, { x: 100, y: 100 }, 0.5);
+assert.equal(Math.round(bezMid.x), 50);
+assert.equal(Math.round(bezMid.y), 50);
+
+const graphPopulated = ctx.buildFlowGraph(
+  [
+    { id: "p1", name: "Alpha", status: "in_progress", stale_days: 0, client_sources: ["codex"], recent_activity_14d: [12] },
+    { id: "p2", name: "Beta", status: "in_progress", stale_days: 15, client_sources: ["t3"], recent_activity_14d: [0] },
+  ],
+  {
+    open_prs: [{ project_id: "p1" }],
+    project_summaries: { p1: { open_prs_count: 1, open_issues_count: 0 }, p2: { open_prs_count: 0, open_issues_count: 1 } },
+    stats: { merged_prs_14d: 3, releases_14d: 1, milestones_done_14d: 0 },
+  },
+  { by_client: [{ client_source: "codex", sessions: 8 }] },
+  [{ clientId: "codex", installed: true, detected: true, discoveredModels: ["gpt-5.4"] }],
+  5
+);
+assert.ok(graphPopulated.clients.length >= 4);
+assert.equal(graphPopulated.projects.length, 2);
+assert.equal(graphPopulated.outputs.length, 3);
+assert.ok(graphPopulated.edges.some((e) => e.kind === "client-project" && e.fromId === "codex" && e.toId === "p1"));
+assert.ok(graphPopulated.edges.some((e) => e.kind === "project-output" && e.fromId === "p2" && e.toId === "alert"));
+
+const hl = ctx.computeHighlightSets(graphPopulated.edges, "project", "p1");
+assert.equal(hl.filtering, true);
+assert.equal(hl.activeClients.codex, true);
+assert.equal(hl.activeOutputs.open_pr, true);
+
+const graphEmpty = ctx.buildFlowGraph([], null, null, [{ clientId: "codex", detected: true, discoveredModels: ["gpt-5.4"] }], 5);
+assert.equal(graphEmpty.projects.length, 1);
+assert.equal(graphEmpty.projects[0].isPlaceholder, true);
+assert.ok(graphEmpty.edges.length >= 2);
+
+const sseLine = ctx.formatSseEventLine("session_indexed", JSON.stringify({ client_source: "codex", project_id: "<img src=x>proj" }));
+assert.ok(!sseLine.includes("<") && !sseLine.includes(">"));
+assert.ok(sseLine.includes("codex"));
 """
         proc = subprocess.run(
             ["node", "-e", test_script, str(model_js)],

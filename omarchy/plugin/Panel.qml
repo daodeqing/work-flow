@@ -34,20 +34,87 @@ Panel {
 
   property bool hubOnline: false
   property bool loading: false
+  property bool discoveringProjects: false
   property var projectRows: []
+  property var analyticsData: null
+  property var discoveredClientsData: []
   property var summary: ({ red: 0, yellow: 0, green: 0, total: 0, openPrs: 0, openIssues: 0 })
+  property var flowGraph: Model.buildFlowGraph([], null, null, [], 5)
+  property real flowPhase: 0.0
+  property real pulseBoost: 0.0
   property string toneFilter: "all"
   property string expandedProjectId: ""
+  property string hoverKind: ""
+  property string hoverNodeId: ""
+  property string pendingSseEvent: ""
+  property string liveEventText: ""
+  property bool livePulseActive: false
   property string ideaDraft: ""
   property string feedbackText: ""
   property bool feedbackError: false
 
   readonly property var visibleRows: Model.filterProjectRows(projectRows, "", toneFilter)
+  readonly property string activeTraceKind: hoverKind || (expandedProjectId ? "project" : "")
+  readonly property string activeTraceId: hoverNodeId || expandedProjectId
+  readonly property var flowHighlight: Model.computeHighlightSets(flowGraph.edges, activeTraceKind, activeTraceId)
+  readonly property bool validHubHttpUrl: /^https?:\/\/[^\s]+$/.test(hubUrl)
 
   function showFeedback(text, isError) {
     feedbackText = text
     feedbackError = !!isError
     feedbackClearTimer.restart()
+  }
+
+  function rebuildFlowGraph(projectsRaw, pulseRaw) {
+    flowGraph = Model.buildFlowGraph(
+      projectsRaw || [],
+      pulseRaw || null,
+      analyticsData,
+      discoveredClientsData,
+      5
+    )
+    if (flowCanvas) flowCanvas.requestPaint()
+  }
+
+  function handleSseEvent(eventName, rawData) {
+    liveEventText = Model.formatSseEventLine(eventName, rawData)
+    livePulseActive = true
+    pulseBoost = 1.0
+    ssePulseResetTimer.restart()
+    sseRefreshDebounceTimer.restart()
+    if (flowCanvas && root.opened) flowCanvas.requestPaint()
+  }
+
+  function activeReadoutText() {
+    if (hoverKind === "client" && hoverNodeId) {
+      var cl = flowGraph.clients || []
+      for (var i = 0; i < cl.length; i++) {
+        if (cl[i].id === hoverNodeId) {
+          return cl[i].label + ": " + cl[i].sessions + " sessions · " + cl[i].modelCount + " models"
+        }
+      }
+    }
+    if ((hoverKind === "project" || expandedProjectId) && (hoverNodeId || expandedProjectId)) {
+      var pid = hoverNodeId || expandedProjectId
+      var ps = flowGraph.projects || []
+      for (var j = 0; j < ps.length; j++) {
+        if (ps[j].id === pid) {
+          return ps[j].name + " · " + (ps[j].health ? ps[j].health.reason : "")
+        }
+      }
+    }
+    if (hoverKind === "output" && hoverNodeId) {
+      var os = flowGraph.outputs || []
+      for (var k = 0; k < os.length; k++) {
+        if (os[k].id === hoverNodeId) {
+          return os[k].label + ": " + os[k].value
+        }
+      }
+    }
+    if (liveEventText !== "") return liveEventText
+    return flowGraph.projects && flowGraph.projects.length > 0 && !flowGraph.projects[0].isPlaceholder
+      ? "Live flow · Hover node to trace · Click project for actions"
+      : "No tracked projects yet · Click Scan Projects to import local repos"
   }
 
   function httpJson(method, path, bodyObj, callback) {
@@ -84,10 +151,60 @@ Panel {
         return
       }
       hubOnline = true
-      httpJson("GET", "/api/v1/achievements/recent?days=14&limit=18", null, function(_pErr, pulse) {
-        projectRows = Model.buildProjectRows(projects, pulse)
+      var pending = 3
+      var latestPulse = null
+      var finishOne = function() {
+        pending -= 1
+        if (pending > 0) return
+        projectRows = Model.buildProjectRows(projects, latestPulse)
         summary = Model.summarizeHealthCounts(projectRows)
+        rebuildFlowGraph(projects, latestPulse)
         loading = false
+      }
+      httpJson("GET", "/api/v1/achievements/recent?days=14&limit=18", null, function(_pErr, pulse) {
+        latestPulse = pulse || null
+        finishOne()
+      })
+      httpJson("GET", "/api/v1/analytics/global", null, function(aErr, analytics) {
+        if (!aErr && analytics) analyticsData = analytics
+        finishOne()
+      })
+      httpJson("GET", "/api/v1/workflows/clients/discover", null, function(cErr, clientsRes) {
+        if (!cErr && Array.isArray(clientsRes)) discoveredClientsData = clientsRes
+        finishOne()
+      })
+    })
+  }
+
+  function discoverAndImportProjects() {
+    if (discoveringProjects) return
+    discoveringProjects = true
+    httpJson("GET", "/api/v1/projects/discover", null, function(err, res) {
+      var candidates = (res && Array.isArray(res.projects)) ? res.projects : []
+      var items = []
+      for (var i = 0; i < candidates.length && items.length < 16; i++) {
+        var c = candidates[i]
+        if (!c || c.already_tracked || c.exists_on_disk === false || !c.root_path) continue
+        items.push({
+          root_path: c.root_path,
+          name: c.name || null
+        })
+      }
+      if (err || items.length === 0) {
+        discoveringProjects = false
+        showFeedback(err ? "Discovery failed (" + err + ")" : "No new local git repos found; opening WebApp", !!err)
+        if (!err) openWebApp()
+        return
+      }
+      httpJson("POST", "/api/v1/projects/import", { import_all_new: false, items: items }, function(iErr, iRes) {
+        discoveringProjects = false
+        if (iErr) {
+          showFeedback("Import failed (" + iErr + ")", true)
+          return
+        }
+        var count = (iRes && Array.isArray(iRes.imported)) ? iRes.imported.length : items.length
+        showFeedback("Imported " + count + " local project(s)", false)
+        refreshAll()
       })
     })
   }
@@ -181,8 +298,77 @@ Panel {
   }
 
   Component.onCompleted: refreshAll()
+  Component.onDestruction: sseProcess.running = false
   onOpenedChanged: {
-    if (opened) refreshAll()
+    if (opened) {
+      refreshAll()
+      if (flowCanvas) flowCanvas.requestPaint()
+    } else {
+      hoverKind = ""
+      hoverNodeId = ""
+    }
+  }
+
+  Process {
+    id: sseProcess
+    running: root.hubOnline && root.validHubHttpUrl
+    command: ["curl", "-sN", "--no-buffer", "--connect-timeout", "3", "-H", "Accept: text/event-stream", root.hubUrl + "/api/v1/events"]
+    stdout: SplitParser {
+      onRead: function(line) {
+        var trimmed = String(line || "").trim()
+        if (!trimmed || trimmed.indexOf(":") === 0) return
+        if (trimmed.indexOf("event:") === 0) {
+          root.pendingSseEvent = trimmed.slice(6).trim()
+        } else if (trimmed.indexOf("data:") === 0) {
+          var rawData = trimmed.slice(5).trim()
+          var evName = root.pendingSseEvent || "event"
+          root.pendingSseEvent = ""
+          root.handleSseEvent(evName, rawData)
+        }
+      }
+    }
+    onExited: {
+      if (root.hubOnline) sseReconnectTimer.restart()
+    }
+  }
+
+  Timer {
+    id: flowAnimTimer
+    interval: 33
+    repeat: true
+    running: root.opened && root.hubOnline && Style.duration(1) > 0 && (root.flowGraph.edges ? root.flowGraph.edges.length : 0) > 0
+    onTriggered: {
+      root.flowPhase = (root.flowPhase + 0.011) % 1.0
+      if (root.pulseBoost > 0.0) {
+        root.pulseBoost = Math.max(0.0, root.pulseBoost - 0.04)
+      }
+      if (flowCanvas) flowCanvas.requestPaint()
+    }
+  }
+
+  Timer {
+    id: sseReconnectTimer
+    interval: 4000
+    repeat: false
+    onTriggered: {
+      if (root.hubOnline && root.validHubHttpUrl && !sseProcess.running) {
+        sseProcess.running = true
+      }
+    }
+  }
+
+  Timer {
+    id: ssePulseResetTimer
+    interval: 2200
+    repeat: false
+    onTriggered: root.livePulseActive = false
+  }
+
+  Timer {
+    id: sseRefreshDebounceTimer
+    interval: 600
+    repeat: false
+    onTriggered: root.refreshAll()
   }
 
   Timer {
@@ -223,11 +409,19 @@ Panel {
       spacing: Style.space(6)
 
       Text {
+        textFormat: Text.PlainText
         text: "WF"
         color: root.hubOnline ? root.barForeground : Qt.darker(root.barForeground, 1.6)
         font.family: root.fontFamily
         font.pixelSize: Style.font.bar
         font.bold: true
+      }
+
+      // Live SSE pulse dot
+      Rectangle {
+        visible: root.hubOnline && root.livePulseActive
+        width: 5; height: 5; radius: 3
+        color: root.accent
       }
 
       // Red count (Issues / >=10d stalled)
@@ -240,6 +434,7 @@ Panel {
           color: "#EF4444"
         }
         Text {
+          textFormat: Text.PlainText
           text: String(root.summary.red)
           color: "#F87171"
           font.family: root.fontFamily
@@ -258,6 +453,7 @@ Panel {
           color: "#F59E0B"
         }
         Text {
+          textFormat: Text.PlainText
           text: String(root.summary.yellow)
           color: "#FBBF24"
           font.family: root.fontFamily
@@ -276,6 +472,7 @@ Panel {
           color: "#10B981"
         }
         Text {
+          textFormat: Text.PlainText
           text: String(root.summary.green)
           color: root.barForeground
           font.family: root.fontFamily
@@ -313,8 +510,8 @@ Panel {
     bar: root.bar
     owner: root
     open: root.opened
-    contentWidth: Style.space(380)
-    contentHeight: Math.min(Style.space(520), popupBody.implicitHeight + Style.spacing.popupPadding * 2)
+    contentWidth: Style.space(500)
+    contentHeight: Math.min(Style.space(620), popupBody.implicitHeight + Style.spacing.popupPadding * 2)
 
     ColumnLayout {
       id: popupBody
@@ -327,6 +524,7 @@ Panel {
         spacing: Style.space(8)
 
         Text {
+          textFormat: Text.PlainText
           text: "WORK FLOW"
           color: root.foreground
           font.family: root.fontFamily
@@ -364,6 +562,7 @@ Panel {
                 color: modelData.dot
               }
               Text {
+                textFormat: Text.PlainText
                 text: modelData.label
                 color: selected ? root.foreground : root.dim
                 font.family: root.fontFamily
@@ -378,6 +577,360 @@ Panel {
               onClicked: root.toneFilter = modelData.key
             }
           }
+        }
+      }
+
+      // Dynamic 3-column WorkflowFlowMap (Clients -> Projects -> Outputs)
+      Rectangle {
+        id: flowMapBox
+        visible: root.hubOnline
+        Layout.fillWidth: true
+        implicitHeight: 168
+        radius: Style.cornerRadius
+        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.03)
+        border.width: 1
+        border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
+        clip: true
+
+        readonly property int sideColWidth: 106
+        readonly property int midColWidth: Math.max(120, width - sideColWidth * 2 - 44)
+        readonly property int nodeHeight: 24
+        readonly property int sideGap: 5
+        readonly property int outGap: 9
+
+        function colNodeCenterY(count, idx, gap) {
+          if (count <= 0) return height / 2
+          var totalH = count * nodeHeight + Math.max(0, count - 1) * gap
+          var startY = Math.max(8, (height - totalH) / 2)
+          return startY + idx * (nodeHeight + gap) + nodeHeight / 2
+        }
+
+        Canvas {
+          id: flowCanvas
+          anchors.fill: parent
+          onWidthChanged: requestPaint()
+          onHeightChanged: requestPaint()
+          onAvailableChanged: if (available) requestPaint()
+
+          onPaint: {
+            var ctx = getContext("2d")
+            ctx.clearRect(0, 0, width, height)
+            var g = root.flowGraph
+            if (!g || !g.edges || g.edges.length === 0) return
+
+            var clients = g.clients || []
+            var projects = g.projects || []
+            var outputs = g.outputs || []
+            var hl = root.flowHighlight
+
+            var clientY = {}
+            for (var ci = 0; ci < clients.length; ci++) {
+              clientY[clients[ci].id] = flowMapBox.colNodeCenterY(clients.length, ci, flowMapBox.sideGap)
+            }
+            var projectY = {}
+            for (var pi = 0; pi < projects.length; pi++) {
+              projectY[projects[pi].id] = flowMapBox.colNodeCenterY(projects.length, pi, flowMapBox.sideGap)
+            }
+            var outputY = {}
+            for (var oi = 0; oi < outputs.length; oi++) {
+              outputY[outputs[oi].id] = flowMapBox.colNodeCenterY(outputs.length, oi, flowMapBox.outGap)
+            }
+
+            var midX = Math.round((width - flowMapBox.midColWidth) / 2)
+            var clientOutX = 8 + flowMapBox.sideColWidth + 2
+            var projInX = midX - 2
+            var projOutX = midX + flowMapBox.midColWidth + 2
+            var outInX = width - 8 - flowMapBox.sideColWidth - 2
+            var animateFrame = root.opened && Style.duration(1) > 0
+
+            for (var ei = 0; ei < g.edges.length; ei++) {
+              var edge = g.edges[ei]
+              var p0 = null
+              var p3 = null
+              if (edge.kind === "client-project") {
+                if (clientY[edge.fromId] === undefined || projectY[edge.toId] === undefined) continue
+                p0 = { x: clientOutX, y: clientY[edge.fromId] }
+                p3 = { x: projInX, y: projectY[edge.toId] }
+              } else {
+                if (projectY[edge.fromId] === undefined || outputY[edge.toId] === undefined) continue
+                p0 = { x: projOutX, y: projectY[edge.fromId] }
+                p3 = { x: outInX, y: outputY[edge.toId] }
+              }
+
+              var dx = Math.max(16, Math.abs(p3.x - p0.x) * 0.48)
+              var cp1 = { x: p0.x + dx, y: p0.y }
+              var cp2 = { x: p3.x - dx, y: p3.y }
+              var isHigh = hl.filtering && !!hl.activeEdges[edge.id]
+              var isDim = hl.filtering && !isHigh
+
+              ctx.save()
+              if (typeof ctx.setLineDash === "function") {
+                ctx.setLineDash(edge.dashed && !isHigh ? [4, 4] : [])
+              }
+
+              if (isHigh) {
+                ctx.globalAlpha = 0.25
+                ctx.strokeStyle = edge.color
+                ctx.lineWidth = edge.lineWidth + 3.0
+                ctx.beginPath()
+                ctx.moveTo(p0.x, p0.y)
+                ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y)
+                ctx.stroke()
+              }
+
+              ctx.globalAlpha = isDim ? 0.12 : (isHigh ? 0.96 : edge.baseAlpha)
+              ctx.strokeStyle = edge.color
+              ctx.lineWidth = isHigh ? Math.max(2.0, edge.lineWidth + 0.5) : edge.lineWidth
+              ctx.beginPath()
+              ctx.moveTo(p0.x, p0.y)
+              ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y)
+              ctx.stroke()
+
+              if (animateFrame && !isDim && (isHigh || edge.animated)) {
+                var t = (root.flowPhase + ei * 0.17) % 1.0
+                var pt = Model.evalCubicBezier(p0, cp1, cp2, p3, t)
+                var dotR = (isHigh ? 2.8 : 2.1) + root.pulseBoost * 0.8
+                if (typeof ctx.setLineDash === "function") {
+                  ctx.setLineDash([])
+                }
+                ctx.globalAlpha = isHigh ? 0.34 : 0.22
+                ctx.fillStyle = edge.color
+                ctx.beginPath()
+                ctx.arc(pt.x, pt.y, dotR + 1.9, 0, Math.PI * 2)
+                ctx.fill()
+
+                ctx.globalAlpha = isHigh ? 0.98 : 0.88
+                ctx.fillStyle = edge.color
+                ctx.beginPath()
+                ctx.arc(pt.x, pt.y, dotR, 0, Math.PI * 2)
+                ctx.fill()
+              }
+              ctx.restore()
+            }
+          }
+        }
+
+        // Left Column: AI Clients
+        Item {
+          x: 8
+          width: flowMapBox.sideColWidth
+          height: parent.height
+          Repeater {
+            model: root.flowGraph.clients || []
+            delegate: Rectangle {
+              required property var modelData
+              required property int index
+              readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeClients[modelData.id]
+              readonly property bool faded: root.flowHighlight.filtering && !active
+              x: 0
+              y: flowMapBox.colNodeCenterY((root.flowGraph.clients || []).length, index, flowMapBox.sideGap) - flowMapBox.nodeHeight / 2
+              width: flowMapBox.sideColWidth
+              height: flowMapBox.nodeHeight
+              radius: Math.max(3, Style.cornerRadius - 2)
+              opacity: faded ? 0.36 : 1.0
+              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+              border.width: 1
+              border.color: active ? root.accent : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                spacing: 4
+                Rectangle {
+                  width: 6; height: 6; radius: 3
+                  color: modelData.detected || modelData.sessions > 0 ? "#10B981" : root.dim
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  text: modelData.label
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(10, Style.font.bar - 1)
+                  font.bold: modelData.sessions > 0
+                  elide: Text.ElideRight
+                  Layout.fillWidth: true
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  text: modelData.sessions > 0 ? String(modelData.sessions) : (modelData.modelCount > 0 ? String(modelData.modelCount) + "m" : "")
+                  color: root.dim
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(9, Style.font.bar - 2)
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onEntered: { root.hoverKind = "client"; root.hoverNodeId = modelData.id; flowCanvas.requestPaint() }
+                onExited: { if (root.hoverKind === "client" && root.hoverNodeId === modelData.id) { root.hoverKind = ""; root.hoverNodeId = ""; flowCanvas.requestPaint() } }
+              }
+            }
+          }
+        }
+
+        // Middle Column: Tracked Projects (Red / Yellow / Green)
+        Item {
+          x: Math.round((parent.width - flowMapBox.midColWidth) / 2)
+          width: flowMapBox.midColWidth
+          height: parent.height
+          Repeater {
+            model: root.flowGraph.projects || []
+            delegate: Rectangle {
+              required property var modelData
+              required property int index
+              readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeProjects[modelData.id]
+              readonly property bool faded: root.flowHighlight.filtering && !active
+              x: 0
+              y: flowMapBox.colNodeCenterY((root.flowGraph.projects || []).length, index, flowMapBox.sideGap) - flowMapBox.nodeHeight / 2
+              width: flowMapBox.midColWidth
+              height: flowMapBox.nodeHeight
+              radius: Math.max(3, Style.cornerRadius - 2)
+              opacity: faded ? 0.36 : 1.0
+              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06)
+              border.width: 1
+              border.color: Qt.rgba(
+                Qt.color(modelData.health.color).r,
+                Qt.color(modelData.health.color).g,
+                Qt.color(modelData.health.color).b,
+                active ? 0.92 : 0.45
+              )
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                spacing: 5
+                Rectangle {
+                  width: 7; height: 7; radius: 4
+                  color: modelData.health.color
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  text: modelData.name
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(10, Style.font.bar - 1)
+                  font.bold: true
+                  elide: Text.ElideRight
+                  Layout.fillWidth: true
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  text: modelData.health.tone === "yellow"
+                    ? ("PR " + modelData.health.openPrs)
+                    : (modelData.health.tone === "red" ? modelData.health.reason : (modelData.isPlaceholder ? "Scan" : String(modelData.health.chats14d)))
+                  color: modelData.health.tone === "green" ? root.dim : modelData.health.color
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(9, Style.font.bar - 2)
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onEntered: { root.hoverKind = "project"; root.hoverNodeId = modelData.id; flowCanvas.requestPaint() }
+                onExited: { if (root.hoverKind === "project" && root.hoverNodeId === modelData.id) { root.hoverKind = ""; root.hoverNodeId = ""; flowCanvas.requestPaint() } }
+                onClicked: {
+                  if (modelData.isPlaceholder) {
+                    root.discoverAndImportProjects()
+                  } else {
+                    root.expandedProjectId = root.expandedProjectId === modelData.id ? "" : modelData.id
+                    flowCanvas.requestPaint()
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Right Column: Outputs (Open PRs / Shipped / Alert)
+        Item {
+          x: parent.width - 8 - flowMapBox.sideColWidth
+          width: flowMapBox.sideColWidth
+          height: parent.height
+          Repeater {
+            model: root.flowGraph.outputs || []
+            delegate: Rectangle {
+              required property var modelData
+              required property int index
+              readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeOutputs[modelData.id]
+              readonly property bool faded: root.flowHighlight.filtering && !active
+              x: 0
+              y: flowMapBox.colNodeCenterY((root.flowGraph.outputs || []).length, index, flowMapBox.outGap) - flowMapBox.nodeHeight / 2
+              width: flowMapBox.sideColWidth
+              height: flowMapBox.nodeHeight
+              radius: Math.max(3, Style.cornerRadius - 2)
+              opacity: faded ? 0.36 : 1.0
+              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+              border.width: 1
+              border.color: Qt.rgba(
+                Qt.color(modelData.color).r,
+                Qt.color(modelData.color).g,
+                Qt.color(modelData.color).b,
+                active ? 0.9 : 0.42
+              )
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 6
+                anchors.rightMargin: 6
+                spacing: 4
+                Rectangle {
+                  width: 6; height: 6; radius: 3
+                  color: modelData.color
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  text: modelData.label
+                  color: root.foreground
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(10, Style.font.bar - 1)
+                  elide: Text.ElideRight
+                  Layout.fillWidth: true
+                }
+                Text {
+                  textFormat: Text.PlainText
+                  text: String(modelData.value)
+                  color: modelData.color
+                  font.family: root.fontFamily
+                  font.pixelSize: Math.max(10, Style.font.bar - 1)
+                  font.bold: true
+                }
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onEntered: { root.hoverKind = "output"; root.hoverNodeId = modelData.id; flowCanvas.requestPaint() }
+                onExited: { if (root.hoverKind === "output" && root.hoverNodeId === modelData.id) { root.hoverKind = ""; root.hoverNodeId = ""; flowCanvas.requestPaint() } }
+              }
+            }
+          }
+        }
+      }
+
+      // Live flow readout & SSE status line
+      RowLayout {
+        visible: root.hubOnline
+        Layout.fillWidth: true
+        spacing: 6
+        Rectangle {
+          width: 6; height: 6; radius: 3
+          color: root.livePulseActive ? root.accent : "#10B981"
+        }
+        Text {
+          textFormat: Text.PlainText
+          text: root.activeReadoutText()
+          color: root.livePulseActive ? root.accent : root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Math.max(10, Style.font.bar - 1)
+          elide: Text.ElideRight
+          Layout.fillWidth: true
         }
       }
 
@@ -398,6 +951,7 @@ Panel {
           spacing: 8
 
           Text {
+            textFormat: Text.PlainText
             text: "wp-hub daemon offline (" + root.hubUrl + ")"
             color: root.foreground
             font.family: root.fontFamily
@@ -407,6 +961,7 @@ Panel {
             Layout.fillWidth: true
           }
           Text {
+            textFormat: Text.PlainText
             text: "Start the local wp-hub systemd user service or run the one-click Omarchy backend installer."
             color: root.dim
             font.family: root.fontFamily
@@ -423,6 +978,7 @@ Panel {
               color: root.accent
               Text {
                 id: startLbl
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: "Start Service"
                 color: root.surface
@@ -445,6 +1001,7 @@ Panel {
               border.color: root.borderCol
               Text {
                 id: installLbl
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: "Install Backend"
                 color: root.foreground
@@ -465,7 +1022,7 @@ Panel {
       Flickable {
         visible: root.hubOnline
         Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(280, Math.max(88, projCol.implicitHeight))
+        Layout.preferredHeight: Math.min(180, Math.max(44, projCol.implicitHeight))
         contentHeight: projCol.implicitHeight
         clip: true
 
@@ -476,8 +1033,9 @@ Panel {
 
           Text {
             visible: root.visibleRows.length === 0
+            textFormat: Text.PlainText
             text: root.projectRows.length === 0
-              ? "No tracked projects yet. Open WebApp to discover local projects."
+              ? "No tracked projects yet. Click 'Scan Projects' below or open WebApp."
               : "No projects match this filter."
             color: root.dim
             font.family: root.fontFamily
@@ -522,6 +1080,7 @@ Panel {
                   }
 
                   Text {
+                    textFormat: Text.PlainText
                     text: modelData.name
                     color: root.foreground
                     font.family: root.fontFamily
@@ -532,6 +1091,7 @@ Panel {
                   }
 
                   Text {
+                    textFormat: Text.PlainText
                     text: modelData.health.reason
                     color: modelData.health.tone === "green" ? root.dim : modelData.health.color
                     font.family: root.fontFamily
@@ -561,6 +1121,7 @@ Panel {
                       color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
                       Text {
                         id: actTxt
+                        textFormat: Text.PlainText
                         anchors.centerIn: parent
                         text: modelData.label
                         color: root.foreground
@@ -625,6 +1186,7 @@ Panel {
           color: root.accent
           Text {
             id: saveIdeaTxt
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: "Add"
             color: root.surface
@@ -642,6 +1204,7 @@ Panel {
 
       // Inline feedback line
       Text {
+        textFormat: Text.PlainText
         visible: root.feedbackText !== ""
         text: root.feedbackText
         color: root.feedbackError ? "#F87171" : "#34D399"
@@ -664,6 +1227,7 @@ Panel {
           border.color: root.accent
           Text {
             id: webAppTxt
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: "Open WebApp"
             color: root.foreground
@@ -687,6 +1251,7 @@ Panel {
           border.color: root.borderCol
           Text {
             id: overlayTxt
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: "Overlay"
             color: root.foreground
@@ -697,6 +1262,30 @@ Panel {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
             onClicked: root.openOverlay("projects")
+          }
+        }
+
+        Rectangle {
+          visible: root.hubOnline && root.projectRows.length === 0
+          implicitWidth: scanTxt.implicitWidth + 14
+          implicitHeight: 28
+          radius: Style.cornerRadius
+          color: "transparent"
+          border.width: 1
+          border.color: root.accent
+          Text {
+            id: scanTxt
+            textFormat: Text.PlainText
+            anchors.centerIn: parent
+            text: root.discoveringProjects ? "Scanning..." : "Scan Projects"
+            color: root.accent
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bar
+          }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.discoverAndImportProjects()
           }
         }
 
@@ -711,6 +1300,7 @@ Panel {
           border.color: root.borderCol
           Text {
             id: refreshTxt
+            textFormat: Text.PlainText
             anchors.centerIn: parent
             text: root.loading ? "..." : "Refresh"
             color: root.dim

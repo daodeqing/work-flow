@@ -6,13 +6,17 @@ use wp_core::dto::common::HubEvent;
 use wp_core::dto::sync::{SyncRollbackRequest, SyncRollbackResponse};
 use wp_core::dto::workflows::{
     CloneWorkflowRequest, CreateWorkflowRequest, CustomClientEntry, CustomModelEntry,
+    DispatchWorkflowSubagentRequest, DispatchWorkflowSubagentResponse,
     GenerateWorkflowLaunchPromptRequest, SetWorkflowProjectsRequest, SyncWorkflowRequest,
     SyncWorkflowResponse, UpdateWorkflowRequest, UpsertCustomClientRequest,
-    UpsertCustomModelRequest, WorkflowConfig, WorkflowLaunchPromptResponse,
+    UpsertCustomModelRequest, WorkflowConfig, WorkflowDiscoveredClientDto,
+    WorkflowLaunchPromptResponse, WorkflowVerifyResponse,
 };
 
+use crate::client_discovery;
 use crate::error::{ApiError, AppJson, AppQuery, OptionalJson};
 use crate::state::AppState;
+use crate::workflow_runtime;
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct WorkflowListQuery {
@@ -318,4 +322,28 @@ pub async fn delete_custom_client(
         kind: "clients".to_string(),
     });
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn discover_clients(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<WorkflowDiscoveredClientDto>>, ApiError> {
+    let items = client_discovery::discover_workflow_clients(&state).await?;
+    Ok(Json(items))
+}
+
+pub async fn verify_workflow(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<WorkflowVerifyResponse>, ApiError> {
+    let res = workflow_runtime::verify_workflow(&state, &id).await?;
+    Ok(Json(res))
+}
+
+pub async fn dispatch_subagent(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    AppJson(req): AppJson<DispatchWorkflowSubagentRequest>,
+) -> Result<Json<DispatchWorkflowSubagentResponse>, ApiError> {
+    let res = workflow_runtime::dispatch_workflow_subagent(&state, &id, req).await?;
+    Ok(Json(res))
 }

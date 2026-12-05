@@ -11,13 +11,11 @@ use wp_core::dto::sync::{SyncApplyRequest, SyncRollbackRequest};
 use wp_core::dto::workflows::{
     CloneWorkflowRequest, CreateWorkflowRequest, GenerateWorkflowLaunchPromptRequest,
     SetWorkflowProjectsRequest, SyncWorkflowRequest, UpdateWorkflowRequest,
-    UpsertCustomClientRequest, UpsertCustomModelRequest, WorkflowPlannerConfig,
+    UpsertCustomClientRequest, UpsertCustomModelRequest, WorkflowConfig, WorkflowPlannerConfig,
     WorkflowSubagentInput,
 };
 use wp_core::sync::managed_block::ANTIGRAVITY_MAX_RULE_BYTES;
-use wp_core::workflows::{
-    builtin_reference_workflow_seed, compute_workflow_command_slug, BUILTIN_WORKFLOW_ID,
-};
+use wp_core::workflows::{builtin_reference_workflow_seed, compute_workflow_command_slug};
 use wp_core::{ErrorKind, WpCore};
 
 fn isolated_roots(
@@ -80,21 +78,47 @@ fn isolated_roots(
     )
 }
 
+fn create_sample_workflow(core: &WpCore) -> WorkflowConfig {
+    let seed = builtin_reference_workflow_seed();
+    core.create_workflow(CreateWorkflowRequest {
+        name: "默认参考模板".to_string(),
+        description: seed.description,
+        planner: seed.planner,
+        subagents: seed
+            .subagents
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| WorkflowSubagentInput {
+                id: None,
+                sort_order: Some((i + 1) as i32),
+                name: s.name,
+                responsibility: s.responsibility,
+                is_readonly: s.is_readonly,
+                client_id: s.client_id,
+                model_id: s.model_id,
+                reasoning_effort: s.reasoning_effort,
+                custom_params: s.custom_params,
+            })
+            .collect(),
+        execution_rules: seed.execution_rules,
+        bound_project_ids: vec![],
+    })
+    .unwrap()
+}
+
 #[test]
 fn workflow_seed_crud_clone_reset_and_delete_protection() {
     let tmp = TempDir::new().unwrap();
     let (roots, _, _, _, _, _, _, _) = isolated_roots(tmp.path());
     let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
 
-    // 1. Seeded builtin template matches canonical Rust seed & contains all 7 R1 rules
+    // 1. Fresh DB starts empty (no pre-seeded builtin row); canonical seed helper remains available for templates
     let list = core.list_workflows(None).unwrap();
-    assert_eq!(list.len(), 1);
-    let builtin = &list[0];
-    assert_eq!(builtin.id, BUILTIN_WORKFLOW_ID);
-    assert!(builtin.is_builtin);
-    assert_eq!(builtin.subagents.len(), 5);
-    assert!(!builtin.subagents[0].is_readonly);
-    assert!(builtin.subagents[1..].iter().all(|s| s.is_readonly));
+    assert!(list.is_empty(), "expected empty workflows on fresh DB, got {}", list.len());
+    let canonical = builtin_reference_workflow_seed();
+    assert_eq!(canonical.subagents.len(), 5);
+    assert!(!canonical.subagents[0].is_readonly);
+    assert!(canonical.subagents[1..].iter().all(|s| s.is_readonly));
     for rule_fragment in [
         "先提交任务计划、验收标准和规范到主分支",
         "写代码在隔离的工作副本和临时分支中进行，不互相干扰",
@@ -105,16 +129,12 @@ fn workflow_seed_crud_clone_reset_and_delete_protection() {
         "全部通过后由主控重跑全量测试与界面/关键流程实测",
     ] {
         assert!(
-            builtin.execution_rules.contains(rule_fragment),
-            "builtin rules missing clause: {rule_fragment}"
+            canonical.execution_rules.contains(rule_fragment),
+            "canonical seed missing clause: {rule_fragment}"
         );
     }
-    let canonical = builtin_reference_workflow_seed();
-    assert_eq!(builtin.name, canonical.name);
-    assert_eq!(builtin.execution_rules, canonical.execution_rules);
-    assert_eq!(builtin.subagents, canonical.subagents);
 
-    // 2. Builtin workflow is editable and cannot be deleted
+    // 2. Bind a project and test single-client inheritance normalization across create & update
     let proj = core
         .create_project(CreateProjectRequest {
             name: "Seed Bind Proj".to_string(),
@@ -126,43 +146,7 @@ fn workflow_seed_crud_clone_reset_and_delete_protection() {
             quick_commands: vec![],
         })
         .unwrap();
-    core.add_workflow_project(BUILTIN_WORKFLOW_ID, &proj.id)
-        .unwrap();
 
-    let edited_builtin = core
-        .update_workflow(
-            BUILTIN_WORKFLOW_ID,
-            UpdateWorkflowRequest {
-                name: Some("自定义修改后的默认模板".to_string()),
-                execution_rules: Some("临时修改规则".to_string()),
-                subagents: Some(vec![WorkflowSubagentInput {
-                    id: None,
-                    sort_order: Some(1),
-                    name: "临时子代理".to_string(),
-                    responsibility: "临时职责".to_string(),
-                    is_readonly: true,
-                    client_id: "claude".to_string(),
-                    model_id: "future-model-x".to_string(),
-                    reasoning_effort: "max".to_string(),
-                    custom_params: "{\"temp\":0.1}".to_string(),
-                }]),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(edited_builtin.name, "自定义修改后的默认模板");
-    assert_eq!(edited_builtin.subagents.len(), 1);
-
-    let del_builtin_err = core.delete_workflow(BUILTIN_WORKFLOW_ID).unwrap_err();
-    assert_eq!(del_builtin_err.kind(), ErrorKind::Validation);
-
-    // 3. Resetting builtin restores defaults while preserving project bindings
-    let reset = core.reset_builtin_workflow(BUILTIN_WORKFLOW_ID).unwrap();
-    assert_eq!(reset.name, canonical.name);
-    assert_eq!(reset.subagents.len(), 5);
-    assert_eq!(reset.bound_project_ids, vec![proj.id.clone()]);
-
-    // 4. Create, clone, update, and delete custom workflows
     let created = core
         .create_workflow(CreateWorkflowRequest {
             name: "多模型并发开发流".to_string(),
@@ -205,6 +189,25 @@ fn workflow_seed_crud_clone_reset_and_delete_protection() {
     assert!(!created.is_builtin);
     assert_eq!(created.bound_project_ids, vec![proj.id.clone()]);
     assert_eq!(created.subagents.len(), 2);
+    assert!(
+        created.subagents.iter().all(|s| s.client_id == "claude"),
+        "all subagents must inherit planner.client_id"
+    );
+
+    // Updating planner client with subagents: None propagates client_id to existing subagents
+    let switched = core
+        .update_workflow(
+            &created.id,
+            UpdateWorkflowRequest {
+                planner: Some(WorkflowPlannerConfig {
+                    client_id: "codex".to_string(),
+                    ..created.planner.clone()
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(switched.subagents.iter().all(|s| s.client_id == "codex"));
 
     let cloned = core
         .clone_workflow(&created.id, CloneWorkflowRequest { name: None })
@@ -297,9 +300,10 @@ fn workflow_mn_project_bindings_and_mcp_queries() {
         .unwrap();
     assert!(unbound_mcp.workflows.is_empty());
     assert_eq!(unbound_mcp.total, 0);
+    // list_workflows orders by updated_at DESC, so most recently created wf2 is the fallback default
     assert_eq!(
         unbound_mcp.default_workflow.as_ref().map(|w| w.id.as_str()),
-        Some(BUILTIN_WORKFLOW_ID)
+        Some(wf2.id.as_str())
     );
 
     // Bind p1 to both wf1 and wf2, p2 to wf1
@@ -480,10 +484,12 @@ fn custom_models_and_clients_registry_no_hardcoded_walls() {
     assert_eq!(auto_gemini.id, "custom-gemini");
     core.delete_custom_client(&auto_gemini.id).unwrap();
 
+    let sample_wf = create_sample_workflow(&core);
+
     // sync_workflow(..., ["gemini"]) must return NotFound (no built-in sync target, not a custom client)
     let gemini_sync_err = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &sample_wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["gemini".to_string()],
                 dry_run: true,
@@ -574,8 +580,8 @@ fn workflow_sync_preserves_user_configs_enforces_antigravity_cap_and_rolls_back(
             quick_commands: vec![],
         })
         .unwrap();
-    core.add_workflow_project(BUILTIN_WORKFLOW_ID, &proj.id)
-        .unwrap();
+    let sample_wf = create_sample_workflow(&core);
+    core.add_workflow_project(&sample_wf.id, &proj.id).unwrap();
 
     // Pre-populate user configs, existing MCP entries, TOML comments, and Cindy .xdt-managed
     let gemini_md = gemini_root.join("GEMINI.md");
@@ -650,7 +656,7 @@ fn workflow_sync_preserves_user_configs_enforces_antigravity_cap_and_rolls_back(
     // 1. Dry-run makes zero disk changes
     let dry = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &sample_wf.id,
             SyncWorkflowRequest {
                 client_ids: target_clients.clone(),
                 dry_run: true,
@@ -672,7 +678,7 @@ fn workflow_sync_preserves_user_configs_enforces_antigravity_cap_and_rolls_back(
     // 2. Real sync applies all files cleanly while preserving existing user data
     let applied = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &sample_wf.id,
             SyncWorkflowRequest {
                 client_ids: target_clients.clone(),
                 dry_run: false,
@@ -681,6 +687,15 @@ fn workflow_sync_preserves_user_configs_enforces_antigravity_cap_and_rolls_back(
             },
         )
         .unwrap();
+    let native_paths: Vec<PathBuf> = applied
+        .clients
+        .iter()
+        .flat_map(|c| c.native_agent_paths.iter().map(PathBuf::from))
+        .collect();
+    assert!(!native_paths.is_empty(), "expected native agent/workflow files");
+    for np in &native_paths {
+        assert!(np.is_file(), "expected native agent file at {}", np.display());
+    }
     assert!(!applied.dry_run);
     assert!(!applied.backup_id.is_empty());
     assert_eq!(applied.synced_clients.len(), 7);
@@ -761,7 +776,10 @@ fn workflow_sync_preserves_user_configs_enforces_antigravity_cap_and_rolls_back(
         backup_id: Some(applied.backup_id),
     })
     .unwrap();
-    let wf_after_rb = core.get_workflow(BUILTIN_WORKFLOW_ID).unwrap();
+    let wf_after_rb = core.get_workflow(&sample_wf.id).unwrap();
+    for np in &native_paths {
+        assert!(!np.exists(), "expected rollback to remove {}", np.display());
+    }
     assert!(
         wf_after_rb.synced_clients.is_empty(),
         "expected synced_clients to be empty after full rollback, got {:?}",
@@ -839,9 +857,10 @@ fn launch_prompt_and_custom_handoff_client_label_preserve_custom_names() {
         })
         .unwrap();
 
+    let wf = create_sample_workflow(&core);
     let prompt_resp = core
         .build_workflow_launch_prompt(
-            BUILTIN_WORKFLOW_ID,
+            &wf.id,
             GenerateWorkflowLaunchPromptRequest {
                 project_id: proj.id.clone(),
                 client_id: Some("codex".to_string()),
@@ -856,7 +875,7 @@ fn launch_prompt_and_custom_handoff_client_label_preserve_custom_names() {
 
     let t3_prompt = core
         .build_workflow_launch_prompt(
-            BUILTIN_WORKFLOW_ID,
+            &wf.id,
             GenerateWorkflowLaunchPromptRequest {
                 project_id: proj.slug.clone(),
                 client_id: Some("t3".to_string()),
@@ -984,10 +1003,12 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
     })
     .unwrap();
 
+    let wf = create_sample_workflow(&core);
+
     // 1. Collision when codex is drifted -> Conflict (409), AGENTS.md untouched
     let err_drifted = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["codex".to_string(), "lower-codex-ded".to_string()],
                 dry_run: false,
@@ -1005,7 +1026,7 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
     // 2. Sync codex alone so codex is already in sync (changed == false)
     let codex_only = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["codex".to_string()],
                 dry_run: false,
@@ -1022,7 +1043,7 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
     // Even when codex is unchanged, lower-codex-ded (dedicated_file) MUST still return Conflict
     let err_in_sync = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["codex".to_string(), "lower-codex-ded".to_string()],
                 dry_run: false,
@@ -1053,7 +1074,7 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
     .unwrap();
     let err_self = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["self-collide".to_string()],
                 dry_run: true,
@@ -1163,19 +1184,21 @@ fn workflow_sync_concurrent_execution_preserves_integrity() {
     )
     .unwrap();
 
-    // Seed global rules and project once so sync_apply & sync_workflow both touch GEMINI.md & AGENTS.md
-    {
+    // Seed global rules and workflow once so sync_apply & sync_workflow both touch GEMINI.md & AGENTS.md
+    let wf_id = {
         let core = WpCore::open_with_roots(&data_dir, roots.clone()).unwrap();
         core.update_global_rules(wp_core::dto::sync::UpdateGlobalRulesRequest {
             content: "- Global rule line\n".to_string(),
         })
         .unwrap();
-    }
+        create_sample_workflow(&core).id
+    };
 
     let mut handles = Vec::new();
     for tid in 0..4 {
         let d_dir = data_dir.clone();
         let r_cfg = roots.clone();
+        let wf_id_cloned = wf_id.clone();
         handles.push(std::thread::spawn(move || {
             let core = WpCore::open_with_roots(&d_dir, r_cfg).unwrap();
             for iter in 0..3 {
@@ -1190,7 +1213,7 @@ fn workflow_sync_concurrent_execution_preserves_integrity() {
                         vec!["antigravity".to_string(), "t3".to_string()]
                     };
                     core.sync_workflow(
-                        BUILTIN_WORKFLOW_ID,
+                        &wf_id_cloned,
                         SyncWorkflowRequest {
                             client_ids: clients,
                             dry_run: false,
@@ -1244,7 +1267,7 @@ fn workflow_sync_concurrent_execution_preserves_integrity() {
         "/usr/local/bin/wp-mcp"
     );
 
-    let wf = verify_core.get_workflow(BUILTIN_WORKFLOW_ID).unwrap();
+    let wf = verify_core.get_workflow(&wf_id).unwrap();
     for expected in ["antigravity", "codex", "claude", "t3"] {
         assert!(
             wf.synced_clients.iter().any(|c| c == expected),
@@ -1259,6 +1282,7 @@ fn workflow_sync_symlink_and_junction_safety() {
     let tmp = TempDir::new().unwrap();
     let (roots, _, _, _, _, _, t3_dir, clients_dir) = isolated_roots(tmp.path());
     let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let sample_wf = create_sample_workflow(&core);
     let t3_rule_file = t3_dir.join("work-platform-rules.md");
 
     // (a) Dangling junction as ancestor of custom rule_file_path (junc/sub/RULES.md)
@@ -1288,7 +1312,7 @@ fn workflow_sync_symlink_and_junction_safety() {
     .unwrap();
     let err_a = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &sample_wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["t3".to_string(), "bad-dangling-anc".to_string()],
                 dry_run: false,
@@ -1319,7 +1343,7 @@ fn workflow_sync_symlink_and_junction_safety() {
     .unwrap();
     let err_b = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &sample_wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["t3".to_string(), "bad-dir-target".to_string()],
                 dry_run: false,
@@ -1357,7 +1381,7 @@ fn workflow_sync_symlink_and_junction_safety() {
     .unwrap();
     let err_c = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &sample_wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["t3".to_string(), "bad-dangling-target".to_string()],
                 dry_run: false,
@@ -1386,7 +1410,7 @@ fn workflow_sync_symlink_and_junction_safety() {
     .unwrap();
     let err_d = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &sample_wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["t3".to_string(), "bad-file-anc".to_string()],
                 dry_run: false,
@@ -1414,11 +1438,11 @@ fn workflow_sync_symlink_and_junction_safety() {
             quick_commands: vec![],
         })
         .unwrap();
-    core.add_workflow_project(BUILTIN_WORKFLOW_ID, &junc_proj.id)
+    core.add_workflow_project(&sample_wf.id, &junc_proj.id)
         .unwrap();
     let ok_junc = core
         .sync_workflow(
-            BUILTIN_WORKFLOW_ID,
+            &sample_wf.id,
             SyncWorkflowRequest {
                 client_ids: vec!["antigravity".to_string()],
                 dry_run: false,
@@ -1453,7 +1477,7 @@ fn workflow_sync_symlink_and_junction_safety() {
         .unwrap();
         let err_sym_dry = core
             .sync_workflow(
-                BUILTIN_WORKFLOW_ID,
+                &sample_wf.id,
                 SyncWorkflowRequest {
                     client_ids: vec!["bad-file-symlink".to_string()],
                     dry_run: true,
@@ -1465,7 +1489,7 @@ fn workflow_sync_symlink_and_junction_safety() {
         assert_eq!(err_sym_dry.kind(), ErrorKind::PathSafety);
         let err_sym_apply = core
             .sync_workflow(
-                BUILTIN_WORKFLOW_ID,
+                &sample_wf.id,
                 SyncWorkflowRequest {
                     client_ids: vec!["bad-file-symlink".to_string()],
                     dry_run: false,
@@ -1589,6 +1613,9 @@ fn custom_registry_early_validation_model_filter_and_subagent_conflict() {
     assert_eq!(core.list_custom_models(Some("Claude")).unwrap().len(), 1);
 
     // (d) Cross-workflow subagent.id reuse -> 409 Conflict with clean rollback
+    let seed_wf = create_sample_workflow(&core);
+    let existing_sub_id = seed_wf.subagents[0].id.clone();
+
     let err_create_conflict = core
         .create_workflow(CreateWorkflowRequest {
             name: "Steal Subagent Create".to_string(),
@@ -1598,7 +1625,7 @@ fn custom_registry_early_validation_model_filter_and_subagent_conflict() {
                 ..Default::default()
             },
             subagents: vec![WorkflowSubagentInput {
-                id: Some("builtin-sub-fullstack-impl".to_string()),
+                id: Some(existing_sub_id.clone()),
                 sort_order: Some(1),
                 name: "Stolen".to_string(),
                 responsibility: "Should conflict".to_string(),
@@ -1634,7 +1661,7 @@ fn custom_registry_early_validation_model_filter_and_subagent_conflict() {
             UpdateWorkflowRequest {
                 name: Some("Mutated Before Conflict".to_string()),
                 subagents: Some(vec![WorkflowSubagentInput {
-                    id: Some("builtin-sub-fullstack-impl".to_string()),
+                    id: Some(existing_sub_id),
                     sort_order: Some(1),
                     name: "Stolen Update".to_string(),
                     responsibility: "Should rollback".to_string(),
@@ -1773,24 +1800,10 @@ fn workflow_command_slug_generation_and_deduplication() {
     let (roots, _, _, _, _, _, _, _) = isolated_roots(tmp.path());
     let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
 
-    // 1. Default built-in template maps cleanly to wf-默认模板
-    let builtin = core.get_workflow(BUILTIN_WORKFLOW_ID).unwrap();
-    assert_eq!(builtin.command_slug, "wf-默认模板");
-    assert_eq!(compute_workflow_command_slug(&builtin), "wf-默认模板");
-
-    // Renaming built-in template derives slug from the renamed name; reset restores wf-默认模板
-    let renamed_builtin = core
-        .update_workflow(
-            BUILTIN_WORKFLOW_ID,
-            UpdateWorkflowRequest {
-                name: Some("我的专属主控".to_string()),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-    assert_eq!(renamed_builtin.command_slug, "wf-我的专属主控");
-    let reset_builtin = core.reset_builtin_workflow(BUILTIN_WORKFLOW_ID).unwrap();
-    assert_eq!(reset_builtin.command_slug, "wf-默认模板");
+    // 1. Canonical seed helper retains stable slug computation
+    assert!(core.list_workflows(None).unwrap().is_empty());
+    let seed = builtin_reference_workflow_seed();
+    assert_eq!(compute_workflow_command_slug(&seed), "wf-默认模板");
 
     // 2. Chinese custom name, English name with punctuation, long name cap, and punctuation-only fallback
     let quick = core
@@ -2086,10 +2099,9 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
     assert!(dry.applied_files.is_empty());
     for cr in &dry.clients {
         assert!(cr.slash_commands.contains(&"/workflow".to_string()));
-        assert!(cr.slash_commands.contains(&"/wf-默认模板".to_string()));
         assert!(cr.slash_commands.contains(&"/wf-快修".to_string()));
         assert!(cr.slash_commands.contains(&"/wf-hotfix-qa".to_string()));
-        assert_eq!(cr.slash_commands.len(), 4);
+        assert_eq!(cr.slash_commands.len(), 3);
     }
     assert!(!gemini_root
         .join("config")
@@ -2099,7 +2111,7 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
         .exists());
     assert!(!claude_home.join("commands").join("workflow.md").exists());
 
-    // 2. Real sync writes unified /workflow + per-workflow /wf-* for all 6 clients
+    // 2. Real sync writes unified /workflow + per-workflow /wf-* for all 6 clients + native subagent configs
     let applied = core
         .sync_workflow(
             &quick_wf.id,
@@ -2113,14 +2125,20 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
         .unwrap();
     assert!(!applied.dry_run);
     assert!(!applied.backup_id.is_empty());
+    let mut native_paths = Vec::new();
     for cr in &applied.clients {
         assert_eq!(cr.status, "applied");
-        assert_eq!(cr.slash_commands.len(), 4);
+        assert_eq!(cr.slash_commands.len(), 3);
         assert_eq!(cr.slash_commands[0], "/workflow");
-        assert!(cr.slash_commands.contains(&"/wf-默认模板".to_string()));
         assert!(cr.slash_commands.contains(&"/wf-快修".to_string()));
         assert!(cr.slash_commands.contains(&"/wf-hotfix-qa".to_string()));
+        for np in &cr.native_agent_paths {
+            let p = PathBuf::from(np);
+            assert!(p.is_file(), "expected native agent file at {}", p.display());
+            native_paths.push(p);
+        }
     }
+    assert!(!native_paths.is_empty(), "expected native agent files on sync");
 
     // Verify SKILL.md roots for Antigravity, Codex, Cindy, CindyGlobal, T3
     let skill_roots = vec![
@@ -2130,7 +2148,7 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
         cindy_global_home.join("skills"),
         t3_dir.join("skills"),
     ];
-    let expected_slugs = ["workflow", "wf-默认模板", "wf-快修", "wf-hotfix-qa"];
+    let expected_slugs = ["workflow", "wf-快修", "wf-hotfix-qa"];
     for root in &skill_roots {
         for slug in expected_slugs {
             let file = root.join(slug).join("SKILL.md");
@@ -2166,7 +2184,6 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
         let unified = std::fs::read_to_string(root.join("workflow").join("SKILL.md")).unwrap();
         assert!(unified.contains("workflow_get_for_project"));
         assert!(unified.contains("workflow_list"));
-        assert!(unified.contains("/wf-默认模板"));
         assert!(unified.contains("/wf-快修"));
         assert!(unified.contains("/wf-hotfix-qa"));
         assert!(unified.contains(&quick_wf.id));
@@ -2245,6 +2262,9 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
     }
     for slug in expected_slugs {
         assert!(!claude_cmds.join(format!("{slug}.md")).exists());
+    }
+    for np in &native_paths {
+        assert!(!np.exists(), "expected rollback to remove {}", np.display());
     }
     for (path, expected_content) in &user_files {
         assert_eq!(

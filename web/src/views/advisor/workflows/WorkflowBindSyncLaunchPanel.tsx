@@ -4,97 +4,74 @@ import { toast } from 'sonner';
 import { workflowsApi } from '../../../api/workflows';
 import { Button } from '../../../components/ui/Button';
 import { useI18n } from '../../../i18n';
-import type { SyncWorkflowResponse } from '../../../types/api';
+import type {
+  SyncWorkflowResponse,
+  WorkflowDiscoveredClientDto,
+  WorkflowVerifyResponse,
+} from '../../../types/api';
 import { formatClientDisplayName, type ClientOption } from './workflowHelpers';
 
 interface WorkflowBindSyncLaunchPanelProps {
   workflowId: string | null;
   workflowSlashCommand: string;
+  plannerClientId: string;
   syncedClients: string[];
   clientOptions: ClientOption[];
+  discoveredClients: WorkflowDiscoveredClientDto[];
   onWorkflowSynced: (syncedClients: string[]) => void;
   onNotice: (msg: string) => void;
 }
 
-const DEFAULT_SYNC_CLIENT_IDS = ['antigravity', 'codex', 'claude'] as const;
-
 export function WorkflowBindSyncLaunchPanel({
   workflowId,
   workflowSlashCommand,
+  plannerClientId,
   syncedClients,
   clientOptions,
+  discoveredClients,
   onWorkflowSynced,
   onNotice,
 }: WorkflowBindSyncLaunchPanelProps) {
   const { tx } = useI18n();
 
-  const syncableClients = useMemo(
+  const effectiveClientId = (plannerClientId || 'codex').trim();
+  const targetClientOption = useMemo(
     () =>
-      clientOptions.filter(
-        (c) =>
-          c.id === 'antigravity' ||
-          c.id === 'codex' ||
-          c.id === 'claude' ||
-          c.id === 't3' ||
-          c.ruleSyncSupported ||
-          c.mcpSyncSupported,
-      ),
-    [clientOptions],
+      clientOptions.find(
+        (c) => c.id.trim().toLowerCase() === effectiveClientId.toLowerCase(),
+      ) ?? null,
+    [clientOptions, effectiveClientId],
   );
-  const syncableClientIds = useMemo(
-    () => new Set(syncableClients.map((c) => c.id)),
-    [syncableClients],
+  const discoveredTarget = useMemo(
+    () =>
+      discoveredClients.find(
+        (d) => d.clientId.trim().toLowerCase() === effectiveClientId.toLowerCase(),
+      ) ?? null,
+    [discoveredClients, effectiveClientId],
   );
 
-  const [selectedSyncIds, setSelectedSyncIds] = useState<string[]>(() =>
-    syncedClients.length > 0
-      ? syncedClients.filter((id) => syncableClientIds.has(id))
-      : DEFAULT_SYNC_CLIENT_IDS.filter((id) => syncableClientIds.has(id)),
-  );
   const [syncing, setSyncing] = useState(false);
   const [previewing, setPreviewing] = useState(false);
+  const [verifying, setVerifying] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
   const [syncResult, setSyncResult] = useState<SyncWorkflowResponse | null>(null);
+  const [verifyResult, setVerifyResult] = useState<WorkflowVerifyResponse | null>(null);
 
-  // Clear sync result and re-initialize sync checkboxes ONLY when switching workflowId
   useEffect(() => {
     setSyncResult(null);
-    setSelectedSyncIds(
-      syncedClients.length > 0
-        ? syncedClients.filter((id) => syncableClientIds.has(id))
-        : DEFAULT_SYNC_CLIENT_IDS.filter((id) => syncableClientIds.has(id)),
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workflowId]);
-
-  // Reconcile selectedSyncIds if available syncable clients shrink
-  useEffect(() => {
-    setSelectedSyncIds((prev) => {
-      const filtered = prev.filter((id) => syncableClientIds.has(id));
-      return filtered.length === prev.length ? prev : filtered;
-    });
-  }, [syncableClientIds]);
-
-  const handleToggleSyncClient = (clientId: string) => {
-    setSelectedSyncIds((prev) =>
-      prev.includes(clientId) ? prev.filter((id) => id !== clientId) : [...prev, clientId],
-    );
-  };
+    setVerifyResult(null);
+  }, [workflowId, effectiveClientId]);
 
   const handleRunSync = async (dryRun: boolean) => {
     if (!workflowId) {
       toast.error(tx('请先保存工作流后再同步到客户端', 'Save workflow before syncing'));
       return;
     }
-    if (selectedSyncIds.length === 0) {
-      toast.error(tx('请至少勾选一个目标客户端', 'Select at least one client'));
-      return;
-    }
     if (dryRun) setPreviewing(true);
     else setSyncing(true);
     try {
       const res = await workflowsApi.sync(workflowId, {
-        client_ids: selectedSyncIds,
+        client_ids: [effectiveClientId],
         dry_run: dryRun,
         register_mcp: true,
       });
@@ -115,6 +92,34 @@ export function WorkflowBindSyncLaunchPanel({
     } finally {
       setPreviewing(false);
       setSyncing(false);
+    }
+  };
+
+  const handleVerifyWorkflow = async () => {
+    if (!workflowId) {
+      toast.error(tx('请先保存工作流后再校验可用性', 'Save workflow before verifying'));
+      return;
+    }
+    setVerifying(true);
+    try {
+      const res = await workflowsApi.verify(workflowId);
+      setVerifyResult(res);
+      if (res.ok) {
+        toast.success(
+          tx(
+            `工作流已就绪（${formatClientDisplayName(res.client_id, clientOptions)}）`,
+            `Workflow verified for ${res.client_id}`,
+          ),
+        );
+      } else {
+        toast.warning(
+          tx('部分校验项未通过，请查看下方明细', 'Some verification checks need attention'),
+        );
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tx('校验失败', 'Verify failed'));
+    } finally {
+      setVerifying(false);
     }
   };
 
@@ -223,39 +228,38 @@ export function WorkflowBindSyncLaunchPanel({
         {tx(' 即可调用', ' in your client')}
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5 min-w-0">
-        {syncableClients.map((c) => {
-          const checked = selectedSyncIds.includes(c.id);
-          return (
-            <label
-              key={c.id}
-              title={c.configPath || c.label}
-              className={`flex cursor-pointer items-center justify-between gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] select-none min-w-0 ${
-                checked
-                  ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
-                  : 'border-[#E3E8F0] bg-[#FAFBFD] text-[#334155] hover:bg-white'
+      <div
+        data-testid="workflow-sync-locked-client"
+        className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-2 space-y-1 min-w-0"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                targetClientOption?.installed || discoveredTarget?.installed
+                  ? 'bg-[#10B981]'
+                  : 'bg-[#F59E0B]'
               }`}
-            >
-              <span className="flex items-center gap-1.5 min-w-0">
-                <input
-                  type="checkbox"
-                  data-testid={`workflow-sync-client-${c.id}`}
-                  checked={checked}
-                  onChange={() => handleToggleSyncClient(c.id)}
-                  className="size-4 shrink-0 accent-[var(--wf-control-blue)]"
-                />
-                <span className="truncate font-medium">{c.label}</span>
-              </span>
-              {c.installed && (
-                <span
-                  aria-label={tx('已检测', 'Detected')}
-                  title={tx('已检测到本地客户端', 'Detected locally')}
-                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#10B981]"
-                />
-              )}
-            </label>
-          );
-        })}
+            />
+            <span className="truncate text-[12px] font-semibold text-[#0F172A]">
+              {formatClientDisplayName(effectiveClientId, clientOptions)}
+            </span>
+          </div>
+          <span className="shrink-0 rounded border border-[#BFDBFE] bg-white px-1.5 py-0.2 text-[10px] font-medium text-[#1D4ED8]">
+            {tx('仅同步主控客户端', 'Planner Client Only')}
+          </span>
+        </div>
+        {(discoveredTarget?.runtimeSources?.length ?? 0) > 0 && (
+          <div className="text-[10.5px] text-[#475569] truncate" title={discoveredTarget?.runtimeSources?.join(', ')}>
+            {tx('模型来源：', 'Sources: ')}
+            {discoveredTarget?.runtimeSources?.join(' · ')}
+          </div>
+        )}
+        {(discoveredTarget?.configPath || targetClientOption?.configPath) && (
+          <div className="truncate font-mono text-[10px] text-[#64748B]">
+            {discoveredTarget?.configPath || targetClientOption?.configPath}
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
@@ -268,7 +272,10 @@ export function WorkflowBindSyncLaunchPanel({
           leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
           onClick={() => void handleRunSync(false)}
         >
-          {tx('同步到客户端', 'Sync Clients')}
+          {tx(
+            `同步到 ${formatClientDisplayName(effectiveClientId, clientOptions)}`,
+            `Sync ${formatClientDisplayName(effectiveClientId, clientOptions)}`,
+          )}
         </Button>
         <Button
           size="xs"
@@ -280,6 +287,17 @@ export function WorkflowBindSyncLaunchPanel({
           onClick={() => void handleRunSync(true)}
         >
           {tx('预览变更', 'Preview')}
+        </Button>
+        <Button
+          size="xs"
+          variant="secondary"
+          data-testid="workflow-verify-btn"
+          loading={verifying}
+          disabled={!workflowId}
+          leadingIcon={<CheckCircle2 className="h-3.5 w-3.5" />}
+          onClick={() => void handleVerifyWorkflow()}
+        >
+          {tx('校验真实可用', 'Verify')}
         </Button>
         {syncResult?.backup_id && !syncResult.dry_run && (
           <Button
@@ -294,6 +312,54 @@ export function WorkflowBindSyncLaunchPanel({
           </Button>
         )}
       </div>
+
+      {verifyResult && (
+        <div
+          data-testid="workflow-verify-result"
+          className="rounded-xl border border-[#CBD5E1] bg-[#FAFBFD] p-2.5 space-y-1.5 text-[11px] min-w-0"
+        >
+          <div className="flex items-center justify-between gap-2 font-semibold text-[#0F172A]">
+            <span className="inline-flex items-center gap-1">
+              {verifyResult.ok ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#059669] shrink-0" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5 text-[#D97706] shrink-0" />
+              )}
+              <span>
+                {verifyResult.ok
+                  ? tx('真实可执行校验通过', 'Runtime verification passed')
+                  : tx('存在未通过检查项', 'Verification checks incomplete')}
+              </span>
+            </span>
+          </div>
+          <div className="space-y-1">
+            {verifyResult.checks.map((chk) => (
+              <div
+                key={chk.key}
+                className="rounded-lg border border-[#E2E8F0] bg-white px-2 py-1 space-y-0.5"
+              >
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="font-medium text-[#0F172A] truncate">{chk.label}</span>
+                  <span
+                    className={`rounded px-1.5 py-0.2 text-[10px] font-medium shrink-0 ${
+                      chk.ok
+                        ? 'bg-[#ECFDF5] text-[#047857]'
+                        : 'bg-[#FFFBEB] text-[#92400E]'
+                    }`}
+                  >
+                    {chk.ok ? tx('通过', 'OK') : tx('待完善', 'Warn')}
+                  </span>
+                </div>
+                {chk.detail && (
+                  <div className="font-mono text-[10px] text-[#64748B] break-all">
+                    {chk.detail}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {syncResult && (
         <div
@@ -373,6 +439,16 @@ export function WorkflowBindSyncLaunchPanel({
                       title={tp}
                     >
                       {tp}
+                    </div>
+                  ))}
+                  {(cr.native_agent_paths ?? []).map((np) => (
+                    <div
+                      key={np}
+                      className="truncate font-mono text-[10px] text-[#1D4ED8]"
+                      title={np}
+                    >
+                      {tx('原生代理: ', 'Agent: ')}
+                      {np}
                     </div>
                   ))}
                   {cr.exceeds_limit && (

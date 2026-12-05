@@ -30,6 +30,7 @@ import {
   draftToUpdateRequest,
   emptyWorkflowDraft,
   formatWorkflowSlashCommand,
+  pickDefaultClientId,
   workflowToDraft,
   type WorkflowDraft,
   type WorkflowProjectSummary,
@@ -87,13 +88,22 @@ export function PipelinePanel({
     }
     return cachedWorkflows[0]?.id ?? null;
   });
-  const [isCreatingNew, setIsCreatingNew] = useState(false);
+  const [isCreatingNew, setIsCreatingNew] = useState(() => cachedWorkflows.length === 0);
   const [draft, setDraft] = useState<WorkflowDraft>(() => {
     const picked =
       (initialWorkflowId ? cachedWorkflows.find((w) => w.id === initialWorkflowId) : undefined) ??
       cachedWorkflows[0] ??
       null;
-    return picked ? workflowToDraft(picked) : emptyWorkflowDraft();
+    if (picked) return workflowToDraft(picked);
+    const cachedDiscovered =
+      getWorkflowSwr<WorkflowDiscoveredClientDto[]>(WORKFLOW_SWR_KEYS.discoveredClients) ?? [];
+    const cachedCustomClients =
+      getWorkflowSwr<CustomClientEntry[]>(WORKFLOW_SWR_KEYS.customClients) ?? [];
+    const defaultClient = pickDefaultClientId(
+      buildClientOptions(cachedDiscovered, cachedCustomClients, backends),
+      cachedDiscovered,
+    );
+    return emptyWorkflowDraft(defaultClient);
   });
   const [nameError, setNameError] = useState<string | null>(null);
   const [isDirty, setIsDirty] = useState(false);
@@ -192,11 +202,21 @@ export function PipelinePanel({
   );
 
   const applyWorkflowsList = useCallback(
-    (wfList: WorkflowConfig[], preferredId?: string | null, fromExternalSse = false) => {
+    (
+      wfList: WorkflowConfig[],
+      preferredId?: string | null,
+      fromExternalSse = false,
+      preferredDefaultClient?: string,
+    ) => {
       setWorkflows(wfList);
       setWorkflowSwr(WORKFLOW_SWR_KEYS.workflows, wfList);
 
-      if (isCreatingRef.current && !preferredId) {
+      // Respect active new-workflow creation when existing workflows are present or draft has edits
+      if (
+        isCreatingRef.current &&
+        !preferredId &&
+        (dirtyRef.current || (wfList.length > 0 && workflowsRef.current.length > 0))
+      ) {
         return;
       }
 
@@ -241,8 +261,9 @@ export function PipelinePanel({
         setHasRecoverableDraft(false);
         setExternalUpdatePending(false);
         baseUpdatedAtRef.current = null;
+        setIsCreatingNew(true);
         setActiveWorkflowId(null);
-        setDraft(emptyWorkflowDraft());
+        setDraft(emptyWorkflowDraft(preferredDefaultClient || 'codex'));
       }
     },
     [checkRecoverableDraft],
@@ -266,10 +287,14 @@ export function PipelinePanel({
       setWorkflowSwr(WORKFLOW_SWR_KEYS.customClients, clients);
       setWorkflowSwr(WORKFLOW_SWR_KEYS.discoveredClients, discovered);
 
-      applyWorkflowsList(wfList, preferredId, fromExternalSse);
+      const defaultClientId = pickDefaultClientId(
+        buildClientOptions(discovered, clients, backends),
+        discovered,
+      );
+      applyWorkflowsList(wfList, preferredId, fromExternalSse, defaultClientId);
       setInitialLoading(false);
     },
-    [applyWorkflowsList],
+    [applyWorkflowsList, backends],
   );
 
   // Initial mount + workflow SSE subscription
@@ -378,7 +403,7 @@ export function PipelinePanel({
     baseUpdatedAtRef.current = null;
     setIsCreatingNew(true);
     setActiveWorkflowId(null);
-    const fresh = emptyWorkflowDraft(clientOptions[0]?.id || 'claude');
+    const fresh = emptyWorkflowDraft(pickDefaultClientId(clientOptions, discoveredClients));
     setDraft(fresh);
     setNameError(null);
     const storedNew = loadWorkflowDraft(null);
@@ -415,7 +440,7 @@ export function PipelinePanel({
     setHasRecoverableDraft(false);
     setExternalUpdatePending(false);
     if (isCreatingNew) {
-      setDraft(emptyWorkflowDraft(clientOptions[0]?.id || 'claude'));
+      setDraft(emptyWorkflowDraft(pickDefaultClientId(clientOptions, discoveredClients)));
     } else if (activeWorkflowId) {
       const serverWf = workflows.find((w) => w.id === activeWorkflowId);
       if (serverWf) {
@@ -546,9 +571,13 @@ export function PipelinePanel({
       setHasRecoverableDraft(false);
       setExternalUpdatePending(false);
       baseUpdatedAtRef.current = next?.updated_at ?? null;
-      setIsCreatingNew(false);
+      setIsCreatingNew(next === null);
       setActiveWorkflowId(next?.id ?? null);
-      setDraft(next ? workflowToDraft(next) : emptyWorkflowDraft());
+      setDraft(
+        next
+          ? workflowToDraft(next)
+          : emptyWorkflowDraft(pickDefaultClientId(clientOptions, discoveredClients)),
+      );
       setWorkflows(remaining);
       setWorkflowSwr(WORKFLOW_SWR_KEYS.workflows, remaining);
       await loadAll(next?.id ?? null);
@@ -710,8 +739,10 @@ export function PipelinePanel({
           <WorkflowBindSyncLaunchPanel
             workflowId={isCreatingNew ? null : draft.id}
             workflowSlashCommand={activeSlashCommand}
+            plannerClientId={draft.planner.client_id}
             syncedClients={draft.synced_clients}
             clientOptions={clientOptions}
+            discoveredClients={discoveredClients}
             onWorkflowSynced={handleWorkflowSynced}
             onNotice={notify}
           />

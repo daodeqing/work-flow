@@ -459,6 +459,36 @@ export function SettingsView({
                   {tx('断开', 'Disconnect')}
                 </Button>
               </>
+            ) : ghAuthOpts?.gh_cli_logged_in && ghAuthOpts.gh_cli_username && !ghAuthOpts.oauth_client_id_configured ? (
+              <>
+                <Button
+                  type="button"
+                  data-testid="github-connect-gh-btn"
+                  variant="primary"
+                  size="sm"
+                  loading={ghCliConnecting}
+                  disabled={ghStartingOAuth || ghFlow?.status === 'pending'}
+                  leadingIcon={<Link2 className="h-3.5 w-3.5" />}
+                  onClick={() => void handleConnectGhCli()}
+                >
+                  {tx(
+                    `连接 GitHub (@${ghAuthOpts.gh_cli_username})`,
+                    `Connect GitHub (@${ghAuthOpts.gh_cli_username})`,
+                  )}
+                </Button>
+                <Button
+                  type="button"
+                  data-testid="github-oauth-start-btn"
+                  variant="secondary"
+                  size="sm"
+                  loading={ghStartingOAuth}
+                  disabled={ghCliConnecting || ghFlow?.status === 'pending'}
+                  leadingIcon={<ExternalLink className="h-3.5 w-3.5" />}
+                  onClick={() => void handleStartBrowserOAuth()}
+                >
+                  {tx('浏览器重新授权', 'Re-authorize')}
+                </Button>
+              </>
             ) : (
               <>
                 <Button

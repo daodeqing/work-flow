@@ -4959,6 +4959,34 @@ async fn hub_intelligence_advisor_dev_ports_and_mcp_workflow_brief() {
     );
 }
 
+fn create_sample_hub_workflow(core: &WpCore) -> wp_core::dto::workflows::WorkflowConfig {
+    let seed = wp_core::workflows::builtin_reference_workflow_seed();
+    core.create_workflow(wp_core::dto::workflows::CreateWorkflowRequest {
+        name: "默认参考模板".to_string(),
+        description: seed.description,
+        planner: seed.planner,
+        subagents: seed
+            .subagents
+            .into_iter()
+            .enumerate()
+            .map(|(i, s)| wp_core::dto::workflows::WorkflowSubagentInput {
+                id: None,
+                sort_order: Some((i + 1) as i32),
+                name: s.name,
+                responsibility: s.responsibility,
+                is_readonly: s.is_readonly,
+                client_id: s.client_id,
+                model_id: s.model_id,
+                reasoning_effort: s.reasoning_effort,
+                custom_params: s.custom_params,
+            })
+            .collect(),
+        execution_rules: seed.execution_rules,
+        bound_project_ids: vec![],
+    })
+    .unwrap()
+}
+
 #[tokio::test]
 async fn workflows_crud_clone_reset_builtin_and_project_bindings_roundtrip() {
     let tmp = TempDir::new().unwrap();
@@ -4991,37 +5019,23 @@ async fn workflows_crud_clone_reset_builtin_and_project_bindings_roundtrip() {
     let mut rx = state.events.subscribe();
     let app = build_router(state);
 
-    // 1. Built-in seed present on GET /api/v1/workflows
+    // 1. Fresh DB starts with empty workflow list (no pre-seeded builtin row)
     let (st, list_val) = send_req(&app, Method::GET, "/api/v1/workflows", None).await;
     assert_eq!(st, StatusCode::OK);
     let arr = list_val.as_array().unwrap();
-    assert_eq!(arr.len(), 1);
-    assert_eq!(arr[0]["id"], "builtin-master-fullstack-review");
-    assert_eq!(arr[0]["is_builtin"], true);
-    assert_eq!(arr[0]["subagents"].as_array().unwrap().len(), 5);
+    assert!(arr.is_empty(), "expected empty workflow list initially, got {list_val}");
 
-    // 2. Edit & reset-builtin
-    let (st_upd, upd_val) = send_req(
-        &app,
-        Method::PUT,
-        "/api/v1/workflows/builtin-master-fullstack-review",
-        Some(json!({ "name": "临时改名模板" })),
-    )
-    .await;
-    assert_eq!(st_upd, StatusCode::OK);
-    assert_eq!(upd_val["name"], "临时改名模板");
-
-    let (st_rst, rst_val) = send_req(
+    // Unknown workflow reset-builtin -> 404
+    let (st_rst, _) = send_req(
         &app,
         Method::POST,
-        "/api/v1/workflows/builtin-master-fullstack-review/reset-builtin",
+        "/api/v1/workflows/nonexistent-wf-id/reset-builtin",
         None,
     )
     .await;
-    assert_eq!(st_rst, StatusCode::OK);
-    assert!(rst_val["name"].as_str().unwrap().contains("主控统筹"));
+    assert_eq!(st_rst, StatusCode::NOT_FOUND);
 
-    // 3. Create, clone, bind/unbind M:N, delete
+    // 2. Create, clone, bind/unbind M:N, delete (and verify subagents inherit planner client_id)
     let (st_cr, cr_val) = send_req(
         &app,
         Method::POST,
@@ -5062,6 +5076,8 @@ async fn workflows_crud_clone_reset_builtin_and_project_bindings_roundtrip() {
     assert_eq!(st_cr, StatusCode::CREATED);
     let wf_id = cr_val["id"].as_str().unwrap().to_string();
     assert_eq!(cr_val["subagents"].as_array().unwrap().len(), 2);
+    assert_eq!(cr_val["subagents"][0]["client_id"], "claude");
+    assert_eq!(cr_val["subagents"][1]["client_id"], "claude");
 
     let (st_cl, cl_val) = send_req(
         &app,
@@ -5165,8 +5181,8 @@ async fn registry_custom_models_and_clients_crud_and_workflow_sync_and_launch_pr
             quick_commands: vec![],
         })
         .unwrap();
-    core.add_workflow_project("builtin-master-fullstack-review", &proj.id)
-        .unwrap();
+    let sample_wf = create_sample_hub_workflow(&core);
+    core.add_workflow_project(&sample_wf.id, &proj.id).unwrap();
 
     let state = AppState::new(core, None, true);
     let app = build_router(state);
@@ -5235,7 +5251,7 @@ async fn registry_custom_models_and_clients_crud_and_workflow_sync_and_launch_pr
     let (st_sync, sync_val) = send_req(
         &app,
         Method::POST,
-        "/api/v1/workflows/builtin-master-fullstack-review/sync",
+        &format!("/api/v1/workflows/{}/sync", sample_wf.id),
         Some(json!({
             "client_ids": ["antigravity", "codex", "claude", "t3", "opencode"],
             "dry_run": false,
@@ -5262,7 +5278,7 @@ async fn registry_custom_models_and_clients_crud_and_workflow_sync_and_launch_pr
     let (st_lp, lp_val) = send_req(
         &app,
         Method::POST,
-        "/api/v1/workflows/builtin-master-fullstack-review/launch-prompt",
+        &format!("/api/v1/workflows/{}/launch-prompt", sample_wf.id),
         Some(json!({
             "project_id": proj.id,
             "client_id": "opencode"
@@ -5303,7 +5319,7 @@ async fn mcp_http_sse_and_stdio_workflow_tools_parity_and_custom_handoff_client(
     std::fs::create_dir_all(&proj_dir).unwrap();
 
     let core = WpCore::open_with_roots(&data_dir, roots).unwrap();
-    let proj = core
+    let parity_proj = core
         .create_project(wp_core::dto::projects::CreateProjectRequest {
             name: "Parity Proj".to_string(),
             slug: Some("parity-proj".to_string()),
@@ -5314,8 +5330,10 @@ async fn mcp_http_sse_and_stdio_workflow_tools_parity_and_custom_handoff_client(
             quick_commands: vec![],
         })
         .unwrap();
-    core.add_workflow_project("builtin-master-fullstack-review", &proj.id)
+    let sample_wf = create_sample_hub_workflow(&core);
+    core.add_workflow_project(&sample_wf.id, &parity_proj.id)
         .unwrap();
+    let proj = parity_proj;
 
     let (addr, server_handle) = spawn_live_hub(AppState::new(core, None, true)).await;
 
@@ -5341,6 +5359,9 @@ async fn mcp_http_sse_and_stdio_workflow_tools_parity_and_custom_handoff_client(
     assert!(http_names.contains(&"workflow_list"));
     assert!(http_names.contains(&"workflow_get"));
     assert!(http_names.contains(&"workflow_get_for_project"));
+    assert!(http_names.contains(&"workflow_discover_clients"));
+    assert!(http_names.contains(&"workflow_verify"));
+    assert!(http_names.contains(&"workflow_dispatch_subagent"));
     let hu_tool = http_tools
         .iter()
         .find(|t| t["name"] == "handoff_update")
@@ -5434,7 +5455,7 @@ async fn mcp_http_sse_and_stdio_workflow_tools_parity_and_custom_handoff_client(
             "method": "tools/call",
             "params": {
                 "name": "workflow_get",
-                "arguments": { "workflow_id": "builtin-master-fullstack-review" }
+                "arguments": { "workflow_id": sample_wf.id }
             }
         }),
         json!({
@@ -5499,7 +5520,7 @@ async fn mcp_http_sse_and_stdio_workflow_tools_parity_and_custom_handoff_client(
     );
     assert_eq!(
         lines[3]["result"]["structuredContent"]["workflow"]["id"],
-        "builtin-master-fullstack-review"
+        sample_wf.id
     );
     assert_eq!(lines[4]["result"]["structuredContent"]["total"], 1);
     assert_eq!(lines[5]["result"]["isError"], false);
@@ -5518,7 +5539,7 @@ async fn workflow_sync_http_rollback_roundtrip_409_and_404() {
     let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
     let repo_dir = tmp.path().join("rollback-repo");
     std::fs::create_dir_all(&repo_dir).unwrap();
-    let proj = core
+    let rb_proj = core
         .create_project(wp_core::dto::projects::CreateProjectRequest {
             name: "Rollback Proj".to_string(),
             slug: Some("rollback-proj".to_string()),
@@ -5529,8 +5550,11 @@ async fn workflow_sync_http_rollback_roundtrip_409_and_404() {
             quick_commands: vec![],
         })
         .unwrap();
-    core.add_workflow_project("builtin-master-fullstack-review", &proj.id)
+    let sample_wf = create_sample_hub_workflow(&core);
+    core.add_workflow_project(&sample_wf.id, &rb_proj.id)
         .unwrap();
+    let proj = rb_proj;
+    let _ = proj;
 
     let gemini_md = gemini_root.join("GEMINI.md");
     let orig_gemini = "# User Gemini CRLF\r\nRule 1\r\n";
@@ -5561,7 +5585,7 @@ async fn workflow_sync_http_rollback_roundtrip_409_and_404() {
     let (st_sync, sync_val) = send_req(
         &app,
         Method::POST,
-        "/api/v1/workflows/builtin-master-fullstack-review/sync",
+        &format!("/api/v1/workflows/{}/sync", sample_wf.id),
         Some(json!({
             "client_ids": ["antigravity", "codex", "ded-client"],
             "dry_run": false,
@@ -5615,7 +5639,7 @@ async fn workflow_sync_http_rollback_roundtrip_409_and_404() {
                 workflow_id,
                 action,
             } => {
-                assert_eq!(workflow_id, "builtin-master-fullstack-review");
+                assert_eq!(workflow_id, sample_wf.id);
                 assert_eq!(action, "sync_rolled_back");
                 saw_workflow_updated = true;
             }
@@ -5629,7 +5653,7 @@ async fn workflow_sync_http_rollback_roundtrip_409_and_404() {
     let (st_wf_after_rb, wf_after_rb) = send_req(
         &app,
         Method::GET,
-        "/api/v1/workflows/builtin-master-fullstack-review",
+        &format!("/api/v1/workflows/{}", sample_wf.id),
         None,
     )
     .await;
@@ -5701,12 +5725,14 @@ async fn workflow_sync_concurrent_http_requests_preserve_integrity() {
     )
     .unwrap();
 
+    let conc_wf = create_sample_hub_workflow(&core);
     let state = AppState::new(core, None, true);
     let app = build_router(state);
 
     let mut set = tokio::task::JoinSet::new();
     for i in 0..8 {
         let app_clone = app.clone();
+        let wf_id = conc_wf.id.clone();
         set.spawn(async move {
             let clients = if i % 2 == 0 {
                 json!(["antigravity", "codex", "claude"])
@@ -5716,7 +5742,7 @@ async fn workflow_sync_concurrent_http_requests_preserve_integrity() {
             send_req(
                 &app_clone,
                 Method::POST,
-                "/api/v1/workflows/builtin-master-fullstack-review/sync",
+                &format!("/api/v1/workflows/{wf_id}/sync"),
                 Some(json!({
                     "client_ids": clients,
                     "dry_run": false,
@@ -5855,6 +5881,27 @@ async fn custom_registry_http_validation_filter_and_subagent_conflict() {
     }
 
     // (d) Cross-workflow subagent.id reuse returns 409 Conflict on POST and PUT
+    let (st_seed_sub, seed_sub_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({
+            "name": "Existing Subagent Owner",
+            "planner": { "client_id": "claude" },
+            "subagents": [{
+                "name": "Existing Sub",
+                "responsibility": "Own id",
+                "is_readonly": false
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(st_seed_sub, StatusCode::CREATED);
+    let stolen_sub_id = seed_sub_val["subagents"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
     let (st_wf_c, err_wf_c) = send_req(
         &app,
         Method::POST,
@@ -5863,7 +5910,7 @@ async fn custom_registry_http_validation_filter_and_subagent_conflict() {
             "name": "Conflict Create",
             "planner": { "client_id": "claude" },
             "subagents": [{
-                "id": "builtin-sub-fullstack-impl",
+                "id": stolen_sub_id,
                 "name": "Stolen",
                 "client_id": "codex"
             }]
@@ -5893,7 +5940,7 @@ async fn custom_registry_http_validation_filter_and_subagent_conflict() {
         &format!("/api/v1/workflows/{clean_id}"),
         Some(json!({
             "subagents": [{
-                "id": "builtin-sub-fullstack-impl",
+                "id": stolen_sub_id,
                 "name": "Stolen Update",
                 "client_id": "codex"
             }]
@@ -5902,4 +5949,211 @@ async fn custom_registry_http_validation_filter_and_subagent_conflict() {
     .await;
     assert_eq!(st_wf_u, StatusCode::CONFLICT, "resp={err_wf_u}");
     assert_eq!(err_wf_u["error"]["kind"], "conflict");
+}
+
+#[tokio::test]
+async fn http_workflow_clients_discover_reads_codex_cockpit_t3_and_live_v1_models() {
+    let mock_router = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async {
+            axum::Json(json!({
+                "data": [
+                    { "id": "gpt-5.4" },
+                    { "id": "gpt-5-codex" },
+                    { "id": "claude-sonnet-4-5" }
+                ]
+            }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let _env_lock = GITHUB_ENV_LOCK.lock().await;
+    let tmp = TempDir::new().unwrap();
+    let (roots, _gemini_root, codex_home, _cindy_home, _claude_json, _) = isolated_roots(tmp.path());
+
+    let cockpit_dir = tmp.path().join("cockpit");
+    std::fs::create_dir_all(&cockpit_dir).unwrap();
+    std::fs::write(
+        cockpit_dir.join("codex-client-models.cache.json"),
+        json!({
+            "models": [
+                { "slug": "cockpit-cached-model", "display_name": "Cockpit Cached" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    std::fs::write(
+        codex_home.join("config.toml"),
+        format!(
+            "model = \"gpt-5.4\"\nmodel_provider = \"ecpa\"\n\n[model_providers.ecpa]\nname = \"ECPA Proxy\"\nbase_url = \"http://{mock_addr}/v1\"\nexperimental_bearer_token = \"local-test-tok\"\n"
+        ),
+    )
+    .unwrap();
+
+    let t3_userdata = PathBuf::from(roots.t3_export_dir.as_deref().unwrap()).join("userdata");
+    std::fs::create_dir_all(&t3_userdata).unwrap();
+    std::fs::write(
+        t3_userdata.join("settings.json"),
+        json!({
+            "providerInstances": {
+                "antigravity": { "driver": "antigravity", "enabled": true },
+                "claudeAgent": { "driver": "claudeAgent", "enabled": false }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        t3_userdata.join("model-manifest.json"),
+        json!({
+            "manifest": {
+                "currentModels": {
+                    "antigravity": ["gemini-3-pro"],
+                    "claudeAgent": ["disabled-claude-model"]
+                }
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let _g_cockpit = ScopedEnvVar::set("WP_COCKPIT_DIR", cockpit_dir.to_string_lossy());
+    let _g_t3 = ScopedEnvVar::remove("WP_T3_USERDATA_DIR");
+
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let app = build_router(AppState::new(core, None, true));
+
+    let (st, val) = send_req(&app, Method::GET, "/api/v1/workflows/clients/discover", None).await;
+    assert_eq!(st, StatusCode::OK, "discover failed: {val}");
+    let clients = val.as_array().unwrap();
+
+    let codex = clients.iter().find(|c| c["clientId"] == "codex").unwrap();
+    let codex_models: Vec<&str> = codex["discoveredModels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(codex_models.contains(&"gpt-5.4"), "codex={codex_models:?}");
+    assert!(codex_models.contains(&"gpt-5-codex"), "codex={codex_models:?}");
+    assert!(codex_models.contains(&"cockpit-cached-model"), "codex={codex_models:?}");
+
+    let t3 = clients.iter().find(|c| c["clientId"] == "t3").unwrap();
+    let t3_models: Vec<&str> = t3["discoveredModels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(t3_models.contains(&"gemini-3-pro"), "t3={t3_models:?}");
+    assert!(!t3_models.contains(&"disabled-claude-model"), "disabled provider leaked: {t3_models:?}");
+
+    // Cross-client isolation check: Claude must not inherit Codex/Cockpit/T3 models
+    let claude = clients.iter().find(|c| c["clientId"] == "claude").unwrap();
+    let claude_models: Vec<&str> = claude["discoveredModels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert!(!claude_models.contains(&"cockpit-cached-model"));
+    assert!(!claude_models.contains(&"gemini-3-pro"));
+
+    mock_srv.abort();
+}
+
+#[tokio::test]
+async fn http_workflow_verify_reports_checks_before_and_after_sync() {
+    let mock_router = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(|| async {
+            axum::Json(json!({ "data": [{ "id": "gpt-5.4" }] }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let _env_lock = GITHUB_ENV_LOCK.lock().await;
+    let tmp = TempDir::new().unwrap();
+    let (roots, _gemini_root, codex_home, _cindy_home, _claude_json, _) = isolated_roots(tmp.path());
+    std::fs::write(
+        codex_home.join("config.toml"),
+        format!(
+            "model = \"gpt-5.4\"\nmodel_provider = \"ecpa\"\n\n[model_providers.ecpa]\nname = \"ECPA Proxy\"\nbase_url = \"http://{mock_addr}/v1\"\n"
+        ),
+    )
+    .unwrap();
+    let _g_cockpit = ScopedEnvVar::remove("WP_COCKPIT_DIR");
+    let _g_t3 = ScopedEnvVar::remove("WP_T3_USERDATA_DIR");
+
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let app = build_router(AppState::new(core, None, true));
+
+    let (st_cr, cr_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({
+            "name": "Verify Runtime WF",
+            "planner": { "client_id": "codex", "model_id": "gpt-5.4" },
+            "subagents": [{
+                "name": "readonly-checker",
+                "responsibility": "Inspect code read-only",
+                "is_readonly": true,
+                "model_id": "gpt-5.4"
+            }],
+            "execution_rules": "Run tests."
+        })),
+    )
+    .await;
+    assert_eq!(st_cr, StatusCode::CREATED);
+    let wf_id = cr_val["id"].as_str().unwrap().to_string();
+
+    // Before sync: single_client & planner_model pass, native_sync is false
+    let (st_v1, v1) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{wf_id}/verify"),
+        None,
+    )
+    .await;
+    assert_eq!(st_v1, StatusCode::OK, "verify1={v1}");
+    let checks1 = v1["checks"].as_array().unwrap();
+    assert_eq!(checks1.iter().find(|c| c["key"] == "single_client").unwrap()["ok"], true);
+    assert_eq!(checks1.iter().find(|c| c["key"] == "planner_model").unwrap()["ok"], true);
+    assert_eq!(checks1.iter().find(|c| c["key"] == "native_sync").unwrap()["ok"], false);
+
+    // Sync workflow -> creates native .codex/agents/*.toml + SKILL.md + MCP entry
+    let (st_sync, sync_val) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{wf_id}/sync"),
+        Some(json!({ "client_ids": ["codex"], "dry_run": false, "register_mcp": true })),
+    )
+    .await;
+    assert_eq!(st_sync, StatusCode::OK, "sync={sync_val}");
+
+    // After sync: native_sync is true and overall ok is true
+    let (st_v2, v2) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{wf_id}/verify"),
+        None,
+    )
+    .await;
+    assert_eq!(st_v2, StatusCode::OK, "verify2={v2}");
+    let checks2 = v2["checks"].as_array().unwrap();
+    assert_eq!(checks2.iter().find(|c| c["key"] == "native_sync").unwrap()["ok"], true);
+    assert_eq!(v2["ok"], true, "expected verified ok=true, got {v2}");
+
+    mock_srv.abort();
 }

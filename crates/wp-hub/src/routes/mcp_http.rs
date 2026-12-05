@@ -21,13 +21,20 @@ use wp_core::dto::mcp::{
     mcp_tools_schema, CaptureIdeaInput, CaptureIdeaOutput, GetProjectContextInput,
     GetProjectContextOutput, GetWorkflowBriefInput, GetWorkflowBriefOutput, HandoffUpdateInput,
     HandoffUpdateOutput, RecordVerificationInput, SearchMemoryInput, SearchMemoryOutput,
-    WorkflowGetForProjectInput, WorkflowGetForProjectOutput, WorkflowGetInput, WorkflowGetOutput,
-    WorkflowListInput, WorkflowListOutput,
+    WorkflowDispatchSubagentInput, WorkflowGetForProjectInput, WorkflowGetForProjectOutput,
+    WorkflowGetInput, WorkflowGetOutput, WorkflowListInput, WorkflowListOutput,
+    WorkflowVerifyInput,
 };
 use wp_core::dto::progress::CommitVerificationDto;
+use wp_core::dto::workflows::{
+    DispatchWorkflowSubagentRequest, DispatchWorkflowSubagentResponse, WorkflowDiscoveredClientDto,
+    WorkflowVerifyResponse,
+};
 
+use crate::client_discovery;
 use crate::error::{ApiError, AppJson};
 use crate::state::AppState;
+use crate::workflow_runtime;
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 const DEFAULT_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -134,6 +141,39 @@ pub async fn exec_workflow_get_for_project(
         .await
 }
 
+pub async fn exec_workflow_discover_clients(
+    state: &AppState,
+) -> Result<Vec<WorkflowDiscoveredClientDto>, ApiError> {
+    client_discovery::discover_workflow_clients(state).await
+}
+
+pub async fn exec_workflow_verify(
+    state: &AppState,
+    input: WorkflowVerifyInput,
+) -> Result<WorkflowVerifyResponse, ApiError> {
+    workflow_runtime::verify_workflow(state, &input.workflow_id).await
+}
+
+pub async fn exec_workflow_dispatch_subagent(
+    state: &AppState,
+    input: WorkflowDispatchSubagentInput,
+) -> Result<DispatchWorkflowSubagentResponse, ApiError> {
+    let wf_id = input.workflow_id.clone();
+    workflow_runtime::dispatch_workflow_subagent(
+        state,
+        &wf_id,
+        DispatchWorkflowSubagentRequest {
+            subagent_id: input.subagent_id,
+            subagent_name: input.subagent_name,
+            task_prompt: input.task_prompt,
+            working_dir: input.working_dir,
+            mode: input.mode,
+            timeout_sec: input.timeout_sec,
+        },
+    )
+    .await
+}
+
 pub async fn exec_record_verification(
     state: &AppState,
     input: RecordVerificationInput,
@@ -209,6 +249,27 @@ pub async fn internal_workflow_get_for_project(
     AppJson(input): AppJson<WorkflowGetForProjectInput>,
 ) -> Result<Json<WorkflowGetForProjectOutput>, ApiError> {
     Ok(Json(exec_workflow_get_for_project(&state, input).await?))
+}
+
+pub async fn internal_workflow_discover_clients(
+    State(state): State<AppState>,
+) -> Result<Json<Value>, ApiError> {
+    let clients = exec_workflow_discover_clients(&state).await?;
+    Ok(Json(json!({ "clients": clients, "total": clients.len() })))
+}
+
+pub async fn internal_workflow_verify(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<WorkflowVerifyInput>,
+) -> Result<Json<WorkflowVerifyResponse>, ApiError> {
+    Ok(Json(exec_workflow_verify(&state, input).await?))
+}
+
+pub async fn internal_workflow_dispatch_subagent(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<WorkflowDispatchSubagentInput>,
+) -> Result<Json<DispatchWorkflowSubagentResponse>, ApiError> {
+    Ok(Json(exec_workflow_dispatch_subagent(&state, input).await?))
 }
 
 pub async fn internal_record_verification(
@@ -666,6 +727,35 @@ async fn handle_tools_call(
                 Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
             };
             match exec_workflow_get_for_project(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "workflow_discover_clients" => {
+            match exec_workflow_discover_clients(state).await {
+                Ok(clients) => {
+                    let out = json!({ "clients": clients, "total": clients.len() });
+                    jsonrpc_result(req_id, tool_ok_result(&out, include_structured))
+                }
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "workflow_verify" => {
+            let input: WorkflowVerifyInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_workflow_verify(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "workflow_dispatch_subagent" => {
+            let input: WorkflowDispatchSubagentInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_workflow_dispatch_subagent(state, input).await {
                 Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
                 Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
             }

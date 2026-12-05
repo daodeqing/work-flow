@@ -160,6 +160,27 @@ pub struct WorkflowGetForProjectOutput {
     pub default_workflow: Option<WorkflowConfig>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowVerifyInput {
+    pub workflow_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkflowDispatchSubagentInput {
+    pub workflow_id: String,
+    #[serde(default)]
+    pub subagent_id: Option<String>,
+    #[serde(default)]
+    pub subagent_name: Option<String>,
+    pub task_prompt: String,
+    #[serde(default)]
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct RecordVerificationInput {
     pub project_slug_or_path: String,
@@ -312,6 +333,45 @@ pub fn mcp_tools_schema() -> Vec<Value> {
                     "project_id": { "type": "string", "minLength": 1 },
                     "project_path": { "type": "string", "minLength": 1 },
                     "project_slug_or_path": { "type": "string", "minLength": 1 }
+                }
+            }
+        }),
+        json!({
+            "name": "workflow_discover_clients",
+            "description": "Discover locally available AI clients (Antigravity, Codex, Claude Code, T3, custom) and their real available models from ECPA, Cockpit Tools, T3 manifest, and local configs.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {}
+            }
+        }),
+        json!({
+            "name": "workflow_verify",
+            "description": "Verify that a workflow configuration is genuinely ready on this machine (client detected, models present in live client catalog, single-client alignment, native agent files synced).",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["workflow_id"],
+                "properties": {
+                    "workflow_id": { "type": "string", "minLength": 1 }
+                }
+            }
+        }),
+        json!({
+            "name": "workflow_dispatch_subagent",
+            "description": "Execute a configured workflow subagent using its configured model, reasoning effort, and read-only/writable sandbox rules via local ECPA/provider API or client CLI.",
+            "inputSchema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["workflow_id", "task_prompt"],
+                "properties": {
+                    "workflow_id": { "type": "string", "minLength": 1 },
+                    "subagent_id": { "type": "string" },
+                    "subagent_name": { "type": "string" },
+                    "task_prompt": { "type": "string", "minLength": 1, "maxLength": 32000 },
+                    "working_dir": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["auto", "api", "cli"] },
+                    "timeout_sec": { "type": "integer", "minimum": 5, "maximum": 300 }
                 }
             }
         }),

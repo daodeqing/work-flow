@@ -4,8 +4,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use wp_core::dto::mcp::{
     CaptureIdeaInput, GetProjectContextInput, GetWorkflowBriefInput, HandoffUpdateInput,
-    RecordVerificationInput, SearchMemoryInput, WorkflowGetForProjectInput, WorkflowGetInput,
-    WorkflowListInput,
+    RecordVerificationInput, SearchMemoryInput, WorkflowDispatchSubagentInput,
+    WorkflowGetForProjectInput, WorkflowGetInput, WorkflowListInput, WorkflowVerifyInput,
 };
 use wp_core::WpCore;
 
@@ -96,6 +96,63 @@ impl McpBridge {
         self.dispatch_tool("project_record_verification", input, |core, req| {
             core.mcp_record_verification(req)
         })
+    }
+
+    pub fn execute_workflow_discover_clients(&mut self) -> ToolCallOutcome {
+        self.dispatch_hub_only(
+            "workflow_discover_clients",
+            &json!({}),
+            std::time::Duration::from_secs(10),
+        )
+    }
+
+    pub fn execute_workflow_verify(&mut self, input: WorkflowVerifyInput) -> ToolCallOutcome {
+        self.dispatch_hub_only(
+            "workflow_verify",
+            &input,
+            std::time::Duration::from_secs(10),
+        )
+    }
+
+    pub fn execute_workflow_dispatch_subagent(
+        &mut self,
+        input: WorkflowDispatchSubagentInput,
+    ) -> ToolCallOutcome {
+        let timeout_secs = input.timeout_sec.unwrap_or(90).clamp(5, 300) + 15;
+        self.dispatch_hub_only(
+            "workflow_dispatch_subagent",
+            &input,
+            std::time::Duration::from_secs(timeout_secs),
+        )
+    }
+
+    fn dispatch_hub_only<Req: Serialize>(
+        &self,
+        tool_name: &str,
+        req: &Req,
+        timeout: std::time::Duration,
+    ) -> ToolCallOutcome {
+        let payload = match serde_json::to_vec(req) {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                return ToolCallOutcome::ToolError(format!("failed to serialize input: {err}"));
+            }
+        };
+        let endpoint = format!("/api/v1/internal/mcp/{tool_name}");
+        match http_client::post_json_with_timeout(&self.hub_url, &endpoint, &payload, timeout) {
+            Ok(resp) if (200..300).contains(&resp.status) => {
+                match serde_json::from_slice::<Value>(&resp.body) {
+                    Ok(val) => ToolCallOutcome::Success(val),
+                    Err(err) => ToolCallOutcome::ToolError(format!(
+                        "invalid JSON response from wp-hub: {err}"
+                    )),
+                }
+            }
+            Ok(resp) => ToolCallOutcome::ToolError(extract_hub_error_message(resp.status, &resp.body)),
+            Err(err) => ToolCallOutcome::ToolError(format!(
+                "{tool_name} requires wp-hub daemon running ({err})"
+            )),
+        }
     }
 
     fn dispatch_tool<Req, Resp, F>(

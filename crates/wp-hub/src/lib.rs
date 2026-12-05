@@ -1,4 +1,5 @@
 pub mod cli;
+pub mod client_discovery;
 pub mod error;
 pub mod github_client;
 pub mod mcp_probe;
@@ -8,6 +9,7 @@ pub mod state;
 pub mod static_files;
 pub mod sys;
 pub mod watcher;
+pub mod workflow_runtime;
 
 use std::net::SocketAddr;
 use std::time::Duration;

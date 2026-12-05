@@ -192,11 +192,13 @@ export function WorkflowModelSelect({
                   <span className="min-w-0 flex-1">
                     <span className="flex min-w-0 items-center gap-1.5">
                       <span className="truncate font-mono text-[12px] font-medium">
-                        {opt.id}
+                        {opt.displayName && opt.displayName !== opt.id
+                          ? `${opt.displayName} (${opt.id})`
+                          : opt.id}
                       </span>
                       {opt.recommended && (
                         <span className="shrink-0 rounded bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-medium text-[#047857]">
-                          {tx('适配当前', 'Match')}
+                          {tx('当前可用', 'Available')}
                         </span>
                       )}
                     </span>

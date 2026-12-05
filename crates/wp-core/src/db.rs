@@ -22,6 +22,8 @@ const MIGRATION_0014_SQL: &str = include_str!("../migrations/0014_workflows.sql"
 const MIGRATION_0015_SQL: &str = include_str!("../migrations/0015_workflow_sync_batches.sql");
 const MIGRATION_0016_SQL: &str =
     include_str!("../migrations/0016_commit_verifications_and_handoff_context.sql");
+const MIGRATION_0017_SQL: &str =
+    include_str!("../migrations/0017_clear_unmodified_builtin_workflow.sql");
 
 pub fn open_connection(db_path: &Path) -> WpResult<Connection> {
     if let Some(parent) = db_path.parent() {
@@ -290,6 +292,19 @@ pub fn run_migrations(conn: &Connection) -> WpResult<()> {
                 [now],
             )?;
         }
+        let applied_m19: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 17",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m19 == 0 {
+            conn.execute_batch(MIGRATION_0017_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (17, '0017_clear_unmodified_builtin_workflow', ?1)",
+                [now],
+            )?;
+        }
         Ok(())
     })();
 
@@ -455,5 +470,74 @@ mod tests {
             explain_ver.contains("idx_sessions_parser_version"),
             "expected parser_version index, got: {explain_ver}"
         );
+    }
+
+    #[test]
+    fn migration_0017_removes_untouched_builtin_and_preserves_modified_or_bound_workflow() {
+        let tmp = TempDir::new().unwrap();
+        let conn = open_connection(&tmp.path().join("hub.db")).unwrap();
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM workflows", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "fresh DB should start with 0 workflows");
+
+        // Insert a user-modified builtin workflow -> re-running migration 0017 keeps it
+        conn.execute(
+            "INSERT INTO workflows (
+                id, name, description, is_builtin,
+                planner_client_id, planner_model_id, planner_reasoning_effort, planner_custom_params, planner_responsibility,
+                execution_rules, synced_clients_json, created_at, updated_at
+             ) VALUES (
+                'builtin-master-fullstack-review', 'Modified Builtin', 'Edited', 1,
+                'codex', '', 'high', '', '',
+                '', '[]', '2026-01-01T00:00:00Z', '2026-06-01T00:00:00Z'
+             )",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(include_str!(
+            "../migrations/0017_clear_unmodified_builtin_workflow.sql"
+        ))
+        .unwrap();
+        let kept_modified: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM workflows WHERE id = 'builtin-master-fullstack-review'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept_modified, 1);
+
+        // Unmodified timestamp, even if bound to a project -> preserved
+        conn.execute(
+            "UPDATE workflows SET updated_at = '2026-01-01T00:00:00Z' WHERE id = 'builtin-master-fullstack-review'",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projects (id, name, slug, status, last_activity_at, created_at, updated_at)
+             VALUES ('p-test', 'P', 'p-test', 'in_progress', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO workflow_project_bindings (workflow_id, project_id, created_at)
+             VALUES ('builtin-master-fullstack-review', 'p-test', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(include_str!(
+            "../migrations/0017_clear_unmodified_builtin_workflow.sql"
+        ))
+        .unwrap();
+        let kept_bound: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM workflows WHERE id = 'builtin-master-fullstack-review'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept_bound, 1);
     }
 }
