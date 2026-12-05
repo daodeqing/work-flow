@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from 'react';
-import { MotionConfig } from 'motion/react';
+import { MotionConfig, motion } from 'motion/react';
 import { toast } from 'sonner';
 import { WorkFlowNavigationIcon, type NavigationIcon } from './assets/work-flow-navigation';
 import { hubApi, isNativeTauriRuntime, resolveHubBaseUrl } from './api/client';
@@ -15,6 +15,7 @@ import { remoteServersApi } from './api/remoteServers';
 import { workflowsApi } from './api/workflows';
 import type { PaletteSkillSummary } from './components/CommandPalette';
 import { LottieSyncBeacon } from './components/ui/LottieMicro';
+import { SPRING_PILL_TRANSITION } from './components/ui/motion';
 import { ViewSkeleton } from './components/ui/Skeleton';
 import { hasOpenModalLayer } from './components/ui/modalStack';
 import { WorkFlowWordmark } from './components/WorkFlowWordmark';
@@ -630,6 +631,14 @@ export default function App() {
                   <span className="wf-nav-compact-label" aria-hidden="true">
                     {compactZh && compactEn ? tx(compactZh, compactEn) : tx(zh, en)}
                   </span>
+                  {tab === id && (
+                    <motion.span
+                      layoutId="wf-active-nav-pill"
+                      transition={SPRING_PILL_TRANSITION}
+                      className="wf-nav-tab-indicator"
+                      aria-hidden="true"
+                    />
+                  )}
                 </button>
               ))}
             </nav>

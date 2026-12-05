@@ -1204,6 +1204,7 @@ export interface ProjectProgressSummaryDto {
   progress_breakdown?: ProgressFactorDto[];
   github_repo?: string | null;
   open_prs_count?: number;
+  open_issues_count?: number;
   ci_conclusion?: string | null;
 }
 
@@ -1226,6 +1227,7 @@ export interface GlobalAchievementItemDto {
 
 export interface ShippedPulseStatsDto {
   open_prs_count?: number;
+  open_issues_count?: number;
   merged_prs_14d: number;
   releases_14d: number;
   milestones_done_14d: number;

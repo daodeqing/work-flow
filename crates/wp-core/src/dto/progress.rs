@@ -146,6 +146,8 @@ pub struct ProjectProgressSummaryDto {
     #[serde(default)]
     pub open_prs_count: usize,
     #[serde(default)]
+    pub open_issues_count: usize,
+    #[serde(default)]
     pub ci_conclusion: Option<String>,
 }
 
@@ -173,6 +175,8 @@ pub struct GlobalAchievementItemDto {
 pub struct ShippedPulseStatsDto {
     #[serde(default)]
     pub open_prs_count: usize,
+    #[serde(default)]
+    pub open_issues_count: usize,
     pub merged_prs_14d: usize,
     pub releases_14d: usize,
     pub milestones_done_14d: usize,

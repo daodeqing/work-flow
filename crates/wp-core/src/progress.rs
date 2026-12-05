@@ -1125,6 +1125,7 @@ fn build_project_progress_bundle(
 
     let mut gh_items: Vec<AchievementItemDto> = Vec::new();
     let mut open_prs_count = 0usize;
+    let mut open_issues_count = 0usize;
     let mut ci_conclusion: Option<String> = None;
 
     if let Some(ref snap) = github_snapshot {
@@ -1134,6 +1135,12 @@ fn build_project_progress_bundle(
         }
         gh_items = snapshot_to_achievements(snap);
         open_prs_count = snap.open_prs_count.max(pr_open_count(&snap.prs));
+        let listed_open_issues = snap
+            .issues
+            .iter()
+            .filter(|i| i.state.eq_ignore_ascii_case("open"))
+            .count();
+        open_issues_count = snap.open_issues_count.max(listed_open_issues);
         ci_conclusion = snap
             .ci_runs
             .first()
@@ -1309,6 +1316,7 @@ fn build_project_progress_bundle(
         progress_breakdown,
         github_repo: effective_github_repo,
         open_prs_count,
+        open_issues_count,
         ci_conclusion,
     };
 
@@ -1434,6 +1442,7 @@ pub fn get_global_shipped_pulse_with_refresh(
         let (summary, _, achievements, _) =
             build_project_progress_bundle(conn, project, ms, hs, force_refresh);
         stats.open_prs_count += summary.open_prs_count;
+        stats.open_issues_count += summary.open_issues_count;
         if summary.percent.is_some()
             || summary.git.merged_pr_count > 0
             || summary.open_prs_count > 0
@@ -1800,6 +1809,7 @@ mod tests {
         assert_eq!(detail.summary.percent, Some(66));
         assert_eq!(detail.summary.progress_breakdown.len(), 4);
         assert_eq!(detail.summary.open_prs_count, 1);
+        assert_eq!(detail.summary.open_issues_count, 2);
         assert_eq!(detail.summary.ci_conclusion.as_deref(), Some("success"));
     }
 

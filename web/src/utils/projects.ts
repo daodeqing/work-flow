@@ -115,6 +115,20 @@ export function sumRecent7dChats(project: ProjectDto): number {
   return total;
 }
 
+export function sumRecent14dChats(project: ProjectDto): number {
+  const arr = project.recent_activity_14d;
+  if (!Array.isArray(arr) || arr.length === 0) {
+    return sumRecent7dChats(project);
+  }
+  let total = 0;
+  for (const v of arr) {
+    if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+      total += v;
+    }
+  }
+  return total;
+}
+
 function parseActivityTimestamp(project: ProjectDto): number {
   const candidates = [project.last_activity_at, project.updated_at, project.created_at];
   for (const raw of candidates) {

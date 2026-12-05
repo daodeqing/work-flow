@@ -32,12 +32,27 @@ import {
   filterPrimaryProjectSources,
   isPrimaryClient,
   sortProjects,
-  sumRecent7dChats,
+  sumRecent14dChats,
 } from '../../utils/projects';
 import { CLIENT_BRAND_THEMES, PROJECT_STATUS_THEMES } from '../StatusBadge';
+import { prefersReducedMotion, useCardStagger } from '../ui/motion';
 import './WorkflowFlowMap.css';
 
 export type DeliveryCategory = 'open_pr' | 'shipped' | 'attention';
+export type ProjectHealthTone = 'red' | 'yellow' | 'green';
+
+interface ProjectHealthVisual {
+  tone: ProjectHealthTone;
+  level: number;
+  color: string;
+  glow: string;
+  baseAlpha: number;
+  lineWidth: number;
+  openIssues: number;
+  openPrs: number;
+  staleDays: number;
+  chats14d: number;
+}
 
 type ActiveFlowNode =
   | { kind: 'client'; id: PrimaryClient }
@@ -56,7 +71,12 @@ interface FlowEdge {
   projectId: string;
   outputId?: DeliveryCategory;
   color: string;
+  glowColor: string;
+  baseAlpha: number;
+  lineWidth: number;
+  tone: ProjectHealthTone;
   dashed: boolean;
+  animated: boolean;
 }
 
 export interface WorkflowFlowMapProps {
@@ -72,6 +92,7 @@ export interface WorkflowFlowMapProps {
   shippedPulse?: GlobalShippedPulseDto | null;
   openPrItems: GlobalAchievementItemDto[];
   openPrCount: number;
+  refreshPulseKey?: number;
   selectedProjectId?: string | null;
   selectedDelivery?: DeliveryCategory | null;
   onSelectProject: (project: ProjectDto) => void;
@@ -82,10 +103,102 @@ export interface WorkflowFlowMapProps {
 }
 
 const OUTPUT_TONES: Record<DeliveryCategory, string> = {
-  open_pr: '#059669',
-  shipped: '#2563EB',
-  attention: '#D97706',
+  open_pr: '#D97706',
+  shipped: '#059669',
+  attention: '#DC2626',
 };
+
+const RED_TIERS = [
+  { color: '#F87171', glow: 'rgba(248, 113, 113, 0.24)', baseAlpha: 0.56, lineWidth: 1.55 },
+  { color: '#EF4444', glow: 'rgba(239, 68, 68, 0.26)', baseAlpha: 0.66, lineWidth: 1.7 },
+  { color: '#DC2626', glow: 'rgba(220, 38, 38, 0.28)', baseAlpha: 0.78, lineWidth: 1.9 },
+  { color: '#B91C1C', glow: 'rgba(185, 28, 28, 0.30)', baseAlpha: 0.88, lineWidth: 2.05 },
+  { color: '#991B1B', glow: 'rgba(153, 27, 27, 0.34)', baseAlpha: 0.96, lineWidth: 2.25 },
+] as const;
+
+const YELLOW_TIERS = [
+  { color: '#F59E0B', glow: 'rgba(245, 158, 11, 0.24)', baseAlpha: 0.58, lineWidth: 1.55 },
+  { color: '#D97706', glow: 'rgba(217, 119, 6, 0.26)', baseAlpha: 0.70, lineWidth: 1.75 },
+  { color: '#B45309', glow: 'rgba(180, 83, 9, 0.28)', baseAlpha: 0.84, lineWidth: 1.95 },
+  { color: '#92400E', glow: 'rgba(146, 64, 14, 0.32)', baseAlpha: 0.94, lineWidth: 2.15 },
+] as const;
+
+const GREEN_TIERS = [
+  { color: '#34D399', glow: 'rgba(52, 211, 153, 0.22)', baseAlpha: 0.48, lineWidth: 1.45 },
+  { color: '#10B981', glow: 'rgba(16, 185, 129, 0.24)', baseAlpha: 0.62, lineWidth: 1.6 },
+  { color: '#059669', glow: 'rgba(5, 150, 105, 0.26)', baseAlpha: 0.76, lineWidth: 1.8 },
+  { color: '#047857', glow: 'rgba(4, 120, 87, 0.28)', baseAlpha: 0.88, lineWidth: 2.0 },
+  { color: '#065F46', glow: 'rgba(6, 95, 70, 0.32)', baseAlpha: 0.96, lineWidth: 2.2 },
+] as const;
+
+/**
+ * Computes project flow health with strict priority: Red > Yellow > Green.
+ * - Red: open GitHub issues > 0 OR stale_days >= 10 (deeper with more issues / longer stagnation).
+ * - Yellow: open PRs > 0 (deeper with more open PRs / recent 14d sessions).
+ * - Green: no open PR & no open issue & stale_days < 10 (deeper with more 14d sessions).
+ */
+function computeProjectHealth(
+  project: ProjectDto,
+  openPrs: number,
+  openIssues: number,
+  chats14d: number,
+): ProjectHealthVisual {
+  const staleDays = Math.max(0, project.stale_days ?? 0);
+
+  if (openIssues > 0 || staleDays >= 10) {
+    const severity = openIssues * 3 + Math.max(0, staleDays - 9);
+    const level =
+      severity <= 2 ? 0 : severity <= 5 ? 1 : severity <= 10 ? 2 : severity <= 18 ? 3 : 4;
+    const tier = RED_TIERS[level];
+    return {
+      tone: 'red',
+      level,
+      ...tier,
+      openIssues,
+      openPrs,
+      staleDays,
+      chats14d,
+    };
+  }
+
+  if (openPrs > 0) {
+    const score = openPrs * 12 + chats14d;
+    const level = score <= 15 ? 0 : score <= 40 ? 1 : score <= 100 ? 2 : 3;
+    const tier = YELLOW_TIERS[level];
+    return {
+      tone: 'yellow',
+      level,
+      ...tier,
+      openIssues,
+      openPrs,
+      staleDays,
+      chats14d,
+    };
+  }
+
+  const level =
+    chats14d === 0 ? 0 : chats14d <= 10 ? 1 : chats14d <= 40 ? 2 : chats14d <= 120 ? 3 : 4;
+  const tier = GREEN_TIERS[level];
+  return {
+    tone: 'green',
+    level,
+    ...tier,
+    openIssues,
+    openPrs,
+    staleDays,
+    chats14d,
+  };
+}
+
+function evalCubicBezier(p0: Point, cp1: Point, cp2: Point, p3: Point, t: number): Point {
+  const mt = 1 - t;
+  const mt2 = mt * mt;
+  const t2 = t * t;
+  return {
+    x: mt2 * mt * p0.x + 3 * mt2 * t * cp1.x + 3 * mt * t2 * cp2.x + t2 * t * p3.x,
+    y: mt2 * mt * p0.y + 3 * mt2 * t * cp1.y + 3 * mt * t2 * cp2.y + t2 * t * p3.y,
+  };
+}
 
 function sameActiveNode(a: ActiveFlowNode | null, b: ActiveFlowNode | null): boolean {
   if (!a || !b) return a === b;
@@ -105,6 +218,7 @@ export function WorkflowFlowMap({
   shippedPulse,
   openPrItems,
   openPrCount,
+  refreshPulseKey = 0,
   selectedProjectId,
   selectedDelivery,
   onSelectProject,
@@ -118,12 +232,28 @@ export function WorkflowFlowMap({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const portsRef = useRef<Record<string, Point>>({});
   const hoverRafRef = useRef<number>(0);
+  const pulseBoostRef = useRef<number>(0);
 
   const [projectScope, setProjectScope] = useState<'focus' | 'all'>('focus');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
   const [hoveredNode, setHoveredNode] = useState<ActiveFlowNode | null>(null);
   const [pinnedNode, setPinnedNode] = useState<ActiveFlowNode | null>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const [reduced, setReduced] = useState(() => prefersReducedMotion());
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onChange = () => setReduced(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    if (refreshPulseKey > 0) {
+      pulseBoostRef.current = 1;
+    }
+  }, [refreshPulseKey]);
 
   const scheduleHoverNode = useCallback((next: ActiveFlowNode | null) => {
     if (hoverRafRef.current) {
@@ -256,12 +386,37 @@ export function WorkflowFlowMap({
     return map;
   }, [visibleProjects, topActiveClient]);
 
+  const openIssuesByProject = useMemo(() => {
+    const counts = new Map<string, number>();
+    if (shippedPulse?.project_summaries) {
+      for (const [projectId, summary] of Object.entries(shippedPulse.project_summaries)) {
+        const count = summary?.open_issues_count ?? 0;
+        if (count > 0) {
+          counts.set(projectId, count);
+        }
+      }
+    }
+    return counts;
+  }, [shippedPulse?.project_summaries]);
+
+  const projectHealthMap = useMemo(() => {
+    const map = new Map<string, ProjectHealthVisual>();
+    for (const p of visibleProjects) {
+      const openPrs = openPrByProject.get(p.id) ?? 0;
+      const openIssues = openIssuesByProject.get(p.id) ?? 0;
+      const chats14d = sumRecent14dChats(p);
+      map.set(p.id, computeProjectHealth(p, openPrs, openIssues, chats14d));
+    }
+    return map;
+  }, [openIssuesByProject, openPrByProject, visibleProjects]);
+
   const visibleProjectOutputs = useMemo(() => {
     const map = new Map<string, DeliveryCategory[]>();
     for (const p of visibleProjects) {
       const targets: DeliveryCategory[] = [];
       const summary = shippedPulse?.project_summaries?.[p.id];
       const hasOpenPr = (openPrByProject.get(p.id) ?? 0) > 0;
+      const hasOpenIssues = (openIssuesByProject.get(p.id) ?? 0) > 0;
       const hasShipped =
         Boolean(summary?.latest_achievement && summary.latest_achievement.kind !== 'pr_open') ||
         p.status === 'completed' ||
@@ -269,11 +424,13 @@ export function WorkflowFlowMap({
 
       if (hasOpenPr) targets.push('open_pr');
       if (hasShipped) targets.push('shipped');
-      if (p.stalled || targets.length === 0) targets.push('attention');
+      if (p.stalled || (p.stale_days ?? 0) >= 10 || hasOpenIssues || targets.length === 0) {
+        targets.push('attention');
+      }
       map.set(p.id, targets);
     }
     return map;
-  }, [visibleProjects, openPrByProject, shippedPulse?.project_summaries]);
+  }, [visibleProjects, openIssuesByProject, openPrByProject, shippedPulse?.project_summaries]);
 
   const clientLinkedCounts = useMemo(() => {
     const counts = new Map<PrimaryClient, number>();
@@ -296,30 +453,48 @@ export function WorkflowFlowMap({
           kind: 'client-project',
           clientId: topActiveClient,
           projectId: 'empty',
-          color: CLIENT_BRAND_THEMES[topActiveClient].hex,
+          color: GREEN_TIERS[0].color,
+          glowColor: GREEN_TIERS[0].glow,
+          baseAlpha: 0.34,
+          lineWidth: 1.35,
+          tone: 'green',
           dashed: true,
+          animated: false,
         },
         {
           id: 'empty-o:shipped',
           kind: 'project-output',
           projectId: 'empty',
           outputId: 'shipped',
-          color: OUTPUT_TONES.shipped,
+          color: GREEN_TIERS[1].color,
+          glowColor: GREEN_TIERS[1].glow,
+          baseAlpha: 0.34,
+          lineWidth: 1.35,
+          tone: 'green',
           dashed: true,
+          animated: false,
         },
         {
           id: 'empty-o:attention',
           kind: 'project-output',
           projectId: 'empty',
           outputId: 'attention',
-          color: OUTPUT_TONES.attention,
+          color: YELLOW_TIERS[0].color,
+          glowColor: YELLOW_TIERS[0].glow,
+          baseAlpha: 0.34,
+          lineWidth: 1.35,
+          tone: 'yellow',
           dashed: true,
+          animated: false,
         },
       ];
     }
 
     const list: FlowEdge[] = [];
     for (const p of visibleProjects) {
+      const health =
+        projectHealthMap.get(p.id) ??
+        computeProjectHealth(p, openPrByProject.get(p.id) ?? 0, openIssuesByProject.get(p.id) ?? 0, sumRecent14dChats(p));
       const cEntry = visibleProjectClients.get(p.id);
       if (cEntry) {
         for (const cId of cEntry.clients) {
@@ -328,32 +503,42 @@ export function WorkflowFlowMap({
             kind: 'client-project',
             clientId: cId,
             projectId: p.id,
-            color: CLIENT_BRAND_THEMES[cId].hex,
+            color: health.color,
+            glowColor: health.glow,
+            baseAlpha: health.baseAlpha,
+            lineWidth: health.lineWidth,
+            tone: health.tone,
             dashed: cEntry.inferred,
+            animated: true,
           });
         }
       }
 
       const outs = visibleProjectOutputs.get(p.id) ?? [];
       for (const outId of outs) {
-        const outColor =
-          outId === 'attention' && stalledProjects > 0 ? '#E11D48' : OUTPUT_TONES[outId];
         list.push({
           id: `po:${p.id}:${outId}`,
           kind: 'project-output',
           projectId: p.id,
           outputId: outId,
-          color: outColor,
-          dashed: p.status !== 'in_progress' && outId !== 'open_pr' && !p.stalled,
+          color: health.color,
+          glowColor: health.glow,
+          baseAlpha: health.baseAlpha,
+          lineWidth: health.lineWidth,
+          tone: health.tone,
+          dashed: p.status !== 'in_progress' && health.tone === 'green' && health.chats14d === 0,
+          animated: true,
         });
       }
     }
     return list;
   }, [
+    openIssuesByProject,
+    openPrByProject,
+    projectHealthMap,
     visibleProjectClients,
     visibleProjectOutputs,
     visibleProjects,
-    stalledProjects,
     topActiveClient,
   ]);
 
@@ -452,17 +637,40 @@ export function WorkflowFlowMap({
     stalledProjects,
   );
 
-  // Single-shot rAF Bezier draw: zero infinite loops, 0.0% idle CPU/GPU.
+  useCardStagger(
+    stageRef,
+    '[data-stagger-node]',
+    `${projectScope}:${statusFilter}:${visibleProjects.length}`,
+  );
+
+  // Continuous gentle flowing Bezier particles (pauses cleanly when hidden or reduced-motion).
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || stageSize.width < 4 || stageSize.height < 4) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const rafId = window.requestAnimationFrame(() => {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.round(stageSize.width * dpr);
-      canvas.height = Math.round(stageSize.height * dpr);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.round(stageSize.width * dpr);
+    canvas.height = Math.round(stageSize.height * dpr);
+
+    let disposed = false;
+    let rafId = 0;
+    let phase = 0;
+    let lastTime = performance.now();
+    let lastDrawAt = 0;
+    const hasAnimatedEdges = edges.some((e) => e.animated);
+
+    const drawFrame = (now: number, animatedFrame: boolean) => {
+      if (disposed) return;
+      const dt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+
+      if (animatedFrame) {
+        const speed = 0.26 + pulseBoostRef.current * 0.48;
+        phase = (phase + dt * speed) % 1000;
+        pulseBoostRef.current = Math.max(0, pulseBoostRef.current - dt * 1.25);
+      }
 
       ctx.save();
       ctx.scale(dpr, dpr);
@@ -474,11 +682,11 @@ export function WorkflowFlowMap({
       if (!isHorizontalDesktop) {
         const sx = 24;
         const grad = ctx.createLinearGradient(sx, 16, sx, stageSize.height - 16);
-        grad.addColorStop(0, 'rgba(37, 99, 235, 0.24)');
-        grad.addColorStop(0.5, 'rgba(124, 58, 237, 0.2)');
-        grad.addColorStop(1, 'rgba(5, 150, 105, 0.24)');
+        grad.addColorStop(0, 'rgba(16, 185, 129, 0.28)');
+        grad.addColorStop(0.5, 'rgba(217, 119, 6, 0.24)');
+        grad.addColorStop(1, 'rgba(220, 38, 38, 0.28)');
         ctx.strokeStyle = grad;
-        ctx.lineWidth = 1.5;
+        ctx.lineWidth = 1.6;
         ctx.setLineDash([4, 4]);
         ctx.beginPath();
         ctx.moveTo(sx, 16);
@@ -486,7 +694,7 @@ export function WorkflowFlowMap({
         ctx.stroke();
         ctx.setLineDash([]);
       } else {
-        for (const edge of edges) {
+        edges.forEach((edge, idx) => {
           const fromKey =
             edge.kind === 'client-project'
               ? `client-out:${edge.clientId}`
@@ -497,7 +705,7 @@ export function WorkflowFlowMap({
               : `out-in:${edge.outputId}`;
           const p0 = ports[fromKey];
           const p3 = ports[toKey];
-          if (!p0 || !p3) continue;
+          if (!p0 || !p3) return;
 
           const dx = Math.max(24, Math.abs(p3.x - p0.x) * 0.48);
           const cp1: Point = { x: p0.x + dx, y: p0.y };
@@ -510,31 +718,99 @@ export function WorkflowFlowMap({
           ctx.setLineDash(edge.dashed && !highlighted ? [4, 4] : []);
 
           if (highlighted) {
-            ctx.globalAlpha = 0.22;
+            ctx.globalAlpha = 0.24;
             ctx.strokeStyle = edge.color;
-            ctx.lineWidth = 5;
+            ctx.lineWidth = edge.lineWidth + 3.4;
             ctx.beginPath();
             ctx.moveTo(p0.x, p0.y);
             ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y);
             ctx.stroke();
           }
 
-          ctx.globalAlpha = dimmed ? 0.08 : highlighted ? 0.92 : edge.dashed ? 0.24 : 0.42;
+          ctx.globalAlpha = dimmed
+            ? 0.1
+            : highlighted
+              ? 0.96
+              : edge.dashed
+                ? Math.max(0.28, edge.baseAlpha * 0.65)
+                : edge.baseAlpha;
           ctx.strokeStyle = edge.color;
-          ctx.lineWidth = highlighted ? 2.1 : edge.dashed ? 1.1 : 1.45;
+          ctx.lineWidth = highlighted
+            ? Math.max(2.2, edge.lineWidth + 0.55)
+            : edge.dashed
+              ? 1.25
+              : edge.lineWidth;
           ctx.beginPath();
           ctx.moveTo(p0.x, p0.y);
           ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y);
           ctx.stroke();
+
+          if (animatedFrame && !dimmed && (highlighted || edge.animated)) {
+            const t = (phase + idx * 0.19) % 1;
+            const pt = evalCubicBezier(p0, cp1, cp2, p3, t);
+            const r = highlighted ? 3.2 : 2.3 + pulseBoostRef.current * 0.9;
+            ctx.setLineDash([]);
+            // Soft outer halo
+            ctx.globalAlpha = highlighted ? 0.34 : 0.22;
+            ctx.fillStyle = edge.color;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, r + 2.2, 0, Math.PI * 2);
+            ctx.fill();
+            // Crisp luminous core
+            ctx.globalAlpha = highlighted ? 0.98 : 0.86;
+            ctx.fillStyle = edge.color;
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+            ctx.fill();
+          }
+
           ctx.restore();
-        }
+        });
       }
 
       ctx.restore();
-    });
+    };
 
-    return () => window.cancelAnimationFrame(rafId);
-  }, [edges, highlightSets, stageSize.height, stageSize.width]);
+    const canAnimate = () => !reduced && !document.hidden && hasAnimatedEdges;
+
+    const tick = (now: number) => {
+      rafId = 0;
+      if (disposed) return;
+      const animateNow = canAnimate();
+      const activeBoost = hoveredNode !== null || pulseBoostRef.current > 0.01;
+      const minIntervalMs = activeBoost ? 16 : 33;
+      if (!animateNow || lastDrawAt === 0 || now - lastDrawAt >= minIntervalMs) {
+        lastDrawAt = now;
+        drawFrame(now, animateNow);
+      }
+      if (animateNow) {
+        rafId = window.requestAnimationFrame(tick);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        return;
+      }
+      lastTime = performance.now();
+      lastDrawAt = 0;
+      if (!rafId) {
+        tick(lastTime);
+      }
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    tick(performance.now());
+    return () => {
+      disposed = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [edges, highlightSets, hoveredNode, reduced, refreshPulseKey, stageSize.height, stageSize.width]);
 
   const shippedStats = shippedPulse?.stats;
   const shippedTotal =
@@ -564,16 +840,39 @@ export function WorkflowFlowMap({
     if (activeNode.kind === 'project') {
       const p = visibleProjects.find((x) => x.id === activeNode.id);
       if (!p) return tx('点击展开项目快捷详情', 'Click to inspect project');
-      const summary = shippedPulse?.project_summaries?.[p.id];
+      const health = projectHealthMap.get(p.id);
       const tag = projectTags?.[p.id];
-      const nextStep =
-        p.next_action?.trim() || summary?.latest_achievement?.title || p.latest_handoff_summary;
-      const prs = openPrByProject.get(p.id) ?? 0;
-      const parts = [p.name, statusLabel(p.status)];
+      const parts: string[] = [p.name];
+      if (health) {
+        if (health.tone === 'red') {
+          const reasons: string[] = [];
+          if (health.openIssues > 0) {
+            reasons.push(tx(`${health.openIssues} 个未关闭 Issue`, `${health.openIssues} open issues`));
+          }
+          if (health.staleDays >= 10) {
+            reasons.push(tx(`停滞 ${health.staleDays} 天`, `idle ${health.staleDays}d`));
+          }
+          parts.push(tx(`红线（${reasons.join(' · ')}）`, `Red (${reasons.join(' · ')})`));
+        } else if (health.tone === 'yellow') {
+          parts.push(
+            tx(
+              `黄线（${health.openPrs} 个待合并 PR · 14天 ${health.chats14d} 次会话）`,
+              `Yellow (${health.openPrs} open PR · ${health.chats14d} chats/14d)`,
+            ),
+          );
+        } else {
+          parts.push(
+            tx(
+              `绿线（无 PR/Issue · 14天 ${health.chats14d} 次会话）`,
+              `Green (clear · ${health.chats14d} chats/14d)`,
+            ),
+          );
+        }
+      } else {
+        parts.push(statusLabel(p.status));
+      }
       if (tag?.dominant_model) parts.push(tag.dominant_model);
       if (tag?.top_skill) parts.push(`Skill: ${tag.top_skill}`);
-      if (prs > 0) parts.push(tx(`${prs} 个待合并 PR`, `${prs} open PR`));
-      if (nextStep) parts.push(nextStep);
       return parts.join(' · ');
     }
     if (activeNode.id === 'open_pr') {
@@ -609,8 +908,8 @@ export function WorkflowFlowMap({
     openPrByProject,
     openPrCount,
     primaryStalled,
+    projectHealthMap,
     projectTags,
-    shippedPulse?.project_summaries,
     shippedStats?.merged_prs_14d,
     shippedStats?.milestones_done_14d,
     shippedStats?.releases_14d,
@@ -716,6 +1015,7 @@ export function WorkflowFlowMap({
                   <button
                     key={clientId}
                     type="button"
+                    data-stagger-node=""
                     data-testid={`workflow-client-${clientId}`}
                     onMouseEnter={() => scheduleHoverNode({ kind: 'client', id: clientId })}
                     onFocus={() => scheduleHoverNode({ kind: 'client', id: clientId })}
@@ -834,7 +1134,11 @@ export function WorkflowFlowMap({
                   const pTheme = PROJECT_STATUS_THEMES[p.status] ?? PROJECT_STATUS_THEMES.in_progress;
                   const summary = shippedPulse?.project_summaries?.[p.id];
                   const projOpenPrs = openPrByProject.get(p.id) ?? 0;
-                  const chats7d = sumRecent7dChats(p);
+                  const projOpenIssues = openIssuesByProject.get(p.id) ?? 0;
+                  const chats14d = sumRecent14dChats(p);
+                  const health =
+                    projectHealthMap.get(p.id) ??
+                    computeProjectHealth(p, projOpenPrs, projOpenIssues, chats14d);
                   const sessTotal = typeof p.session_count === 'number' ? p.session_count : 0;
                   const subtitleHint = disambiguationMap.get(p.id);
                   const subtitle =
@@ -856,7 +1160,10 @@ export function WorkflowFlowMap({
                     <button
                       key={p.id}
                       type="button"
+                      data-stagger-node=""
                       data-testid={`workflow-focus-project-${p.slug}`}
+                      data-health={health.tone}
+                      data-health-level={health.level}
                       aria-label={`${tx('查看项目', 'Inspect project')} ${p.name}`}
                       aria-pressed={isSelected}
                       onMouseEnter={() => {
@@ -876,14 +1183,14 @@ export function WorkflowFlowMap({
                         data-flow-port={`proj-in:${p.id}`}
                         aria-hidden="true"
                         className="hidden lg:block pointer-events-none absolute -left-[5px] top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white shadow-sm"
-                        style={{ backgroundColor: pTheme.hex }}
+                        style={{ backgroundColor: health.color }}
                       />
 
                       <span className="flex items-center justify-between gap-2 min-w-0">
                         <span className="flex items-center gap-1.5 min-w-0 flex-1">
                           <span
                             className="h-2 w-2 rounded-full shrink-0"
-                            style={{ backgroundColor: pTheme.hex }}
+                            style={{ backgroundColor: health.color }}
                             aria-hidden="true"
                           />
                           <span className="text-[13px] font-semibold text-[#0F172A] truncate">
@@ -897,13 +1204,21 @@ export function WorkflowFlowMap({
                         </span>
 
                         <span className="flex items-center gap-1 shrink-0 tabular-nums">
+                          {projOpenIssues > 0 && (
+                            <span
+                              data-testid={`project-issue-badge-${p.slug}`}
+                              className="inline-flex items-center gap-0.5 rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#BE123C]"
+                            >
+                              <span>Issue {projOpenIssues}</span>
+                            </span>
+                          )}
                           {projOpenPrs > 0 && (
-                            <span className="inline-flex items-center gap-0.5 rounded-lg border border-[#A7F3D0] bg-[#ECFDF5] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#047857]">
+                            <span className="inline-flex items-center gap-0.5 rounded-lg border border-[#FDE68A] bg-[#FFFBEB] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#B45309]">
                               <GitPullRequest className="h-2.5 w-2.5" />
                               <span>PR {projOpenPrs}</span>
                             </span>
                           )}
-                          {p.stalled ? (
+                          {p.stalled || (p.stale_days ?? 0) >= 10 ? (
                             <span className="inline-flex items-center rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#BE123C]">
                               {tx(`停滞 ${p.stale_days}d`, `Stalled ${p.stale_days}d`)}
                             </span>
@@ -928,10 +1243,10 @@ export function WorkflowFlowMap({
                               {[hoverTag.dominant_model, hoverTag.top_skill].filter(Boolean).join(' · ')}
                             </span>
                           )}
-                          {(chats7d > 0 || sessTotal > 0) && (
+                          {(chats14d > 0 || sessTotal > 0) && (
                             <span className="shrink-0 font-medium text-[#64748B]">
-                              {chats7d > 0
-                                ? tx(`7天 ${chats7d}次`, `7d · ${chats7d}`)
+                              {chats14d > 0
+                                ? tx(`14天 ${chats14d}次`, `14d · ${chats14d}`)
                                 : tx(`${sessTotal} 会话`, `${sessTotal} chats`)}
                             </span>
                           )}
@@ -942,7 +1257,7 @@ export function WorkflowFlowMap({
                         data-flow-port={`proj-out:${p.id}`}
                         aria-hidden="true"
                         className="hidden lg:block pointer-events-none absolute -right-[5px] top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white shadow-sm"
-                        style={{ backgroundColor: pTheme.hex }}
+                        style={{ backgroundColor: health.color }}
                       />
                     </button>
                   );
@@ -961,6 +1276,7 @@ export function WorkflowFlowMap({
               {/* Open PRs */}
               <button
                 type="button"
+                data-stagger-node=""
                 data-testid="workflow-output-open-pr"
                 aria-pressed={selectedDelivery === 'open_pr'}
                 onMouseEnter={() => scheduleHoverNode({ kind: 'output', id: 'open_pr' })}
@@ -1000,6 +1316,7 @@ export function WorkflowFlowMap({
               {/* 14d Shipped */}
               <button
                 type="button"
+                data-stagger-node=""
                 data-testid="workflow-output-shipped"
                 aria-pressed={selectedDelivery === 'shipped'}
                 onMouseEnter={() => scheduleHoverNode({ kind: 'output', id: 'shipped' })}
@@ -1039,6 +1356,7 @@ export function WorkflowFlowMap({
               {/* Stalled Warning / Ideas & On Track */}
               <button
                 type="button"
+                data-stagger-node=""
                 data-testid="workflow-output-attention"
                 aria-pressed={selectedDelivery === 'attention'}
                 onMouseEnter={() => scheduleHoverNode({ kind: 'output', id: 'attention' })}
@@ -1096,9 +1414,29 @@ export function WorkflowFlowMap({
           </div>
         </div>
       </div>
-      <p className="wf-flow-map__readout" title={activeReadout}>
-        {activeReadout}
-      </p>
+      <div className="wf-flow-map__footer">
+        <p className="wf-flow-map__readout" title={activeReadout}>
+          {activeReadout}
+        </p>
+        <div
+          data-testid="workflow-map-health-legend"
+          className="wf-flow-map__legend"
+          aria-label={tx('连线状态图例', 'Flow line health legend')}
+        >
+          <span className="wf-flow-map__legend-item">
+            <span className="wf-flow-map__swatch wf-flow-map__swatch--red" aria-hidden="true" />
+            <span>{tx('Issue / 停滞≥10天', 'Issue / ≥10d idle')}</span>
+          </span>
+          <span className="wf-flow-map__legend-item">
+            <span className="wf-flow-map__swatch wf-flow-map__swatch--yellow" aria-hidden="true" />
+            <span>{tx('待合并 PR', 'Open PR')}</span>
+          </span>
+          <span className="wf-flow-map__legend-item">
+            <span className="wf-flow-map__swatch wf-flow-map__swatch--green" aria-hidden="true" />
+            <span>{tx('无 PR/Issue · 14天会话越深越活跃', 'Clear · deeper = more 14d chats')}</span>
+          </span>
+        </div>
+      </div>
     </section>
   );
 }

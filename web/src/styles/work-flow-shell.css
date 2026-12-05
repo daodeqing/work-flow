@@ -68,13 +68,13 @@
   transition: background-color 140ms ease, color 140ms ease;
 }
 
-.wf-nav-tab::after {
+.wf-nav-tab-indicator {
   position: absolute;
   inset: auto 12px -1px;
   height: 3px;
   border-radius: 3px 3px 0 0;
-  background: transparent;
-  content: "";
+  background: #2e5bd4;
+  pointer-events: none;
 }
 
 .wf-nav-icon {
@@ -98,10 +98,6 @@
   color: #193c91;
   background: #ebf1ff;
   font-weight: 650;
-}
-
-.wf-nav-tab[aria-current="page"]::after {
-  background: #2e5bd4;
 }
 
 .wf-nav-tab:focus-visible {

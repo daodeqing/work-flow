@@ -28,6 +28,7 @@ import {
   StalledBadge,
 } from '../components/StatusBadge';
 import { Button, IconButton } from '../components/ui/Button';
+import { LottieSuccessBurst } from '../components/ui/LottieMicro';
 import { ViewSkeleton } from '../components/ui/Skeleton';
 import { useModalLayer } from '../components/ui/modalStack';
 import { FAST_EXIT_TRANSITION, SPRING_DRAWER_TRANSITION } from '../components/ui/motion';
@@ -49,7 +50,7 @@ import type {
 import {
   buildProjectDisambiguationMap,
   sortProjects,
-  sumRecent7dChats,
+  sumRecent14dChats,
 } from '../utils/projects';
 import './OverviewView.css';
 
@@ -94,6 +95,8 @@ export function OverviewView({
   );
   const [projectTags, setProjectTags] = useState<Record<string, ProjectHoverTagDto>>({});
   const [localRefreshing, setLocalRefreshing] = useState(false);
+  const [refreshPulseKey, setRefreshPulseKey] = useState(0);
+  const [refreshBurstKey, setRefreshBurstKey] = useState(0);
 
   const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(
     selectedProjectId ?? null,
@@ -253,6 +256,8 @@ export function OverviewView({
         onRefresh({ force: true }),
         fetchOverviewExtras(true),
       ]);
+      setRefreshPulseKey((prev) => prev + 1);
+      setRefreshBurstKey((prev) => prev + 1);
       toast.success(tx('总览数据已刷新', 'Overview refreshed'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
@@ -375,6 +380,7 @@ export function OverviewView({
           <span className="wf-overview__sync" role="status">
             <Clock size={15} />
             <span>{syncLabel}</span>
+            {refreshBurstKey > 0 && <LottieSuccessBurst playKey={refreshBurstKey} size={18} />}
           </span>
           <Button
             data-testid="overview-refresh-btn"
@@ -442,6 +448,7 @@ export function OverviewView({
           shippedPulse={shippedPulse}
           openPrItems={openPrItems}
           openPrCount={openPrCount}
+          refreshPulseKey={refreshPulseKey}
           selectedProjectId={inspectedProject?.id ?? null}
           selectedDelivery={inspectedDelivery}
           onSelectProject={handleSelectProject}
@@ -520,12 +527,30 @@ function QuickInspectorDrawer({
     [openPrItems, project],
   );
   const projectSummary = project ? shippedPulse?.project_summaries?.[project.id] : undefined;
-  const chats7d = project ? sumRecent7dChats(project) : 0;
+  const projectOpenIssues = projectSummary?.open_issues_count ?? 0;
+  const chats14d = project ? sumRecent14dChats(project) : 0;
   const githubRepoUrl = project?.github_repo
     ? project.github_repo.startsWith('http')
       ? project.github_repo
       : `https://github.com/${project.github_repo}`
     : null;
+  const attentionList = useMemo(() => {
+    const seen = new Set<string>();
+    const items: ProjectDto[] = [];
+    for (const p of stalledList) {
+      seen.add(p.id);
+      items.push(p);
+    }
+    for (const p of projects) {
+      if (seen.has(p.id)) continue;
+      const issues = shippedPulse?.project_summaries?.[p.id]?.open_issues_count ?? 0;
+      if (issues > 0 || (p.stale_days ?? 0) >= 10) {
+        seen.add(p.id);
+        items.push(p);
+      }
+    }
+    return items;
+  }, [projects, shippedPulse?.project_summaries, stalledList]);
 
   const deliveryTitle =
     deliveryCategory === 'open_pr'
@@ -662,24 +687,35 @@ function QuickInspectorDrawer({
                       {tx('打开仓库', 'Open repo')}
                     </Button>
                   )}
+                  {githubRepoUrl && projectOpenIssues > 0 && (
+                    <Button
+                      variant="subtle"
+                      size="sm"
+                      data-testid="inspector-github-issues"
+                      leadingIcon={<AlertTriangle size={15} />}
+                      onClick={() => void openExternalUrl(`${githubRepoUrl}/issues`)}
+                    >
+                      {tx('查看 Issues', 'Open issues')}
+                    </Button>
+                  )}
                 </div>
               </section>
 
-              {/* 7d Activity Summary */}
+              {/* 14d Activity Summary */}
               <section className="wf-inspector__section">
-                <h3>{tx('近 7 天活跃', '7d Activity')}</h3>
+                <h3>{tx('近 14 天活跃与健康', '14d Activity & Health')}</h3>
                 <div className="wf-inspector__stats">
                   <div className="wf-inspector__stat">
-                    <span>{tx('7天对话', '7d chats')}</span>
-                    <strong>{chats7d}</strong>
-                  </div>
-                  <div className="wf-inspector__stat">
-                    <span>{tx('累计会话', 'Sessions')}</span>
-                    <strong>{project.session_count ?? 0}</strong>
+                    <span>{tx('14天对话', '14d chats')}</span>
+                    <strong>{chats14d}</strong>
                   </div>
                   <div className="wf-inspector__stat">
                     <span>{tx('待合并 PR', 'Open PRs')}</span>
                     <strong>{projectOpenPrs.length}</strong>
+                  </div>
+                  <div className="wf-inspector__stat">
+                    <span>{tx('未关闭 Issue', 'Open Issues')}</span>
+                    <strong>{projectOpenIssues}</strong>
                   </div>
                 </div>
                 {projectSummary?.git?.branch && (
@@ -832,10 +868,10 @@ function QuickInspectorDrawer({
             </section>
           ) : (
             <section className="wf-inspector__section">
-              {stalledList.length === 0 ? (
+              {attentionList.length === 0 ? (
                 <div className="space-y-3">
                   <p className="text-[13px] text-[#475569]">
-                    {tx('当前没有停滞项目，所有项目推进顺畅。', 'No stalled projects right now.')}
+                    {tx('当前没有停滞或未关闭 Issue 项目，所有项目推进顺畅。', 'No stalled or open-issue projects right now.')}
                   </p>
                   <Button
                     variant="secondary"
@@ -851,28 +887,38 @@ function QuickInspectorDrawer({
                 </div>
               ) : (
                 <ul className="wf-inspector__list">
-                  {stalledList.map((p) => (
-                    <li key={p.id} className="wf-inspector__list-item">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-[13.5px] font-semibold text-[#0F172A]">
-                            {p.name}
-                          </span>
-                          <StalledBadge staleDays={p.stale_days} />
+                  {attentionList.map((p) => {
+                    const issues = shippedPulse?.project_summaries?.[p.id]?.open_issues_count ?? 0;
+                    return (
+                      <li key={p.id} className="wf-inspector__list-item">
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-[13.5px] font-semibold text-[#0F172A]">
+                              {p.name}
+                            </span>
+                            {issues > 0 && (
+                              <span className="inline-flex items-center rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#BE123C] tabular-nums">
+                                Issue {issues}
+                              </span>
+                            )}
+                            {(p.stalled || (p.stale_days ?? 0) >= 10) && (
+                              <StalledBadge staleDays={p.stale_days} />
+                            )}
+                          </div>
+                          {p.next_action && (
+                            <p className="truncate text-[12px] text-[#64748B]">{p.next_action}</p>
+                          )}
                         </div>
-                        {p.next_action && (
-                          <p className="truncate text-[12px] text-[#64748B]">{p.next_action}</p>
-                        )}
-                      </div>
-                      <Button
-                        variant="secondary"
-                        size="xs"
-                        onClick={() => onSelectProject(p)}
-                      >
-                        {tx('详情', 'Inspect')}
-                      </Button>
-                    </li>
-                  ))}
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          onClick={() => onSelectProject(p)}
+                        >
+                          {tx('详情', 'Inspect')}
+                        </Button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
