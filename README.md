@@ -14,7 +14,15 @@ A 100% Local-First personal multi-agent control-plane hub (`wp-hub` + `wp-mcp`) 
 - `web/`: React 19 + TypeScript + Vite + Tailwind v4 UI (`dist/` for `wp-hub`, `dist-relay/` for `wp-relay`).
 - `scripts/`: Toolchain setup (`env.ps1`), decoupling/secret check (`check_decoupling.py`), RSS/CPU benchmark (`measure_rss.ps1`).
 - `deploy/`: `systemd` unit (`wp-relay.service`), Caddy & Nginx reverse-proxy templates, parameterized deploy script (`deploy_relay.ps1`).
+- `omarchy/plugin/`: Native [Omarchy Quattro](https://github.com/omacom/omarchy) Quickshell plugin (`bar-widget` + `overlay` + `systemd` `wp-hub.service` + live `theme-set` hook), published standalone at [daodeqing/omarchy-work-flow](https://github.com/daodeqing/omarchy-work-flow).
 - `docs/ARCHITECTURE.md`: Full architecture, protocol, client format protections, tradeoffs, and benchmarks.
+
+## Omarchy Quattro Plugin (Arch Linux / Hyprland)
+
+```bash
+omarchy plugin add https://github.com/daodeqing/omarchy-work-flow.git --enable
+~/.config/omarchy/plugins/daodeqing.work-flow/scripts/install.sh
+```
 
 ## Windows Toolchain & Build Order
 

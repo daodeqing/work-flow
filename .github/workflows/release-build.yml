@@ -88,6 +88,42 @@ jobs:
             dist-relay-bin/SHA256SUMS-relay.txt
           retention-days: 14
 
+  build-omarchy-linux:
+    name: Build Omarchy Linux Bundle (wp-hub + wp-mcp + plugin)
+    needs: [web-build]
+    runs-on: ${{ vars.WP_LINUX_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-web-dist
+          path: web
+      - name: Validate Omarchy plugin
+        run: python3 scripts/validate_omarchy_plugin.py omarchy/plugin
+      - uses: dtolnay/rust-toolchain@stable
+      - if: ${{ !vars.WP_LINUX_RUNNER }}
+        uses: Swatinem/rust-cache@v2
+      - name: Build Linux wp-hub & wp-mcp and package Omarchy bundle
+        run: |
+          set -euo pipefail
+          cargo build --release -p wp-hub -p wp-mcp
+          rm -rf dist-omarchy stage-omarchy
+          mkdir -p dist-omarchy stage-omarchy/bin stage-omarchy/share
+          cp target/release/wp-hub stage-omarchy/bin/wp-hub
+          cp target/release/wp-mcp stage-omarchy/bin/wp-mcp
+          cp -R web/dist stage-omarchy/share/web-dist
+          cp -R omarchy/plugin stage-omarchy/plugin
+          chmod +x stage-omarchy/bin/wp-hub stage-omarchy/bin/wp-mcp stage-omarchy/plugin/hooks/theme-set stage-omarchy/plugin/scripts/install.sh stage-omarchy/plugin/scripts/uninstall.sh
+          tar -czf dist-omarchy/WorkFlow-omarchy-linux-x64.tar.gz -C stage-omarchy bin share plugin
+          (cd dist-omarchy && sha256sum WorkFlow-omarchy-linux-x64.tar.gz > SHA256SUMS-omarchy.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WorkFlow-omarchy-linux-x64
+          path: |
+            dist-omarchy/WorkFlow-omarchy-linux-x64.tar.gz
+            dist-omarchy/SHA256SUMS-omarchy.txt
+          retention-days: 14
+
   build-windows-xwin:
     name: Experimental Linux->Windows Cross Build (cargo-xwin)
     needs: [web-build]
@@ -172,7 +208,7 @@ jobs:
 
   publish-release:
     name: Publish Tag Release
-    needs: [build-relay-musl, build-windows-xwin, build-windows-native]
+    needs: [build-relay-musl, build-omarchy-linux, build-windows-xwin, build-windows-native]
     if: ${{ always() && startsWith(github.ref, 'refs/tags/v') && (needs.build-windows-xwin.outputs.xwin_ok == 'true' || needs.build-windows-native.result == 'success') }}
     permissions:
       contents: write
@@ -187,18 +223,24 @@ jobs:
         with:
           name: wp-relay-linux-musl
           path: release-assets
+      - if: ${{ needs.build-omarchy-linux.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: WorkFlow-omarchy-linux-x64
+          path: release-assets
       - name: Merge SHA256SUMS & Create Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           cd release-assets
-          cat SHA256SUMS.txt SHA256SUMS-relay.txt 2>/dev/null > SHA256SUMS-merged.txt || cp SHA256SUMS.txt SHA256SUMS-merged.txt
+          cat SHA256SUMS.txt SHA256SUMS-relay.txt SHA256SUMS-omarchy.txt 2>/dev/null > SHA256SUMS-merged.txt || cp SHA256SUMS.txt SHA256SUMS-merged.txt
           mv SHA256SUMS-merged.txt SHA256SUMS.txt
           TAG="${GITHUB_REF_NAME}"
           gh release create "$TAG" \
             WorkPlatform-windows-x64.zip \
             SHA256SUMS.txt \
             $( [ -f wp-relay-linux-musl ] && echo wp-relay-linux-musl ) \
+            $( [ -f WorkFlow-omarchy-linux-x64.tar.gz ] && echo WorkFlow-omarchy-linux-x64.tar.gz ) \
             --title "Work Flow $TAG" \
             --generate-notes

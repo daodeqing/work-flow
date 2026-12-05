@@ -20,6 +20,7 @@ import { ViewSkeleton } from './components/ui/Skeleton';
 import { hasOpenModalLayer } from './components/ui/modalStack';
 import { WorkFlowWordmark } from './components/WorkFlowWordmark';
 import { useI18n } from './i18n';
+import { isOmarchySurface, syncOmarchyThemeFromHub } from './lib/omarchyTheme';
 import {
   formatSyncAgo,
   loadSavedTab,
@@ -363,8 +364,16 @@ export default function App() {
 
     void resolveHubBaseUrl().then((baseUrl) => {
       if (closed) return;
+      if (isOmarchySurface()) {
+        void syncOmarchyThemeFromHub(baseUrl);
+      }
       const eventsUrl = baseUrl ? `${baseUrl}/api/v1/events` : '/api/v1/events';
       es = new EventSource(eventsUrl);
+      es.addEventListener('theme_changed', () => {
+        if (isOmarchySurface()) {
+          void syncOmarchyThemeFromHub(baseUrl);
+        }
+      });
       const onStateEvent = () => scheduleSseRefresh();
       for (const evt of [
         'state_changed',

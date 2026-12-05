@@ -55,5 +55,6 @@ pub fn hub_event_name(event: &HubEvent) -> &'static str {
         HubEvent::SessionReplyDetected { .. } => "session_reply_detected",
         HubEvent::WorkflowUpdated { .. } => "workflow_updated",
         HubEvent::RegistryUpdated { .. } => "registry_updated",
+        HubEvent::ThemeChanged { .. } => "theme_changed",
     }
 }

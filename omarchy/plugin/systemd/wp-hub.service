@@ -1,0 +1,14 @@
+[Unit]
+Description=Work Flow Local Control-Plane Daemon (wp-hub)
+Documentation=https://github.com/daodeqing/work-flow
+After=network.target graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/wp-hub --host 127.0.0.1 --port 18420 --static-dir %h/.local/share/work-flow/web-dist
+Restart=on-failure
+RestartSec=3
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target

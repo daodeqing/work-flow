@@ -4,6 +4,7 @@ pub mod health;
 pub mod ideas;
 pub mod intelligence;
 pub mod mcp_http;
+pub mod omarchy;
 pub mod projects;
 pub mod sessions;
 pub mod settings;
@@ -22,6 +23,9 @@ pub fn api_v1_router() -> Router<AppState> {
         // Health & SSE
         .route("/health", get(health::health))
         .route("/events", get(health::events))
+        // Omarchy live theme integration
+        .route("/theme/omarchy", get(omarchy::get_omarchy_theme))
+        .route("/theme/omarchy/notify", post(omarchy::notify_omarchy_theme))
         // Ideas
         .route("/ideas", get(ideas::list_ideas).post(ideas::create_idea))
         .route(

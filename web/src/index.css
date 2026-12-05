@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./styles/work-flow-controls.css";
+@import "./styles/omarchy-theme.css";
 
 :root {
   --bg-canvas: #F7F8FA;

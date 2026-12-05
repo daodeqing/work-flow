@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "daodeqing.work-flow",
+  "name": "Work Flow",
+  "version": "0.1.0",
+  "author": "daodeqing",
+  "license": "MIT",
+  "description": "Red/Yellow/Green AI project health bar widget, instant idea/project overlay, and theme-synced Work Flow hub for Omarchy Quattro.",
+  "kinds": [
+    "bar-widget",
+    "overlay"
+  ],
+  "entryPoints": {
+    "barWidget": "Panel.qml",
+    "overlay": "Overlay.qml"
+  },
+  "barWidget": {
+    "displayName": "Work Flow",
+    "description": "Compact red/yellow/green AI project health counts with quick terminal jump, handoff copy, status toggle, and instant idea capture.",
+    "category": "AI",
+    "aliases": [
+      "work-flow",
+      "workflow",
+      "projects"
+    ],
+    "allowMultiple": false,
+    "defaultSection": "centerEnd",
+    "defaults": {
+      "hubUrl": "http://127.0.0.1:18420",
+      "refreshIntervalSec": 30,
+      "showGreenCount": true
+    },
+    "schema": [
+      {
+        "key": "hubUrl",
+        "type": "string",
+        "label": "Work Flow Hub URL",
+        "defaultValue": "http://127.0.0.1:18420",
+        "description": "Local wp-hub HTTP endpoint."
+      },
+      {
+        "key": "refreshIntervalSec",
+        "type": "integer",
+        "label": "Refresh interval (seconds)",
+        "min": 10,
+        "max": 300,
+        "step": 5,
+        "defaultValue": 30
+      },
+      {
+        "key": "showGreenCount",
+        "type": "boolean",
+        "label": "Show healthy green count in bar",
+        "defaultValue": true
+      }
+    ]
+  }
+}

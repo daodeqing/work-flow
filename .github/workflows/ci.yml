@@ -42,6 +42,9 @@ jobs:
       - name: Run decoupling & secret scan
         run: python3 scripts/check_decoupling.py
 
+      - name: Validate Omarchy Quattro plugin manifest & Model.js
+        run: python3 scripts/validate_omarchy_plugin.py omarchy/plugin
+
       - name: Validate E2E test registry and strict tier quotas
         run: |
           python3 tests/e2e/run_e2e.py --dry-run --strict-tiers

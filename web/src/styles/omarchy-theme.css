@@ -1,0 +1,205 @@
+/* Omarchy Quattro dynamic 24-theme surface.
+ * Strictly scoped under :root[data-omarchy-theme='active'] so default Windows Desktop
+ * and standard browser sessions remain 100% unchanged.
+ * Zero backdrop-filter: blur, zero infinite resting animations.
+ */
+
+:root[data-omarchy-theme='active'] {
+  --omarchy-surface: color-mix(in srgb, var(--omarchy-bg) 90%, var(--omarchy-fg) 10%);
+  --omarchy-subtle: color-mix(in srgb, var(--omarchy-bg) 95%, var(--omarchy-fg) 5%);
+  --omarchy-border: color-mix(in srgb, var(--omarchy-bg) 76%, var(--omarchy-fg) 24%);
+  --omarchy-border-strong: color-mix(in srgb, var(--omarchy-bg) 62%, var(--omarchy-fg) 38%);
+  --omarchy-ink-secondary: color-mix(in srgb, var(--omarchy-fg) 84%, var(--omarchy-bg) 16%);
+  --omarchy-ink-muted: color-mix(in srgb, var(--omarchy-fg) 68%, var(--omarchy-bg) 32%);
+  --omarchy-ink-soft: color-mix(in srgb, var(--omarchy-fg) 54%, var(--omarchy-bg) 46%);
+
+  --bg-canvas: var(--omarchy-bg);
+  --bg-surface: var(--omarchy-surface);
+  --bg-subtle: var(--omarchy-subtle);
+  --border-hairline: var(--omarchy-border);
+  --border-strong: var(--omarchy-border-strong);
+  --ink-primary: var(--omarchy-fg);
+  --ink-secondary: var(--omarchy-ink-secondary);
+  --ink-muted: var(--omarchy-ink-muted);
+  --ink-soft: var(--omarchy-ink-soft);
+  --accent-primary: var(--omarchy-accent);
+  --accent-hover: color-mix(in srgb, var(--omarchy-accent) 85%, var(--omarchy-fg) 15%);
+  --accent-tint: color-mix(in srgb, var(--omarchy-accent) 16%, var(--omarchy-bg) 84%);
+  --accent-rose: var(--omarchy-red);
+  --accent-amber: var(--omarchy-yellow);
+  --accent-emerald: var(--omarchy-green);
+
+  --radius-card: 6px;
+  --radius-node: 4px;
+  --radius-badge: 3px;
+  --shadow-card: none;
+  color-scheme: dark;
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='light'] {
+  --omarchy-surface: color-mix(in srgb, var(--omarchy-bg) 96%, #ffffff 4%);
+  --omarchy-subtle: color-mix(in srgb, var(--omarchy-bg) 94%, var(--omarchy-fg) 6%);
+  color-scheme: light;
+}
+
+:root[data-omarchy-theme='active'] body,
+:root[data-omarchy-theme='active'] .workbench-canvas {
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+}
+
+:root[data-omarchy-theme='active'] .wf-masthead {
+  background: var(--bg-surface);
+  border-bottom-color: var(--border-hairline);
+}
+
+:root[data-omarchy-theme='active'] .wf-wordmark,
+:root[data-omarchy-theme='active'] .wf-wordmark-text {
+  color: var(--ink-primary) !important;
+  font-family: ui-monospace, 'JetBrains Mono', 'Fira Code', monospace;
+  letter-spacing: -0.02em;
+}
+
+:root[data-omarchy-theme='active'] .wf-btn--secondary,
+:root[data-omarchy-theme='active'] .wf-btn--subtle {
+  background: var(--bg-surface) !important;
+  border-color: var(--border-hairline) !important;
+  color: var(--ink-primary) !important;
+  border-radius: 4px !important;
+}
+
+:root[data-omarchy-theme='active'] .wf-btn--secondary:hover,
+:root[data-omarchy-theme='active'] .wf-btn--subtle:hover {
+  border-color: var(--accent-primary) !important;
+  background: var(--accent-tint) !important;
+}
+
+:root[data-omarchy-theme='active'] .wf-nav-tab {
+  color: var(--ink-muted);
+  font-family: ui-monospace, 'JetBrains Mono', 'Fira Code', monospace;
+}
+
+:root[data-omarchy-theme='active'] .wf-nav-tab:hover {
+  --wf-nav-glyph-surface: var(--bg-subtle);
+  color: var(--ink-primary);
+  background: var(--bg-subtle);
+}
+
+:root[data-omarchy-theme='active'] .wf-nav-tab[aria-current='page'] {
+  --wf-nav-glyph-surface: var(--accent-tint);
+  color: var(--accent-primary);
+  background: var(--accent-tint);
+}
+
+:root[data-omarchy-theme='active'] .wf-nav-tab-indicator {
+  background: var(--accent-primary);
+  border-radius: 0;
+}
+
+:root[data-omarchy-theme='active'] .wf-masthead-action {
+  background: var(--bg-subtle);
+  border-color: var(--border-hairline);
+  border-radius: 4px;
+  color: var(--ink-secondary);
+}
+
+:root[data-omarchy-theme='active'] .wf-masthead-action:hover {
+  border-color: var(--accent-primary);
+  color: var(--ink-primary);
+  background: var(--accent-tint);
+}
+
+:root[data-omarchy-theme='active'] .wf-masthead-action--capture {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--omarchy-bg);
+}
+
+:root[data-omarchy-theme='active'] .wf-masthead-shortcut {
+  background: var(--bg-canvas);
+  border-color: var(--border-hairline);
+  color: var(--ink-muted);
+}
+
+:root[data-omarchy-theme='active'] .surface-card,
+:root[data-omarchy-theme='active'] .wf-flow-map,
+:root[data-omarchy-theme='active'] .wf-flow-map__stage,
+:root[data-omarchy-theme='active'] .wf-flow-map__node,
+:root[data-omarchy-theme='active'] .wf-inspector,
+:root[data-omarchy-theme='active'] .wf-inspector__stat,
+:root[data-omarchy-theme='active'] .wf-inspector__list-item {
+  border-radius: var(--radius-card);
+  background-color: var(--bg-surface);
+  border-color: var(--border-hairline);
+  color: var(--ink-primary);
+  box-shadow: none;
+}
+
+:root[data-omarchy-theme='active'] .wf-flow-map__stage {
+  background-color: var(--bg-subtle);
+  border-radius: var(--radius-node);
+}
+
+:root[data-omarchy-theme='active'] .wf-flow-map__node {
+  border-radius: var(--radius-node);
+  --wf-map-node-bg: var(--bg-surface);
+  --wf-map-node-border: var(--border-hairline);
+}
+
+:root[data-omarchy-theme='active'] .wf-flow-map__node--project[data-health='red'] {
+  --wf-map-node-border: color-mix(in srgb, var(--omarchy-red) 55%, var(--border-hairline));
+}
+
+:root[data-omarchy-theme='active'] .wf-flow-map__node--project[data-health='yellow'] {
+  --wf-map-node-border: color-mix(in srgb, var(--omarchy-yellow) 55%, var(--border-hairline));
+}
+
+:root[data-omarchy-theme='active'] .wf-flow-map__node--project[data-health='green'] {
+  --wf-map-node-border: color-mix(in srgb, var(--omarchy-green) 48%, var(--border-hairline));
+}
+
+:root[data-omarchy-theme='active'] .wf-flow-map__node[data-tone='open'] {
+  --wf-map-node-bg: color-mix(in srgb, var(--omarchy-yellow) 12%, var(--bg-surface));
+  --wf-map-node-border: color-mix(in srgb, var(--omarchy-yellow) 45%, var(--border-hairline));
+}
+
+:root[data-omarchy-theme='active'] .wf-flow-map__node[data-tone='alert'] {
+  --wf-map-node-bg: color-mix(in srgb, var(--omarchy-red) 12%, var(--bg-surface));
+  --wf-map-node-border: color-mix(in srgb, var(--omarchy-red) 45%, var(--border-hairline));
+}
+
+:root[data-omarchy-theme='active'] .wf-flow-map__shortcut,
+:root[data-omarchy-theme='active'] .wf-flow-map__scope-toggle,
+:root[data-omarchy-theme='active'] .wf-flow-map__badge,
+:root[data-omarchy-theme='active'] .wf-inspector__pill {
+  border-radius: var(--radius-badge);
+  background: var(--bg-surface);
+  border-color: var(--border-hairline);
+  color: var(--ink-secondary);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .text-\[\#0F172A\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .text-\[\#1E293B\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .text-\[\#334155\] {
+  color: var(--ink-primary) !important;
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .text-\[\#475569\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .text-\[\#526074\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .text-\[\#64748B\] {
+  color: var(--ink-muted) !important;
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-white,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-\[\#FFFFFF\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-\[\#FAFBFD\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-\[\#F8FAFC\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-\[\#F1F5F9\] {
+  background-color: var(--bg-surface) !important;
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .border-\[\#E5E9F0\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .border-\[\#E2E8F0\],
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .border-\[\#CBD5E1\] {
+  border-color: var(--border-hairline) !important;
+}

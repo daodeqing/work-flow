@@ -164,6 +164,10 @@ pub enum HubEvent {
     RegistryUpdated {
         kind: String,
     },
+    ThemeChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        theme_name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
