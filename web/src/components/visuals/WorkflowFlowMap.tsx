@@ -992,9 +992,9 @@ export function WorkflowFlowMap({
           className="pointer-events-none absolute inset-0 block h-full w-full"
         />
 
-        <div className="relative z-10 grid grid-cols-1 gap-3 lg:grid-cols-[176px_minmax(0,1fr)_198px] xl:grid-cols-[200px_minmax(0,1fr)_228px] lg:gap-x-8 xl:gap-x-12 items-start">
+        <div className="relative z-10 grid grid-cols-1 gap-3 lg:grid-cols-[176px_minmax(0,1fr)_198px] xl:grid-cols-[200px_minmax(0,1fr)_228px] lg:gap-x-8 xl:gap-x-12 items-stretch">
           {/* Column 1: AI Clients */}
-          <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-col gap-1.5 min-w-0">
             <div className="wf-flow-map__stage-heading">
               <span>{tx('AI 协作端', 'AI Clients')}</span>
               <span className="wf-flow-map__badge">
@@ -1002,7 +1002,7 @@ export function WorkflowFlowMap({
               </span>
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 lg:grid-cols-1">
+            <div className="grid grid-cols-2 gap-1.5 lg:my-auto lg:grid-cols-1">
               {PRIMARY_CLIENT_IDS.map((clientId) => {
                 const cTheme = CLIENT_BRAND_THEMES[clientId];
                 const sessions = clientCountMap.get(clientId) ?? 0;
@@ -1055,7 +1055,7 @@ export function WorkflowFlowMap({
           </div>
 
           {/* Column 2: Focus / All Projects */}
-          <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-col gap-1.5 min-w-0">
             <div className="wf-flow-map__stage-heading">
               <span className="inline-flex items-center gap-1.5 min-w-0">
                 <span>
@@ -1108,7 +1108,7 @@ export function WorkflowFlowMap({
                     onOpenDiscovery();
                   }
                 }}
-                className="wf-flow-map__node wf-flow-map__node--empty"
+                className="wf-flow-map__node wf-flow-map__node--empty lg:my-auto"
               >
                 <span
                   data-flow-port="proj-in:empty"
@@ -1129,7 +1129,7 @@ export function WorkflowFlowMap({
                 />
               </button>
             ) : (
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 lg:my-auto">
                 {visibleProjects.map((p) => {
                   const pTheme = PROJECT_STATUS_THEMES[p.status] ?? PROJECT_STATUS_THEMES.in_progress;
                   const summary = shippedPulse?.project_summaries?.[p.id];
@@ -1267,12 +1267,12 @@ export function WorkflowFlowMap({
           </div>
 
           {/* Column 3: Outputs & Attention */}
-          <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-col gap-1.5 min-w-0">
             <div className="wf-flow-map__stage-heading">
               {tx('交付与关注', 'Outputs & Attention')}
             </div>
 
-            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3 lg:grid-cols-1">
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3 lg:my-auto lg:grid-cols-1">
               {/* Open PRs */}
               <button
                 type="button"
@@ -1295,12 +1295,12 @@ export function WorkflowFlowMap({
                 />
                 <span className="flex items-center justify-between gap-2">
                   <span className="wf-flow-map__node-label">
-                    <GitPullRequest className="h-3.5 w-3.5 text-[#059669] shrink-0" />
+                    <GitPullRequest className="h-3.5 w-3.5 text-[#D97706] shrink-0" />
                     <span>{tx('待合并 PR', 'Open PRs')}</span>
                   </span>
                   <span
                     className={`text-[13px] font-bold tabular-nums ${
-                      openPrCount > 0 ? 'text-[#047857]' : 'text-[#64748B]'
+                      openPrCount > 0 ? 'text-[#B45309]' : 'text-[#64748B]'
                     }`}
                   >
                     {openPrCount}
