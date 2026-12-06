@@ -93,15 +93,16 @@ install_from_actions() {
 install_from_source() {
   command -v cargo >/dev/null 2>&1 || { warn "cargo is required for --from-source"; return 1; }
   command -v pnpm >/dev/null 2>&1 || { warn "pnpm is required for --from-source"; return 1; }
-  log "Cloning and building ${REPO} from source..."
-  git clone --depth 1 "https://github.com/${REPO}.git" "$TMP_DIR/src"
-  pnpm --dir "$TMP_DIR/src/web" install --frozen-lockfile
-  pnpm --dir "$TMP_DIR/src/web" build
-  (cd "$TMP_DIR/src" && cargo build --release -p wp-hub -p wp-mcp)
-  install -m 0755 "$TMP_DIR/src/target/release/wp-hub" "$BIN_DIR/wp-hub"
-  install -m 0755 "$TMP_DIR/src/target/release/wp-mcp" "$BIN_DIR/wp-mcp"
-  rm -rf "$SHARE_DIR/web-dist"
-  cp -R "$TMP_DIR/src/web/dist" "$SHARE_DIR/web-dist"
+  log "Cloning ${REPO} at pinned commit 38628d50047527942d14da1f56dfc0ed518654e5 and building from source..."
+  git clone --no-checkout "https://github.com/${REPO}.git" "$TMP_DIR/src" \
+    && git -C "$TMP_DIR/src" checkout --detach 38628d50047527942d14da1f56dfc0ed518654e5 \
+    && pnpm --dir "$TMP_DIR/src/web" install --frozen-lockfile \
+    && pnpm --dir "$TMP_DIR/src/web" build \
+    && cargo build --manifest-path "$TMP_DIR/src/Cargo.toml" --release -p wp-hub -p wp-mcp \
+    && install -m 0755 "$TMP_DIR/src/target/release/wp-hub" "$BIN_DIR/wp-hub" \
+    && install -m 0755 "$TMP_DIR/src/target/release/wp-mcp" "$BIN_DIR/wp-mcp" \
+    && rm -rf "$SHARE_DIR/web-dist" \
+    && cp -R "$TMP_DIR/src/web/dist" "$SHARE_DIR/web-dist"
 }
 
 installed=0
