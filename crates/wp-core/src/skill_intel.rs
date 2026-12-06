@@ -8,16 +8,20 @@ use crate::config::ResolvedClientRoots;
 use crate::dto::common::ClientSource;
 use crate::dto::intelligence::{
     SimulateSkillTriggerRequest, SimulateSkillTriggerResponse, SkillAuditItemDto,
-    SkillAuditOverviewDto, SkillOverlapPairDto, SkillReputationDto, SkillStaticLintDto,
-    SkillTriggerMatchDto, SkillUsageTelemetryDto, SkillUserReviewDto, UpsertSkillReviewRequest,
+    SkillAuditOverviewDto, SkillOverlapPairDto, SkillReputationDto, SkillRoutingMode,
+    SkillStaticLintDto, SkillTriggerMatchDto, SkillUsageTelemetryDto, SkillUserReviewDto,
+    UpsertSkillReviewRequest,
 };
 use crate::dto::projects::{ListProjectsQuery, ProjectDto};
-use crate::dto::workbench::SkillWorkbenchListQuery;
 use crate::error::{WpError, WpResult};
 use crate::habits::{load_session_intel_rows, ProjectPathMatcher, SessionIntelRow};
 use crate::projects::list_projects_raw;
+use crate::skill_routing::{
+    collect_routable_skills, load_all_routing_policies, read_routed_skill_audit_meta,
+    RoutableSkillCandidate,
+};
 use crate::skill_workbench::{
-    list_workbench_skills, scan_workbench_skills_for_audit, SkillAuditScanResult, PRIMARY_CLIENTS,
+    scan_workbench_skills_for_audit, SkillAuditFileMeta, SkillAuditScanResult, PRIMARY_CLIENTS,
 };
 
 const ANTIGRAVITY_CAP_BYTES: usize = crate::sync::managed_block::ANTIGRAVITY_MAX_RULE_BYTES;
@@ -455,27 +459,58 @@ fn compute_skill_audit_overview_inner(
 
     let mut reputation_map = load_all_skill_reputation_cache(conn)?;
     let mut review_map = load_all_skill_user_reviews(conn)?;
+    let routing_policies = load_all_routing_policies(conn)?;
 
-    let mut items: Vec<SkillAuditItemDto> = Vec::with_capacity(scan.skills.len());
-    let mut kw_sets: Vec<(String, BTreeSet<String>)> = Vec::with_capacity(scan.skills.len());
+    let mut combined_metas: Vec<SkillAuditFileMeta> = scan.skills.clone();
+    let scanned_slugs: HashSet<String> = scan.skills.iter().map(|s| s.dto.slug.clone()).collect();
+    for (slug, pol) in &routing_policies {
+        if pol.mode != SkillRoutingMode::Pinned && !scanned_slugs.contains(slug) {
+            if let Some((meta, _)) = read_routed_skill_audit_meta(pol) {
+                combined_metas.push(meta);
+            }
+        }
+    }
+
+    let mut items: Vec<SkillAuditItemDto> = Vec::with_capacity(combined_metas.len());
+    let mut kw_sets: Vec<(String, BTreeSet<String>)> = Vec::with_capacity(combined_metas.len());
     let mut total_desc_tokens = 0u64;
+    let mut routed_skills = 0usize;
+    let mut disabled_skills = 0usize;
+    let mut saved_description_tokens = 0u64;
     let mut drift_count = 0usize;
     let mut core_skills = 0usize;
     let mut unused_skills = 0usize;
 
-    for sk_meta in &scan.skills {
+    for sk_meta in &combined_metas {
         let sk = &sk_meta.dto;
+        let routing_mode = routing_policies
+            .get(&sk.slug)
+            .map(|p| p.mode)
+            .unwrap_or(SkillRoutingMode::Pinned);
         let total_chars = sk_meta.total_chars;
         let frontmatter_valid = sk_meta.frontmatter_valid;
         let desc_chars = sk.description.chars().count();
         let desc_tokens = (sk.description.len() as u64).div_ceil(4);
         let est_tokens = (sk_meta.raw_bytes as u64).div_ceil(4).max(desc_tokens);
-        total_desc_tokens = total_desc_tokens.saturating_add(desc_tokens);
+        match routing_mode {
+            SkillRoutingMode::Pinned => {
+                total_desc_tokens = total_desc_tokens.saturating_add(desc_tokens);
+            }
+            SkillRoutingMode::Routed => {
+                routed_skills += 1;
+                saved_description_tokens = saved_description_tokens.saturating_add(desc_tokens);
+            }
+            SkillRoutingMode::Disabled => {
+                disabled_skills += 1;
+                saved_description_tokens = saved_description_tokens.saturating_add(desc_tokens);
+            }
+        }
 
         let exceeds_antigravity_cap = sk_meta.raw_bytes > ANTIGRAVITY_CAP_BYTES;
         let has_progressive_disclosure = !sk.subfiles.is_empty() || total_chars <= 3_500;
 
-        let missing_clients: Vec<ClientSource> = if sk.readonly {
+        let is_pinned = routing_mode == SkillRoutingMode::Pinned;
+        let missing_clients: Vec<ClientSource> = if sk.readonly || !is_pinned {
             Vec::new()
         } else {
             installed_primary_clients
@@ -484,7 +519,7 @@ fn compute_skill_audit_overview_inner(
                 .filter(|c| !sk.installed_clients.contains(c))
                 .collect()
         };
-        let cross_client_drift = !sk.readonly && !missing_clients.is_empty();
+        let cross_client_drift = is_pinned && !sk.readonly && !missing_clients.is_empty();
         if cross_client_drift {
             drift_count += 1;
         }
@@ -622,6 +657,7 @@ fn compute_skill_audit_overview_inner(
             readonly: sk.readonly,
             source_url: sk.source_url.clone(),
             source_repo: sk.source_repo.clone(),
+            routing_mode: routing_mode.as_str().to_string(),
             grade,
             composite_score,
             lint,
@@ -664,6 +700,9 @@ fn compute_skill_audit_overview_inner(
         core_skills,
         unused_skills,
         total_description_tokens: total_desc_tokens,
+        routed_skills,
+        disabled_skills,
+        saved_description_tokens,
         drift_count,
         overlap_pairs,
         skills: items,
@@ -671,7 +710,7 @@ fn compute_skill_audit_overview_inner(
 }
 
 pub fn simulate_skill_trigger(
-    _conn: &Connection,
+    conn: &Connection,
     data_root: &Path,
     roots: &ResolvedClientRoots,
     req: SimulateSkillTriggerRequest,
@@ -680,13 +719,25 @@ pub fn simulate_skill_trigger(
     if prompt.is_empty() {
         return Err(WpError::Validation("prompt cannot be empty".to_string()));
     }
+    let candidates = collect_routable_skills(conn, data_root, roots, true)?;
+    Ok(rank_skill_candidates_local(
+        &prompt,
+        &candidates,
+        req.client,
+    ))
+}
+
+pub fn rank_skill_candidates_local(
+    prompt: &str,
+    candidates: &[RoutableSkillCandidate],
+    client_filter: Option<ClientSource>,
+) -> SimulateSkillTriggerResponse {
+    let prompt = prompt.trim().to_string();
     let prompt_lower = prompt.to_ascii_lowercase();
     let prompt_terms = tokenize_keywords(&prompt);
 
-    let wb = list_workbench_skills(data_root, roots, SkillWorkbenchListQuery::default())?;
     let mut matches = Vec::new();
-
-    for sk in wb.skills {
+    for sk in candidates {
         let slug_lower = sk.slug.to_ascii_lowercase();
         let name_lower = sk.name.to_ascii_lowercase();
         let desc_terms = tokenize_keywords(&format!("{} {} {}", sk.slug, sk.name, sk.description));
@@ -740,13 +791,12 @@ pub fn simulate_skill_trigger(
             } else {
                 "low"
             };
-            let installed_on_client = req
-                .client
+            let installed_on_client = client_filter
                 .map(|c| sk.installed_clients.contains(&c))
                 .unwrap_or(true);
             matches.push(SkillTriggerMatchDto {
-                slug: sk.slug,
-                name: sk.name,
+                slug: sk.slug.clone(),
+                name: sk.name.clone(),
                 score: (clamped * 100.0).round() / 100.0,
                 confidence: confidence.to_string(),
                 matched_terms: matched_terms.into_iter().take(6).collect(),
@@ -774,9 +824,10 @@ pub fn simulate_skill_trigger(
         None
     };
 
-    Ok(SimulateSkillTriggerResponse {
+    SimulateSkillTriggerResponse {
         prompt,
         matches,
         ambiguity_warning,
-    })
+        engine: Some("local".to_string()),
+    }
 }

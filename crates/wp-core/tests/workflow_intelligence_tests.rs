@@ -252,6 +252,7 @@ fn migration_0011_and_end_to_end_intelligence_pipeline() {
         tags: vec!["rust".to_string()],
         project_hint: None,
         project_id: None,
+        auto_match_project: None,
         source: Some("manual".to_string()),
         source_device: None,
         remote_seq: None,
@@ -1333,5 +1334,114 @@ fn skill_audit_and_global_context_scale_linearly_with_many_skills() {
     assert!(
         audit_ms < 5_000 && ctx_ms < 5_000,
         "40-skill audit ({audit_ms}ms) and global context ({ctx_ms}ms) must not regress to O(N^2)"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn skill_routing_symlink_offload_wf_skill_and_restore() {
+    let env = setup_isolated_env();
+    let ext_skill_dir = env._tmp.path().join("system-skills").join("omarchy-demo");
+    std::fs::create_dir_all(ext_skill_dir.join("references")).unwrap();
+    let skill_md_body = "---\nname: omarchy-demo\ndescription: Build Omarchy Qt Quick C++ desktop apps with CMake and QML\n---\n\n# Omarchy Demo Skill\nAlways configure CMake with Qt6 and follow system theme tokens.\n";
+    std::fs::write(ext_skill_dir.join("SKILL.md"), skill_md_body).unwrap();
+    std::fs::write(
+        ext_skill_dir.join("references").join("guide.md"),
+        "# QML Guide\nUse Kirigami/QtQuick controls.\n",
+    )
+    .unwrap();
+
+    let linked_skill_dir = env.codex_home.join("skills").join("omarchy-demo");
+    std::os::unix::fs::symlink(&ext_skill_dir, &linked_skill_dir).unwrap();
+
+    let core = WpCore::open_with_roots(&env.data_dir, env.roots.clone()).unwrap();
+
+    // Baseline pinned state
+    let before = core.get_skill_audit_overview().unwrap();
+    assert_eq!(before.total_skills, 1);
+    assert_eq!(before.routed_skills, 0);
+    assert_eq!(before.skills[0].routing_mode, "pinned");
+
+    // 1. Offload symlinked skill to Routed (on-demand)
+    let routed_pol = core
+        .set_skill_routing_mode(
+            "omarchy-demo",
+            wp_core::dto::intelligence::SkillRoutingMode::Routed,
+        )
+        .unwrap();
+    assert_eq!(
+        routed_pol.mode,
+        wp_core::dto::intelligence::SkillRoutingMode::Routed
+    );
+
+    // Client symlink removed, but external target & companion files remain completely untouched
+    assert!(
+        std::fs::symlink_metadata(&linked_skill_dir).is_err(),
+        "detached symlink must be removed from client dir"
+    );
+    assert!(ext_skill_dir.join("SKILL.md").is_file());
+    assert!(ext_skill_dir.join("references").join("guide.md").is_file());
+
+    // Audit overview reflects routed skill and saved preload tokens
+    let during = core.get_skill_audit_overview().unwrap();
+    assert_eq!(during.routed_skills, 1);
+    assert!(during.saved_description_tokens > 0);
+    let routed_item = during
+        .skills
+        .iter()
+        .find(|s| s.slug == "omarchy-demo")
+        .expect("routed skill stays visible in audit");
+    assert_eq!(routed_item.routing_mode, "routed");
+
+    // 2. wf_skill local fallback returns full SKILL.md body (score >= 0.50) + companion paths
+    let wf_res = core
+        .mcp_wf_skill_local(wp_core::dto::mcp::WfSkillInput {
+            task: "omarchy-demo build Qt Quick CMake app".to_string(),
+            client: None,
+            limit: Some(2),
+            include_pinned: Some(true),
+        })
+        .unwrap();
+    assert_eq!(wf_res.engine, "local_keyword");
+    assert!(!wf_res.matches.is_empty());
+    let top = &wf_res.matches[0];
+    assert_eq!(top.slug, "omarchy-demo");
+    assert_eq!(top.routing_mode, "routed");
+    assert!(
+        top.score >= 0.50,
+        "expected score >= 0.50, got {}",
+        top.score
+    );
+    assert!(
+        top.skill_md
+            .as_deref()
+            .is_some_and(|s| s.contains("Always configure CMake with Qt6")),
+        "expected full SKILL.md returned on demand: {:?}",
+        top.skill_md
+    );
+    assert!(
+        top.companion_files
+            .iter()
+            .any(|p| p == "references/guide.md"),
+        "expected companion file list, got {:?}",
+        top.companion_files
+    );
+
+    // 3. Restore back to Pinned -> recreates exact symlink pointing to original target
+    let restored_pol = core
+        .set_skill_routing_mode(
+            "omarchy-demo",
+            wp_core::dto::intelligence::SkillRoutingMode::Pinned,
+        )
+        .unwrap();
+    assert_eq!(
+        restored_pol.mode,
+        wp_core::dto::intelligence::SkillRoutingMode::Pinned
+    );
+    let meta = std::fs::symlink_metadata(&linked_skill_dir).unwrap();
+    assert!(meta.file_type().is_symlink());
+    assert_eq!(
+        std::fs::read_link(&linked_skill_dir).unwrap(),
+        ext_skill_dir
     );
 }

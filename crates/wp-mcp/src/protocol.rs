@@ -230,6 +230,34 @@ impl McpServer {
                     }
                 }
             }
+            "wf_skill" => match serde_json::from_value::<wp_core::dto::mcp::WfSkillInput>(args) {
+                Ok(input) => self.bridge.execute_wf_skill(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
+            "wf_context" => {
+                match serde_json::from_value::<wp_core::dto::mcp::WfContextInput>(args) {
+                    Ok(input) => self.bridge.execute_wf_context(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
+            "wf_record" => match serde_json::from_value::<wp_core::dto::mcp::WfRecordInput>(args) {
+                Ok(input) => self.bridge.execute_wf_record(input),
+                Err(err) => {
+                    return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                }
+            },
+            "wf_workflow" => {
+                match serde_json::from_value::<wp_core::dto::mcp::WfWorkflowInput>(args) {
+                    Ok(input) => self.bridge.execute_wf_workflow(input),
+                    Err(err) => {
+                        return jsonrpc_error(req_id, -32602, format!("invalid params: {err}"));
+                    }
+                }
+            }
             "project_record_verification" => {
                 match serde_json::from_value::<RecordVerificationInput>(args) {
                     Ok(input) => self.bridge.execute_record_verification(input),

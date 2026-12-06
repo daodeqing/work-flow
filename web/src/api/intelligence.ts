@@ -5,6 +5,7 @@ import type {
   AdvisorMessageDto,
   AdvisorReportDto,
   AppendAdvisorMessageRequest,
+  BatchUpdateSkillRoutingResponse,
   BuildAdvisorContextRequest,
   ConfigSnapshotDiffDto,
   ConfigSnapshotDto,
@@ -29,6 +30,8 @@ import type {
   SimulateSkillTriggerResponse,
   SkillAuditOverviewDto,
   SkillReputationDto,
+  SkillRoutingMode,
+  SkillRoutingPolicyDto,
   SkillUserReviewDto,
   UpsertExperienceCardRequest,
   UpsertSkillReviewRequest,
@@ -121,6 +124,21 @@ export const intelligenceApi = {
     requestJson<SimulateSkillTriggerResponse>('/api/v1/intelligence/skills/simulate-trigger', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  updateSkillRouting: (slug: string, mode: SkillRoutingMode) =>
+    requestJson<SkillRoutingPolicyDto>(
+      `/api/v1/intelligence/skills/${encodeURIComponent(slug)}/routing`,
+      {
+        method: 'PUT',
+        body: JSON.stringify({ mode }),
+      },
+    ),
+
+  batchUpdateSkillRouting: (slugs: string[], mode: SkillRoutingMode) =>
+    requestJson<BatchUpdateSkillRoutingResponse>('/api/v1/intelligence/skills/routing/batch', {
+      method: 'POST',
+      body: JSON.stringify({ slugs, mode }),
     }),
 
   getInstructionsAudit: () =>

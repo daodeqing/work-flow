@@ -14,6 +14,7 @@ import {
 } from '../assets/work-flow-action-icons';
 import { toast } from 'sonner';
 import { hubApi, openExternalUrl } from '../api/client';
+import { DecisionsConfigCard } from '../components/settings/DecisionsConfigCard';
 import { RemoteServersCard } from '../components/settings/RemoteServersCard';
 import { Button } from '../components/ui/Button';
 import { FormField } from '../components/ui/FormField';
@@ -724,7 +725,10 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* 2. First-Class Card: Remote Servers (Promoted from collapsed Advanced) */}
+      {/* 2. First-Class Card: Gemini Decisions Routing */}
+      <DecisionsConfigCard />
+
+      {/* 3. First-Class Card: Remote Servers (Promoted from collapsed Advanced) */}
       <RemoteServersCard defaultRepoSlug={defaultRepoSlug} />
     </div>
   );

@@ -56,6 +56,8 @@ pub mod sessions;
 #[cfg(feature = "full")]
 pub mod skill_intel;
 #[cfg(feature = "full")]
+pub mod skill_routing;
+#[cfg(feature = "full")]
 pub mod skill_workbench;
 #[cfg(feature = "full")]
 pub mod skills;
@@ -102,6 +104,8 @@ mod core_facade {
     use crate::dto::mcp::{
         CaptureIdeaInput, CaptureIdeaOutput, GetProjectContextInput, GetProjectContextOutput,
         HandoffUpdateInput, HandoffUpdateOutput, SearchMemoryInput, SearchMemoryOutput,
+        WfContextInput, WfContextOutput, WfRecordInput, WfSkillInput, WfSkillMatch, WfSkillOutput,
+        WfWorkflowInput, WfWorkflowRouteOutput,
     };
     use crate::dto::progress::{
         ApplyMilestoneTemplateRequest, CreateMilestoneRequest, GlobalShippedPulseDto,
@@ -282,6 +286,27 @@ mod core_facade {
             Ok((
                 cfg.effective_relay_url(&self.runtime_relay_overrides),
                 cfg.effective_relay_token(&self.runtime_relay_overrides),
+            ))
+        }
+
+        pub fn effective_decisions_config(&self) -> WpResult<(String, String, Option<String>)> {
+            let cfg = self.config()?;
+            Ok(cfg.effective_decisions_config())
+        }
+
+        pub fn sanitize_for_external_decision(&self, raw: &str) -> WpResult<String> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            let projects = crate::projects::list_projects(
+                &conn,
+                cfg.stale_days,
+                ListProjectsQuery::default(),
+            )?;
+            let paths: Vec<String> = projects.into_iter().filter_map(|p| p.local_path).collect();
+            Ok(crate::relay_sync::sanitize_for_external_decision(
+                raw,
+                &self.data_root,
+                &paths,
             ))
         }
 
@@ -1419,6 +1444,53 @@ mod core_facade {
             crate::skill_intel::simulate_skill_trigger(&conn, &self.data_root, &resolved, req)
         }
 
+        pub fn set_skill_routing_mode(
+            &self,
+            slug: &str,
+            mode: crate::dto::intelligence::SkillRoutingMode,
+        ) -> WpResult<crate::dto::intelligence::SkillRoutingPolicyDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::skill_routing::set_skill_routing_mode(
+                &conn,
+                &self.data_root,
+                &resolved,
+                slug,
+                mode,
+            )
+        }
+
+        pub fn batch_set_skill_routing_mode(
+            &self,
+            req: crate::dto::intelligence::BatchUpdateSkillRoutingRequest,
+        ) -> WpResult<crate::dto::intelligence::BatchUpdateSkillRoutingResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::skill_routing::batch_set_skill_routing_mode(
+                &conn,
+                &self.data_root,
+                &resolved,
+                req,
+            )
+        }
+
+        pub fn collect_routable_skills(
+            &self,
+            include_pinned: bool,
+        ) -> WpResult<Vec<crate::skill_routing::RoutableSkillCandidate>> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::skill_routing::collect_routable_skills(
+                &conn,
+                &self.data_root,
+                &resolved,
+                include_pinned,
+            )
+        }
+
         pub fn resolve_effective_rules(
             &self,
             req: crate::dto::intelligence::ResolveEffectiveRulesRequest,
@@ -1968,6 +2040,576 @@ mod core_facade {
             let cfg = self.config()?;
             let conn = self.conn()?;
             crate::workflows::mcp_workflow_get_for_project(&conn, cfg.stale_days, input)
+        }
+
+        pub fn parse_client_source_opt(
+            raw: Option<&str>,
+        ) -> Option<crate::dto::common::ClientSource> {
+            let trimmed = raw?.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            serde_json::from_value(serde_json::Value::String(trimmed.to_ascii_lowercase())).ok()
+        }
+
+        pub fn materialize_wf_skill_matches(
+            &self,
+            engine: &str,
+            reason: String,
+            ranked_items: Vec<(String, f64, Vec<String>)>,
+            candidates: &[crate::skill_routing::RoutableSkillCandidate],
+            limit: usize,
+        ) -> WfSkillOutput {
+            let max_items = limit.clamp(1, 5);
+            let mut matches = Vec::new();
+            for (idx, (slug, score, matched_terms)) in
+                ranked_items.into_iter().take(max_items).enumerate()
+            {
+                let Some(cand) = candidates.iter().find(|c| c.slug == slug) else {
+                    continue;
+                };
+                let cand_path = std::path::PathBuf::from(&cand.source_dir);
+                let (skill_md, companion_files) = if idx < 2 && score >= 0.50 {
+                    match crate::skill_routing::load_skill_content_and_companions(&cand_path) {
+                        Some((body, files)) => (Some(body), files),
+                        None => (None, Vec::new()),
+                    }
+                } else {
+                    (None, Vec::new())
+                };
+                matches.push(WfSkillMatch {
+                    slug: cand.slug.clone(),
+                    name: cand.name.clone(),
+                    description: cand.description.clone(),
+                    routing_mode: format!("{:?}", cand.routing_mode).to_ascii_lowercase(),
+                    score,
+                    matched_terms,
+                    skill_md,
+                    companion_files,
+                    skill_path: cand_path.to_string_lossy().into_owned(),
+                });
+            }
+            WfSkillOutput {
+                engine: engine.to_string(),
+                reason,
+                matches,
+            }
+        }
+
+        pub fn mcp_wf_skill_local(&self, input: WfSkillInput) -> WpResult<WfSkillOutput> {
+            let task = input.task.trim();
+            if task.is_empty() {
+                return Err(WpError::Validation("task cannot be empty".to_string()));
+            }
+            let limit = input.limit.unwrap_or(2).clamp(1, 5);
+            let include_pinned = input.include_pinned.unwrap_or(true);
+            let client_filter = Self::parse_client_source_opt(input.client.as_deref());
+            let candidates = self.collect_routable_skills(include_pinned)?;
+            let sim =
+                crate::skill_intel::rank_skill_candidates_local(task, &candidates, client_filter);
+            let ranked_items: Vec<(String, f64, Vec<String>)> = sim
+                .matches
+                .into_iter()
+                .map(|m| (m.slug, m.score, m.matched_terms))
+                .collect();
+            let reason = if ranked_items.is_empty() {
+                "No skills matched task keywords locally.".to_string()
+            } else {
+                format!(
+                    "Matched {} skill(s) locally by task/description overlap.",
+                    ranked_items.len().min(limit)
+                )
+            };
+            Ok(self.materialize_wf_skill_matches(
+                "local_keyword",
+                reason,
+                ranked_items,
+                &candidates,
+                limit,
+            ))
+        }
+
+        pub fn mcp_wf_context(&self, input: WfContextInput) -> WpResult<WfContextOutput> {
+            let scope = input
+                .scope
+                .as_deref()
+                .unwrap_or("auto")
+                .trim()
+                .to_ascii_lowercase();
+            let limit = input.limit.unwrap_or(10).clamp(1, 100);
+            let project_arg = input
+                .project
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let query_arg = input
+                .query
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let parse_memory_scope =
+                |raw: Option<&str>| -> WpResult<crate::dto::mcp::MemorySearchScope> {
+                    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+                        None => Ok(crate::dto::mcp::MemorySearchScope::All),
+                        Some(v) => serde_json::from_value(serde_json::Value::String(
+                            v.to_ascii_lowercase(),
+                        ))
+                        .map_err(|_| WpError::Validation(format!("invalid memory_scope: {v}"))),
+                    }
+                };
+
+            match scope.as_str() {
+                "project" => {
+                    let project_slug_or_path = project_arg
+                        .ok_or_else(|| {
+                            WpError::Validation("project is required for scope=project".to_string())
+                        })?
+                        .to_string();
+                    let project_context =
+                        Some(self.get_project_context(GetProjectContextInput {
+                            project_slug_or_path,
+                        })?);
+                    Ok(WfContextOutput {
+                        mode: "project".to_string(),
+                        project_context,
+                        memory: None,
+                        workflow_brief: None,
+                    })
+                }
+                "workflow" => {
+                    let workflow_brief = Some(self.get_workflow_brief(
+                        crate::dto::mcp::GetWorkflowBriefInput {
+                            project_slug_or_path: project_arg.map(str::to_string),
+                            include_experiences: Some(true),
+                            include_skill_hints: Some(true),
+                        },
+                    )?);
+                    Ok(WfContextOutput {
+                        mode: "workflow".to_string(),
+                        project_context: None,
+                        memory: None,
+                        workflow_brief,
+                    })
+                }
+                "memory" => {
+                    let query = query_arg
+                        .ok_or_else(|| {
+                            WpError::Validation("query is required for scope=memory".to_string())
+                        })?
+                        .to_string();
+                    let mem_scope = parse_memory_scope(input.memory_scope.as_deref())?;
+                    let resolved_project_id = if let Some(p) = project_arg {
+                        let cfg = self.config()?;
+                        let conn = self.conn()?;
+                        crate::projects::resolve_project(&conn, cfg.stale_days, p)
+                            .ok()
+                            .map(|dto| dto.id)
+                    } else {
+                        None
+                    };
+                    let memory = Some(self.search_memory(SearchMemoryInput {
+                        query,
+                        scope: Some(mem_scope),
+                        project_id: resolved_project_id,
+                        limit: Some(limit),
+                    })?);
+                    Ok(WfContextOutput {
+                        mode: "memory".to_string(),
+                        project_context: None,
+                        memory,
+                        workflow_brief: None,
+                    })
+                }
+                "auto" => {
+                    if project_arg.is_none() && query_arg.is_none() {
+                        return Err(WpError::Validation(
+                            "provide project and/or query when scope=auto".to_string(),
+                        ));
+                    }
+                    let project_context = if let Some(p) = project_arg {
+                        Some(self.get_project_context(GetProjectContextInput {
+                            project_slug_or_path: p.to_string(),
+                        })?)
+                    } else {
+                        None
+                    };
+                    let workflow_brief = if project_arg.is_some() {
+                        self.get_workflow_brief(crate::dto::mcp::GetWorkflowBriefInput {
+                            project_slug_or_path: project_arg.map(str::to_string),
+                            include_experiences: Some(true),
+                            include_skill_hints: Some(true),
+                        })
+                        .ok()
+                    } else {
+                        None
+                    };
+                    let memory = if let Some(q) = query_arg {
+                        let mem_scope = parse_memory_scope(input.memory_scope.as_deref())?;
+                        let pid = project_context.as_ref().map(|c| c.project.id.clone());
+                        Some(self.search_memory(SearchMemoryInput {
+                            query: q.to_string(),
+                            scope: Some(mem_scope),
+                            project_id: pid,
+                            limit: Some(limit),
+                        })?)
+                    } else {
+                        None
+                    };
+                    Ok(WfContextOutput {
+                        mode: "auto".to_string(),
+                        project_context,
+                        memory,
+                        workflow_brief,
+                    })
+                }
+                other => Err(WpError::Validation(format!(
+                    "unsupported wf_context scope '{other}'; expected auto|project|memory|workflow"
+                ))),
+            }
+        }
+
+        pub fn mcp_wf_record(
+            &self,
+            input: WfRecordInput,
+            matched_project_id: Option<String>,
+        ) -> WpResult<serde_json::Value> {
+            let kind = input.kind.trim().to_ascii_lowercase();
+            match kind.as_str() {
+                "idea" => {
+                    let project_raw = input
+                        .project
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    let (resolved_project_id, project_hint) = if let Some(id) = matched_project_id {
+                        (Some(id), None)
+                    } else if let Some(p) = project_raw {
+                        let cfg = self.config()?;
+                        let conn = self.conn()?;
+                        match crate::projects::resolve_project(&conn, cfg.stale_days, p) {
+                            Ok(proj) => (Some(proj.id), None),
+                            Err(_) => (None, Some(p.to_string())),
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    let content = input.content.or(input.summary);
+                    let dto = self.create_idea(crate::dto::ideas::CreateIdeaRequest {
+                        title: input.title,
+                        body: None,
+                        content,
+                        tags: input.tags.unwrap_or_default(),
+                        project_hint,
+                        project_id: resolved_project_id,
+                        auto_match_project: None,
+                        source: Some("mcp".to_string()),
+                        source_device: None,
+                        remote_seq: None,
+                    })?;
+                    Ok(serde_json::to_value(dto)?)
+                }
+                "handoff" => {
+                    let project_slug_or_path = input
+                        .project
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            WpError::Validation("project is required for kind=handoff".to_string())
+                        })?
+                        .to_string();
+                    let mut lines: Vec<String> = input
+                        .summary_lines
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if lines.is_empty() {
+                        if let Some(summary) = input
+                            .summary
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            lines = summary
+                                .lines()
+                                .map(|l| {
+                                    l.trim()
+                                        .trim_start_matches(['-', '*', ' '])
+                                        .trim()
+                                        .to_string()
+                                })
+                                .filter(|l| !l.is_empty())
+                                .collect();
+                        }
+                    }
+                    if lines.is_empty() {
+                        return Err(WpError::Validation(
+                            "summary or summary_lines is required for kind=handoff".to_string(),
+                        ));
+                    }
+                    while lines.len() < 3 {
+                        if lines.len() == 1 {
+                            if let Some(next) = input
+                                .next_action
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                lines.push(format!("Next: {next}"));
+                            } else {
+                                lines.push("Status recorded via wf_record.".to_string());
+                            }
+                        } else if let Some(dec) = input
+                            .decision
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            lines.push(format!("Decision: {dec}"));
+                        } else {
+                            lines.push("No blocking issues reported.".to_string());
+                        }
+                    }
+                    if lines.len() > 5 {
+                        lines.truncate(5);
+                    }
+                    let client_source = input
+                        .client
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("mcp")
+                        .to_string();
+                    let out = self.handoff_update(HandoffUpdateInput {
+                        project_slug_or_path,
+                        summary_lines: lines,
+                        next_action: input.next_action,
+                        client_source,
+                        decision: input.decision,
+                        context: None,
+                    })?;
+                    Ok(serde_json::to_value(out)?)
+                }
+                "verification" => {
+                    let project_slug_or_path = input
+                        .project
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            WpError::Validation(
+                                "project is required for kind=verification".to_string(),
+                            )
+                        })?
+                        .to_string();
+                    let check_kind_raw = input
+                        .check_kind
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("test");
+                    let check_kind = serde_json::from_value(serde_json::Value::String(
+                        check_kind_raw.to_ascii_lowercase(),
+                    ))
+                    .map_err(|_| {
+                        WpError::Validation(format!("invalid check_kind: {check_kind_raw}"))
+                    })?;
+                    let status_raw = input
+                        .status
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            WpError::Validation(
+                                "status is required for kind=verification".to_string(),
+                            )
+                        })?;
+                    let status = serde_json::from_value(serde_json::Value::String(
+                        status_raw.to_ascii_lowercase(),
+                    ))
+                    .map_err(|_| WpError::Validation(format!("invalid status: {status_raw}")))?;
+                    let out =
+                        self.mcp_record_verification(crate::dto::mcp::RecordVerificationInput {
+                            project_slug_or_path,
+                            commit_sha: input.commit_sha,
+                            branch: input.branch,
+                            check_kind,
+                            status,
+                            label: input.label,
+                            command: input.command,
+                            exit_code: input.exit_code,
+                            summary: input.summary,
+                            log_excerpt: input.log_excerpt,
+                        })?;
+                    Ok(serde_json::to_value(out)?)
+                }
+                other => Err(WpError::Validation(format!(
+                    "unsupported wf_record kind '{other}'; expected idea|handoff|verification"
+                ))),
+            }
+        }
+
+        pub fn mcp_wf_workflow_local_route(
+            &self,
+            task: &str,
+            project_ref: Option<&str>,
+        ) -> WpResult<WfWorkflowRouteOutput> {
+            let task_trimmed = task.trim();
+            if task_trimmed.is_empty() {
+                return Err(WpError::Validation("task cannot be empty".to_string()));
+            }
+            let workflows = self.list_workflows(None)?;
+            if workflows.is_empty() {
+                return Ok(WfWorkflowRouteOutput {
+                    engine: "local_heuristic".to_string(),
+                    workflow_id: None,
+                    workflow_name: None,
+                    recommended_client: None,
+                    reason: "No workflows configured yet; create or bind a workflow first.".to_string(),
+                    next_step: "Open Work Flow > Workflows to create a workflow, or call wf_context for project status.".to_string(),
+                });
+            }
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            let bound_ids: std::collections::HashSet<String> = project_ref
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|p| crate::projects::resolve_project(&conn, cfg.stale_days, p).ok())
+                .map(|proj| {
+                    workflows
+                        .iter()
+                        .filter(|w| w.bound_project_ids.iter().any(|b| b == &proj.id))
+                        .map(|w| w.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let tokens: Vec<String> = task_trimmed
+                .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| s.len() >= 2)
+                .collect();
+
+            let mut best: Option<(i32, &crate::dto::workflows::WorkflowConfig)> = None;
+            for wf in &workflows {
+                let mut score: i32 = if bound_ids.contains(&wf.id) { 20 } else { 0 };
+                let haystack = format!(
+                    "{} {} {} {} {} {}",
+                    wf.name,
+                    wf.description,
+                    wf.planner.client_id,
+                    wf.planner.model_id,
+                    wf.planner.responsibility,
+                    wf.subagents
+                        .iter()
+                        .map(|s| format!("{} {}", s.name, s.responsibility))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                )
+                .to_ascii_lowercase();
+                for tok in &tokens {
+                    if haystack.contains(tok) {
+                        score += 5;
+                    }
+                }
+                if !wf.bound_project_ids.is_empty() {
+                    score += 1;
+                }
+                if best.map(|(s, _)| score > s).unwrap_or(true) {
+                    best = Some((score, wf));
+                }
+            }
+
+            let (_, chosen) = best.expect("workflows non-empty");
+            Ok(WfWorkflowRouteOutput {
+                engine: "local_heuristic".to_string(),
+                workflow_id: Some(chosen.id.clone()),
+                workflow_name: Some(chosen.name.clone()),
+                recommended_client: Some(chosen.planner.client_id.clone()),
+                reason: if bound_ids.contains(&chosen.id) {
+                    format!(
+                        "Selected project-bound workflow '{}' led by client '{}'.",
+                        chosen.name, chosen.planner.client_id
+                    )
+                } else {
+                    format!(
+                        "Matched workflow '{}' led by client '{}' via local keyword heuristics.",
+                        chosen.name, chosen.planner.client_id
+                    )
+                },
+                next_step: format!(
+                    "Call wf_workflow(action=\"get\", workflow_id=\"{}\") or action=\"verify\" before dispatching.",
+                    chosen.id
+                ),
+            })
+        }
+
+        pub fn mcp_wf_workflow_sync(&self, input: WfWorkflowInput) -> WpResult<serde_json::Value> {
+            let action = input.action.trim().to_ascii_lowercase();
+            match action.as_str() {
+                "route" => {
+                    let task = input
+                        .task
+                        .as_deref()
+                        .or(input.task_prompt.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| {
+                            WpError::Validation("task is required for action=route".to_string())
+                        })?;
+                    let out = self.mcp_wf_workflow_local_route(task, input.project.as_deref())?;
+                    Ok(serde_json::to_value(out)?)
+                }
+                "list" => {
+                    let resolved_pid = if let Some(p) = input.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let cfg = self.config()?;
+                        let conn = self.conn()?;
+                        crate::projects::resolve_project(&conn, cfg.stale_days, p)
+                            .map(|dto| dto.id)
+                            .ok()
+                            .or_else(|| Some(p.to_string()))
+                    } else {
+                        None
+                    };
+                    let mut out = self.mcp_workflow_list(crate::dto::mcp::WorkflowListInput {
+                        project_id: resolved_pid,
+                    })?;
+                    if let Some(c) = input.client.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let c_low = c.to_ascii_lowercase();
+                        out.workflows
+                            .retain(|w| w.planner.client_id.eq_ignore_ascii_case(&c_low));
+                        out.total = out.workflows.len();
+                    }
+                    Ok(serde_json::to_value(out)?)
+                }
+                "get" => {
+                    if let Some(wid) = input.workflow_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let out = self.mcp_workflow_get(crate::dto::mcp::WorkflowGetInput {
+                            workflow_id: wid.to_string(),
+                        })?;
+                        Ok(serde_json::to_value(out)?)
+                    } else if let Some(p) = input.project.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let out = self.mcp_workflow_get_for_project(
+                            crate::dto::mcp::WorkflowGetForProjectInput {
+                                project_id: None,
+                                project_path: None,
+                                project_slug_or_path: Some(p.to_string()),
+                            },
+                        )?;
+                        Ok(serde_json::to_value(out)?)
+                    } else {
+                        Err(WpError::Validation(
+                            "workflow_id or project is required for action=get".to_string(),
+                        ))
+                    }
+                }
+                other => Err(WpError::Validation(format!(
+                    "workflow action '{other}' requires async handler or is invalid (expected route|list|get|verify|dispatch)"
+                ))),
+            }
         }
     }
 }

@@ -202,203 +202,250 @@ pub struct RecordVerificationInput {
     pub log_excerpt: Option<String>,
 }
 
+// --- Slim Domain MCP Tools (v2: 4 unified entrypoints) ---
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfSkillInput {
+    pub task: String,
+    #[serde(default)]
+    pub client: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub include_pinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfSkillMatch {
+    pub slug: String,
+    pub name: String,
+    pub description: String,
+    pub routing_mode: String,
+    pub score: f64,
+    #[serde(default)]
+    pub matched_terms: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill_md: Option<String>,
+    #[serde(default)]
+    pub companion_files: Vec<String>,
+    pub skill_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfSkillOutput {
+    pub engine: String,
+    pub reason: String,
+    #[serde(default)]
+    pub matches: Vec<WfSkillMatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfContextInput {
+    #[serde(default)]
+    pub query: Option<String>,
+    #[serde(
+        default,
+        alias = "project_slug_or_path",
+        alias = "project_path",
+        alias = "project_id"
+    )]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub scope: Option<String>,
+    #[serde(default)]
+    pub memory_scope: Option<String>,
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfContextOutput {
+    pub mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_context: Option<GetProjectContextOutput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory: Option<SearchMemoryOutput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_brief: Option<GetWorkflowBriefOutput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfRecordInput {
+    pub kind: String,
+    #[serde(
+        default,
+        alias = "project_slug_or_path",
+        alias = "project_path",
+        alias = "project_id"
+    )]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default, alias = "body", alias = "text")]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub tags: Option<Vec<String>>,
+    #[serde(default, alias = "client_source")]
+    pub client: Option<String>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub summary_lines: Option<Vec<String>>,
+    #[serde(default)]
+    pub next_action: Option<String>,
+    #[serde(default)]
+    pub decision: Option<String>,
+    #[serde(default)]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub commit_sha: Option<String>,
+    #[serde(default)]
+    pub check_kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub command: Option<String>,
+    #[serde(default)]
+    pub exit_code: Option<i64>,
+    #[serde(default)]
+    pub log_excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfWorkflowInput {
+    pub action: String,
+    #[serde(default)]
+    pub workflow_id: Option<String>,
+    #[serde(
+        default,
+        alias = "project_slug_or_path",
+        alias = "project_path",
+        alias = "project_id"
+    )]
+    pub project: Option<String>,
+    #[serde(default)]
+    pub task: Option<String>,
+    #[serde(default)]
+    pub client: Option<String>,
+    #[serde(default)]
+    pub subagent_id: Option<String>,
+    #[serde(default)]
+    pub subagent_name: Option<String>,
+    #[serde(default)]
+    pub task_prompt: Option<String>,
+    #[serde(default, alias = "workspace_path")]
+    pub working_dir: Option<String>,
+    #[serde(default)]
+    pub mode: Option<String>,
+    #[serde(default)]
+    pub timeout_sec: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WfWorkflowRouteOutput {
+    pub engine: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recommended_client: Option<String>,
+    pub reason: String,
+    pub next_step: String,
+}
+
 pub fn mcp_tools_schema() -> Vec<Value> {
     vec![
         json!({
-            "name": "capture_idea",
-            "description": "Capture a new idea into the Work Platform Idea Inbox.",
+            "name": "wf_skill",
+            "description": "Find and load on-demand or pinned skills for the current task. Returns full SKILL.md body (Top 2) and companion file paths.",
             "inputSchema": {
                 "type": "object",
-                "additionalProperties": false,
-                "required": ["title"],
+                "required": ["task"],
                 "properties": {
-                    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
-                    "body": { "type": "string" },
-                    "tags": { "type": "array", "items": { "type": "string" } },
-                    "project_hint": { "type": "string" }
+                    "task": { "type": "string", "minLength": 1, "description": "Task description, intent, or skill keyword/slug." },
+                    "client": { "type": "string", "description": "Optional client filter (claude_code, codex, gemini_cli, antigravity, opencode, cursor)." },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 5, "default": 2 },
+                    "include_pinned": { "type": "boolean", "default": true }
                 }
             }
         }),
         json!({
-            "name": "get_project_context",
-            "description": "Fetch active STATUS.md, recent handoffs, uncommitted git warning, and context budget for a project.",
+            "name": "wf_context",
+            "description": "Retrieve project STATUS/handoffs, search cross-client memory/sessions/decisions/ideas, or fetch the project workflow brief.",
             "inputSchema": {
                 "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path"],
                 "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "handoff_update",
-            "description": "Record a 3-5 line cross-client handoff summary, update STATUS.md, and sync managed blocks.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path", "summary_lines", "client_source"],
-                "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 },
-                    "summary_lines": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "minItems": 3,
-                        "maxItems": 5
-                    },
-                    "next_action": { "type": "string" },
-                    "client_source": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Client identifier (e.g. antigravity, codex, cindy, t3, claude, manual, or any custom client ID)."
-                    },
-                    "decision": { "type": "string" },
-                    "context": {
-                        "type": "object",
-                        "properties": {
-                            "branch": { "type": "string" },
-                            "last_test_command": { "type": "string" },
-                            "last_test_result": { "type": "string" },
-                            "changed_files": { "type": "array", "items": { "type": "string" } },
-                            "session_id": { "type": "string" },
-                            "client": { "type": "string" },
-                            "sub_path": { "type": "string" }
-                        }
-                    }
-                }
-            }
-        }),
-        json!({
-            "name": "search_memory",
-            "description": "Search across project MEMORY.md, DECISIONS.md, indexed sessions, and ideas.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["query"],
-                "properties": {
-                    "query": { "type": "string", "minLength": 1 },
+                    "query": { "type": "string", "description": "Search query across memory, decisions, sessions, and ideas." },
+                    "project": { "type": "string", "description": "Project ID, slug, name, or workspace path." },
                     "scope": {
+                        "type": "string",
+                        "enum": ["auto", "project", "memory", "workflow"],
+                        "default": "auto"
+                    },
+                    "memory_scope": {
                         "type": "string",
                         "enum": ["all", "memory", "decisions", "sessions", "ideas"],
                         "default": "all"
                     },
-                    "project_id": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 }
                 }
             }
         }),
         json!({
-            "name": "get_workflow_brief",
-            "description": "Read-only advisor brief: workflow health score, next steps, pinned experiences, dominant model, and skill hints.",
+            "name": "wf_record",
+            "description": "Record an idea/inspiration, cross-client handoff summary, or build/test verification evidence.",
             "inputSchema": {
                 "type": "object",
-                "additionalProperties": false,
+                "required": ["kind"],
                 "properties": {
-                    "project_slug_or_path": { "type": "string" },
-                    "include_experiences": { "type": "boolean", "default": true },
-                    "include_skill_hints": { "type": "boolean", "default": true }
-                }
-            }
-        }),
-        json!({
-            "name": "workflow_list",
-            "description": "List all configured workflows (planner, subagents, execution rules, and bound projects), optionally filtered by project_id.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "project_id": { "type": "string" }
-                }
-            }
-        }),
-        json!({
-            "name": "workflow_get",
-            "description": "Get full workflow configuration (planner, subagents, execution rules, bound projects, and synced clients) by workflow_id.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["workflow_id"],
-                "properties": {
-                    "workflow_id": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "workflow_get_for_project",
-            "description": "Resolve workflows bound to a project by project_id, project_path, or project_slug_or_path, returning planner, subagent roles, and execution rules.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "project_id": { "type": "string", "minLength": 1 },
-                    "project_path": { "type": "string", "minLength": 1 },
-                    "project_slug_or_path": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "workflow_discover_clients",
-            "description": "Discover locally available AI clients (Antigravity, Codex, Claude Code, T3, custom) and their real available models from ECPA, Cockpit Tools, T3 manifest, and local configs.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {}
-            }
-        }),
-        json!({
-            "name": "workflow_verify",
-            "description": "Verify that a workflow configuration is genuinely ready on this machine (client detected, models present in live client catalog, single-client alignment, native agent files synced).",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["workflow_id"],
-                "properties": {
-                    "workflow_id": { "type": "string", "minLength": 1 }
-                }
-            }
-        }),
-        json!({
-            "name": "workflow_dispatch_subagent",
-            "description": "Execute a configured workflow subagent using its configured model, reasoning effort, and read-only/writable sandbox rules via local ECPA/provider API or client CLI.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["workflow_id", "task_prompt"],
-                "properties": {
-                    "workflow_id": { "type": "string", "minLength": 1 },
-                    "subagent_id": { "type": "string" },
-                    "subagent_name": { "type": "string" },
-                    "task_prompt": { "type": "string", "minLength": 1, "maxLength": 32000 },
-                    "working_dir": { "type": "string" },
-                    "mode": { "type": "string", "enum": ["auto", "api", "cli"] },
-                    "timeout_sec": { "type": "integer", "minimum": 5, "maximum": 300 }
-                }
-            }
-        }),
-        json!({
-            "name": "project_record_verification",
-            "description": "Record a per-commit build, unit test, lint, host test, or custom verification check (pass or fail) for a project.",
-            "inputSchema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["project_slug_or_path", "check_kind", "status"],
-                "properties": {
-                    "project_slug_or_path": { "type": "string", "minLength": 1 },
-                    "commit_sha": { "type": "string" },
+                    "kind": {
+                        "type": "string",
+                        "enum": ["idea", "handoff", "verification"]
+                    },
+                    "project": { "type": "string", "description": "Project ID, slug, name, or workspace path (ideas auto-match if omitted)." },
+                    "title": { "type": "string", "description": "Idea title (required for kind=idea unless derived from content)." },
+                    "content": { "type": "string", "description": "Idea details/notes." },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "client": { "type": "string", "description": "Client identifier for handoff (e.g. antigravity, codex, claude, t3)." },
+                    "summary": { "type": "string", "description": "Handoff or verification summary text." },
+                    "summary_lines": { "type": "array", "items": { "type": "string" }, "description": "3-5 concise handoff lines." },
+                    "next_action": { "type": "string" },
+                    "decision": { "type": "string" },
                     "branch": { "type": "string" },
-                    "check_kind": {
-                        "type": "string",
-                        "enum": ["build", "test", "lint", "host_test", "ci", "custom"]
-                    },
-                    "status": {
-                        "type": "string",
-                        "enum": ["pass", "fail", "running", "skipped"]
-                    },
+                    "commit_sha": { "type": "string" },
+                    "check_kind": { "type": "string", "enum": ["build", "test", "lint", "host_test", "ci", "custom"] },
+                    "status": { "type": "string", "enum": ["pass", "fail", "running", "skipped"] },
                     "label": { "type": "string" },
                     "command": { "type": "string" },
                     "exit_code": { "type": "integer" },
-                    "summary": { "type": "string" },
                     "log_excerpt": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "wf_workflow",
+            "description": "Route a task to the best workflow template/client, list or inspect workflows, verify client readiness, or dispatch a workflow subagent.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["action"],
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["route", "list", "get", "verify", "dispatch"]
+                    },
+                    "workflow_id": { "type": "string" },
+                    "project": { "type": "string", "description": "Project ID, slug, name, or workspace path." },
+                    "task": { "type": "string", "description": "Task description used for action=route or fallback task_prompt for action=dispatch." },
+                    "client": { "type": "string" },
+                    "subagent_id": { "type": "string" },
+                    "subagent_name": { "type": "string" },
+                    "task_prompt": { "type": "string" },
+                    "working_dir": { "type": "string" },
+                    "mode": { "type": "string", "enum": ["auto", "api", "cli"] },
+                    "timeout_sec": { "type": "integer", "minimum": 5, "maximum": 300 }
                 }
             }
         }),

@@ -30,6 +30,7 @@ import type {
   SimulateSkillTriggerResponse,
   SkillAuditItemDto,
   SkillAuditOverviewDto,
+  SkillRoutingMode,
   SkillUserReviewDto,
 } from '../../types/api';
 
@@ -43,7 +44,7 @@ export interface SkillAuditPanelProps {
   onNotice?: (msg: string) => void;
 }
 
-type SkillFilterKind = 'all' | 'core' | 'idle' | 'drift' | 'overlap';
+type SkillFilterKind = 'all' | 'core' | 'idle' | 'routed' | 'drift' | 'overlap';
 type SkillSortKey = 'score' | 'usage' | 'tokens' | 'stars';
 
 function safeNum(val: number | null | undefined, fallback = 0): number {
@@ -162,6 +163,9 @@ export function SkillAuditPanel({
   const [optimisticReviews, setOptimisticReviews] = useState<Record<string, SkillUserReviewDto>>(
     {},
   );
+  const [optimisticRouting, setOptimisticRouting] = useState<Record<string, SkillRoutingMode>>({});
+  const [routingBusySlug, setRoutingBusySlug] = useState<string | null>(null);
+  const [batchRoutingBusy, setBatchRoutingBusy] = useState(false);
 
   // Expandable lint warnings per skill slug
   const [expandedLintSlugs, setExpandedLintSlugs] = useState<Record<string, boolean>>({});
@@ -171,7 +175,6 @@ export function SkillAuditPanel({
   const cardsGridRef = useRef<HTMLDivElement | null>(null);
   const triggerSeqRef = useRef(createSeqGuard());
   const triggerAbortRef = useRef<AbortController | null>(null);
-  const triggerTimerRef = useRef<number | null>(null);
   const batchAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
 
@@ -200,9 +203,6 @@ export function SkillAuditPanel({
       seqGuard.invalidate();
       triggerAbortRef.current?.abort();
       batchAbortRef.current?.abort();
-      if (triggerTimerRef.current !== null) {
-        window.clearTimeout(triggerTimerRef.current);
-      }
     };
   }, []);
 
@@ -278,41 +278,35 @@ export function SkillAuditPanel({
     [],
   );
 
-  // Debounce trigger simulator (220ms)
+  // Clear previous result when prompt is emptied; simulation runs manually on click or Enter.
   useEffect(() => {
-    if (triggerTimerRef.current !== null) {
-      window.clearTimeout(triggerTimerRef.current);
-      triggerTimerRef.current = null;
-    }
-    const clean = triggerPrompt.trim();
-    if (!clean) {
+    if (!triggerPrompt.trim()) {
       triggerAbortRef.current?.abort();
       triggerSeqRef.current.invalidate();
       setTriggerResult(null);
       setTriggerBusy(false);
-      return;
     }
-    triggerTimerRef.current = window.setTimeout(() => {
-      triggerTimerRef.current = null;
-      void runTriggerSimulation(clean, triggerClient);
-    }, 220);
-
-    return () => {
-      if (triggerTimerRef.current !== null) {
-        window.clearTimeout(triggerTimerRef.current);
-        triggerTimerRef.current = null;
-      }
-    };
-  }, [runTriggerSimulation, triggerClient, triggerPrompt]);
+  }, [triggerPrompt]);
 
   const effectiveSkills = useMemo(() => {
     const raw = audit?.skills ?? [];
-    if (Object.keys(optimisticReviews).length === 0) return raw;
+    if (
+      Object.keys(optimisticReviews).length === 0 &&
+      Object.keys(optimisticRouting).length === 0
+    ) {
+      return raw;
+    }
     return raw.map((s) => {
-      const override = optimisticReviews[s.slug];
-      return override ? { ...s, user_review: override } : s;
+      const reviewOverride = optimisticReviews[s.slug];
+      const routingOverride = optimisticRouting[s.slug];
+      if (!reviewOverride && !routingOverride) return s;
+      return {
+        ...s,
+        ...(reviewOverride ? { user_review: reviewOverride } : {}),
+        ...(routingOverride ? { routing_mode: routingOverride } : {}),
+      };
     });
-  }, [audit?.skills, optimisticReviews]);
+  }, [audit?.skills, optimisticReviews, optimisticRouting]);
 
   const overlapSlugs = useMemo(() => {
     const set = new Set<string>();
@@ -331,19 +325,36 @@ export function SkillAuditPanel({
       .slice(0, 5);
   }, [audit, effectiveSkills]);
 
+  useEffect(() => {
+    setOptimisticRouting({});
+  }, [audit]);
+
   const filterCounts = useMemo(() => {
     let core = 0;
     let idle = 0;
+    let routed = 0;
     let drift = 0;
     let overlap = 0;
     for (const s of effectiveSkills) {
       if (s.usage.usage_tier === 'core') core += 1;
       if (s.usage.usage_tier === 'unused' || s.usage.usage_tier === 'dormant') idle += 1;
+      if ((s.routing_mode ?? 'pinned') === 'routed') routed += 1;
       if (s.lint.cross_client_drift) drift += 1;
       if (overlapSlugs.has(s.slug) || overlapSlugs.has(s.name)) overlap += 1;
     }
-    return { all: effectiveSkills.length, core, idle, drift, overlap };
+    return { all: effectiveSkills.length, core, idle, routed, drift, overlap };
   }, [effectiveSkills, overlapSlugs]);
+
+  const unusedWritableSlugs = useMemo(() => {
+    return effectiveSkills
+      .filter(
+        (s) =>
+          !s.readonly &&
+          (s.routing_mode ?? 'pinned') === 'pinned' &&
+          (s.usage.usage_tier === 'unused' || s.usage.usage_tier === 'dormant'),
+      )
+      .map((s) => s.slug);
+  }, [effectiveSkills]);
 
   const batchTargets = useMemo(() => {
     return effectiveSkills.filter((s) => Boolean(getKnownRepo(s)));
@@ -370,6 +381,7 @@ export function SkillAuditPanel({
         ) {
           return false;
         }
+        if (filterKind === 'routed' && (s.routing_mode ?? 'pinned') !== 'routed') return false;
         if (filterKind === 'drift' && !s.lint.cross_client_drift) return false;
         if (
           filterKind === 'overlap' &&
@@ -406,10 +418,6 @@ export function SkillAuditPanel({
 
   const handleSimulateTrigger = async (e: FormEvent) => {
     e.preventDefault();
-    if (triggerTimerRef.current !== null) {
-      window.clearTimeout(triggerTimerRef.current);
-      triggerTimerRef.current = null;
-    }
     await runTriggerSimulation(triggerPrompt, triggerClient);
   };
 
@@ -426,6 +434,54 @@ export function SkillAuditPanel({
     setActiveOverlapPair(null);
     setFilterKind('all');
     setFilterQ('');
+  };
+
+  const handleChangeRoutingMode = async (skill: SkillAuditItemDto, nextMode: SkillRoutingMode) => {
+    if ((skill.routing_mode ?? 'pinned') === nextMode) return;
+    setRoutingBusySlug(skill.slug);
+    setOptimisticRouting((prev) => ({ ...prev, [skill.slug]: nextMode }));
+    try {
+      await intelligenceApi.updateSkillRouting(skill.slug, nextMode);
+      const label =
+        nextMode === 'routed'
+          ? tx('按需托管', 'Routed')
+          : nextMode === 'disabled'
+            ? tx('已禁用', 'Disabled')
+            : tx('常驻', 'Pinned');
+      notify(tx(`${skill.name} 已设为「${label}」`, `${skill.name} set to ${label}`));
+      onRefresh();
+    } catch (err) {
+      setOptimisticRouting((prev) => {
+        const next = { ...prev };
+        delete next[skill.slug];
+        return next;
+      });
+      toast.error(err instanceof Error ? err.message : tx('更新托管策略失败', 'Failed to update routing'));
+    } finally {
+      setRoutingBusySlug(null);
+    }
+  };
+
+  const handleBatchOffloadUnused = async () => {
+    if (unusedWritableSlugs.length === 0) return;
+    setBatchRoutingBusy(true);
+    try {
+      const res = await intelligenceApi.batchUpdateSkillRouting(unusedWritableSlugs, 'routed');
+      notify(
+        tx(
+          `已将 ${res.updated.length} 个未用技能切换为按需托管`,
+          `Offloaded ${res.updated.length} unused skills to on-demand routing`,
+        ),
+      );
+      if (res.errors.length > 0) {
+        toast.warning(res.errors[0]);
+      }
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tx('批量托管失败', 'Batch offload failed'));
+    } finally {
+      setBatchRoutingBusy(false);
+    }
   };
 
   const handleRefreshReputation = async (skill: SkillAuditItemDto) => {
@@ -582,6 +638,11 @@ export function SkillAuditPanel({
               <span title={tx('长期未被调用的技能', 'Skills rarely or never triggered')}>
                 · {safeNum(audit.unused_skills)} {tx('长期未用', 'unused')}
               </span>
+              {safeNum(audit.routed_skills) > 0 && (
+                <span className="text-[#1D4ED8]">
+                  · {safeNum(audit.routed_skills)} {tx('按需托管', 'routed')}
+                </span>
+              )}
               {safeNum(audit.drift_count) > 0 && (
                 <span
                   title={tx('各 AI 客户端之间版本不一致或未全部安装', 'Inconsistent or missing across clients')}
@@ -591,6 +652,18 @@ export function SkillAuditPanel({
                 </span>
               )}
               <span>· ~{totalDescTokens} tok</span>
+              {safeNum(audit.saved_description_tokens) > 0 && (
+                <span
+                  data-testid="skill-saved-tokens-badge"
+                  title={tx('按需托管与禁用释放的常驻上下文估算', 'Estimated preload context tokens saved')}
+                  className="rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-semibold text-[#047857]"
+                >
+                  {tx(
+                    `已省 ~${safeNum(audit.saved_description_tokens)} tok`,
+                    `Saved ~${safeNum(audit.saved_description_tokens)} tok`,
+                  )}
+                </span>
+              )}
             </div>
           </div>
 
@@ -662,7 +735,7 @@ export function SkillAuditPanel({
               {tx('技能触发测试（模拟演练）', 'Trigger Simulator')}
             </h3>
             <div className="text-[11px] text-[#64748B]">
-              {tx('输入任务描述实时预览命中技能（自动防抖 220ms），不会实际执行', 'Live preview matching skills as you type without executing anything')}
+              {tx('输入任务描述后点击「模拟」或按 Enter 预览命中技能，不会实际执行', 'Enter a task and click Test (or press Enter) to preview matching skills without executing anything')}
             </div>
           </div>
           <form onSubmit={(e) => void handleSimulateTrigger(e)} className="flex flex-wrap gap-2">
@@ -672,9 +745,14 @@ export function SkillAuditPanel({
               aria-label={tx('模拟任务描述', 'Example task for the simulator')}
               value={triggerPrompt}
               onChange={(e) => setTriggerPrompt(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+                  e.preventDefault();
+                }
+              }}
               placeholder={tx(
-                '输入一句话任务，测试会命中哪个技能…',
-                'Test prompt against skills...',
+                '输入一句话任务，点击「模拟」测试会命中哪个技能…',
+                'Enter a task and click Test to check matching skills...',
               )}
               className="wf-input min-w-[min(100%,10rem)] flex-1"
             />
@@ -697,6 +775,20 @@ export function SkillAuditPanel({
 
           {triggerResult && (
             <div className="space-y-1.5" data-testid="skill-trigger-result">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <span
+                  data-testid="skill-trigger-engine-badge"
+                  className={`inline-flex items-center rounded-full border px-2 py-0.5 font-medium ${
+                    triggerResult.engine === 'gemini-decisions'
+                      ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D4ED8]'
+                      : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#475569]'
+                  }`}
+                >
+                  {triggerResult.engine === 'gemini-decisions'
+                    ? 'Gemini Decisions'
+                    : tx('本地匹配', 'Local Match')}
+                </span>
+              </div>
               {triggerResult.ambiguity_warning && (
                 <div className="rounded-lg bg-[#FEF3C7] px-2.5 py-1 text-[11.5px] text-[#92400E]">
                   {triggerResult.ambiguity_warning}
@@ -798,6 +890,7 @@ export function SkillAuditPanel({
                 ['all', tx('全部', 'All'), filterCounts.all],
                 ['core', tx('常用', 'Core'), filterCounts.core],
                 ['idle', tx('长期未用', 'Idle'), filterCounts.idle],
+                ['routed', tx('按需托管', 'Routed'), filterCounts.routed],
                 ['drift', tx('多端未同步', 'Drift'), filterCounts.drift],
                 ['overlap', tx('触发重叠', 'Overlap'), filterCounts.overlap],
               ] as [SkillFilterKind, string, number][]
@@ -858,20 +951,37 @@ export function SkillAuditPanel({
                 </Button>
               </>
             ) : (
-              <Button
-                size="xs"
-                variant="secondary"
-                data-testid="skill-batch-refresh-btn"
-                disabled={batchTargets.length === 0}
-                leadingIcon={<RefreshCw className="h-3 w-3" />}
-                onClick={() => void handleBatchRefresh()}
-                title={tx(
-                  `并发 2 刷新 ${batchTargets.length} 个已关联仓库的 Skill 口碑`,
-                  `Refresh ${batchTargets.length} skills with repos (concurrency 2)`,
-                )}
-              >
-                {tx('批量刷新', 'Batch Refresh')}
-              </Button>
+              <>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  data-testid="skill-batch-offload-btn"
+                  loading={batchRoutingBusy}
+                  disabled={unusedWritableSlugs.length === 0}
+                  onClick={() => void handleBatchOffloadUnused()}
+                  title={tx(
+                    `将 ${unusedWritableSlugs.length} 个未用可写技能切换为按需托管`,
+                    `Offload ${unusedWritableSlugs.length} unused writable skills to on-demand routing`,
+                  )}
+                >
+                  {tx('一键托管未用技能', 'Offload Unused')}
+                  {unusedWritableSlugs.length > 0 ? ` (${unusedWritableSlugs.length})` : ''}
+                </Button>
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  data-testid="skill-batch-refresh-btn"
+                  disabled={batchTargets.length === 0}
+                  leadingIcon={<RefreshCw className="h-3 w-3" />}
+                  onClick={() => void handleBatchRefresh()}
+                  title={tx(
+                    `并发 2 刷新 ${batchTargets.length} 个已关联仓库的 Skill 口碑`,
+                    `Refresh ${batchTargets.length} skills with repos (concurrency 2)`,
+                  )}
+                >
+                  {tx('批量刷新', 'Batch Refresh')}
+                </Button>
+              </>
             )}
           </div>
         </div>
@@ -963,6 +1073,16 @@ export function SkillAuditPanel({
                         >
                           {tb.text}
                         </span>
+                        {(s.routing_mode ?? 'pinned') === 'routed' && (
+                          <span className="rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[10.5px] font-semibold text-[#1D4ED8]">
+                            {tx('按需托管', 'Routed')}
+                          </span>
+                        )}
+                        {(s.routing_mode ?? 'pinned') === 'disabled' && (
+                          <span className="rounded-full border border-[#E2E8F0] bg-[#F1F5F9] px-2 py-0.5 text-[10.5px] font-medium text-[#64748B]">
+                            {tx('已禁用', 'Disabled')}
+                          </span>
+                        )}
                         {s.lint.cross_client_drift && (
                           <span
                             title={
@@ -1216,6 +1336,51 @@ export function SkillAuditPanel({
 
                   {/* Card Actions */}
                   <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {!s.readonly ? (
+                      <div
+                        role="group"
+                        aria-label={tx(`${s.name} 托管模式`, `${s.name} routing mode`)}
+                        className="inline-flex items-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 text-[11px]"
+                      >
+                        {(
+                          [
+                            ['pinned', tx('常驻', 'Pinned')],
+                            ['routed', tx('按需托管', 'Routed')],
+                            ['disabled', tx('禁用', 'Disabled')],
+                          ] as [SkillRoutingMode, string][]
+                        ).map(([modeKey, modeLabel]) => {
+                          const active = (s.routing_mode ?? 'pinned') === modeKey;
+                          return (
+                            <button
+                              key={modeKey}
+                              type="button"
+                              disabled={routingBusySlug === s.slug || Boolean(batchProgress)}
+                              aria-pressed={active}
+                              data-testid={`skill-routing-${s.slug}-${modeKey}`}
+                              onClick={() => void handleChangeRoutingMode(s, modeKey)}
+                              className={`cursor-pointer rounded-md px-2 py-0.5 font-medium transition-colors disabled:opacity-50 ${
+                                active
+                                  ? modeKey === 'routed'
+                                    ? 'bg-[#2563EB] text-white'
+                                    : modeKey === 'disabled'
+                                      ? 'bg-[#475569] text-white'
+                                      : 'bg-white text-[#0F172A] shadow-xs'
+                                  : 'text-[#64748B] hover:text-[#0F172A]'
+                              }`}
+                            >
+                              {modeLabel}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span
+                        title={tx('只读系统或插件技能不可移出客户端目录', 'Read-only built-in/plugin skill')}
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[10.5px] text-[#64748B]"
+                      >
+                        {tx('系统只读', 'Read-only')}
+                      </span>
+                    )}
                     <Button
                       size="xs"
                       variant="secondary"

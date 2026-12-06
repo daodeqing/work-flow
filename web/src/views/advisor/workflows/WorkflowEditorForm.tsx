@@ -333,6 +333,49 @@ export function WorkflowEditorForm({
     };
   }, [draft.execution_rules]);
 
+  const canClearEditor = Boolean(
+    draft.name.trim() ||
+      draft.description.trim() ||
+      draft.planner.responsibility.trim() ||
+      draft.subagents.length > 0 ||
+      draft.execution_rules.trim(),
+  );
+
+  const handleClearEditor = () => {
+    if (!canClearEditor) return;
+    const prevSnapshot: WorkflowDraft = {
+      ...draft,
+      planner: { ...draft.planner },
+      subagents: draft.subagents.map((s) => ({ ...s })),
+      bound_project_ids: [...draft.bound_project_ids],
+      synced_clients: [...draft.synced_clients],
+    };
+    const prevExpanded = new Set(expandedSubagents);
+    onChangeDraft((prev) => ({
+      ...prev,
+      name: '',
+      description: '',
+      planner: {
+        ...prev.planner,
+        responsibility: '',
+      },
+      subagents: [],
+      execution_rules: '',
+    }));
+    onClearNameError();
+    setExpandedSubagents(new Set());
+    toast(tx('已清空当前工作流表单', 'Cleared workflow editor'), {
+      duration: 5000,
+      action: {
+        label: tx('撤销', 'Undo'),
+        onClick: () => {
+          onChangeDraft(() => prevSnapshot);
+          setExpandedSubagents(prevExpanded);
+        },
+      },
+    });
+  };
+
   return (
     <div className="surface-card rounded-2xl border border-[#E3E8F0] p-3.5 space-y-3 min-w-0">
       {/* Header Action Bar */}
@@ -455,6 +498,20 @@ export function WorkflowEditorForm({
               </div>
             )}
           </div>
+          <Button
+            size="xs"
+            variant="ghost"
+            data-testid="workflow-clear-editor-btn"
+            disabled={!canClearEditor}
+            leadingIcon={<RotateCcw className="h-3.5 w-3.5" />}
+            onClick={handleClearEditor}
+            title={tx(
+              '清空名称、简述、规划者职责、子代理和执行规则（保留主控客户端）',
+              'Clear name, summary, planner prompt, subagents, and rules (keeps lead client)',
+            )}
+          >
+            {tx('清空', 'Clear')}
+          </Button>
           <Button
             size="xs"
             variant="primary"

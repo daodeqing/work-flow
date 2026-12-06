@@ -202,6 +202,7 @@ pub fn api_v1_router() -> Router<AppState> {
             "/settings",
             get(settings::get_settings).put(settings::update_settings),
         )
+        .route("/decisions/test", post(settings::test_decisions_connection))
         .route("/relay/sync-now", post(settings::relay_sync_now))
         // Read-Only Usage & Token Statistics (R3)
         .route("/usage/summary", get(usage::get_usage_summary))
@@ -253,6 +254,19 @@ pub fn api_v1_router() -> Router<AppState> {
         .route(
             "/internal/mcp/project_record_verification",
             post(mcp_http::internal_record_verification),
+        )
+        .route("/internal/mcp/wf_skill", post(mcp_http::internal_wf_skill))
+        .route(
+            "/internal/mcp/wf_context",
+            post(mcp_http::internal_wf_context),
+        )
+        .route(
+            "/internal/mcp/wf_record",
+            post(mcp_http::internal_wf_record),
+        )
+        .route(
+            "/internal/mcp/wf_workflow",
+            post(mcp_http::internal_wf_workflow),
         )
         // Multi-Workflow Orchestration & Custom Models/Clients Registry
         .route(
@@ -360,6 +374,14 @@ pub fn api_v1_router() -> Router<AppState> {
         .route(
             "/intelligence/skills/{slug}/review",
             axum::routing::put(intelligence::upsert_skill_review),
+        )
+        .route(
+            "/intelligence/skills/{slug}/routing",
+            axum::routing::put(intelligence::update_skill_routing),
+        )
+        .route(
+            "/intelligence/skills/routing/batch",
+            post(intelligence::batch_update_skill_routing),
         )
         .route(
             "/intelligence/skills/simulate-trigger",

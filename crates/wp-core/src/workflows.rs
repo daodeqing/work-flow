@@ -1604,11 +1604,11 @@ pub fn build_workflow_launch_prompt(
         lines.push("- 当前目标客户端为 T3（纯文本/网页对话模式，无本地 MCP）：请直接严格遵循上述工作流规则执行；任务完成后请输出 3–5 条交接摘要，方便复制回 Work Flow。".to_string());
     } else {
         lines.push(format!(
-            "- 启动后可调用 MCP 工具 `workflow_get_for_project`（`project_id: \"{}\"`）和 `get_project_context`（`project_slug_or_path: \"{}\"`）获取最新上下文。",
-            project.id, project.slug
+            "- 启动后可调用 MCP 工具 `wf_context`（`project: \"{}\"`）获取最新上下文与绑定工作流，需要专精或按需托管技能时调用 `wf_skill(task: \"...\")`。",
+            project.slug
         ));
         lines.push(format!(
-            "- 阶段交付或收尾时，请调用 `handoff_update`（`project_slug_or_path: \"{}\"`，`client_source: \"{}\"`）回写进展与下一步计划。",
+            "- 阶段交付或收尾时，请调用 `wf_record`（`kind: \"handoff\"`，`project: \"{}\"`，`client: \"{}\"`）回写进展与下一步计划。",
             project.slug, handoff_client
         ));
     }

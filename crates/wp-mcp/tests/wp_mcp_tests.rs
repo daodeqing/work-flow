@@ -236,20 +236,7 @@ fn wp_mcp_stdio_protocol_and_offline_wal_fallback_subsecond() {
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
         names,
-        vec![
-            "capture_idea",
-            "get_project_context",
-            "handoff_update",
-            "search_memory",
-            "get_workflow_brief",
-            "workflow_list",
-            "workflow_get",
-            "workflow_get_for_project",
-            "workflow_discover_clients",
-            "workflow_verify",
-            "workflow_dispatch_subagent",
-            "project_record_verification"
-        ]
+        vec!["wf_skill", "wf_context", "wf_record", "wf_workflow",]
     );
 
     // id 4: capture_idea
@@ -691,17 +678,15 @@ fn wp_mcp_workflow_3_tools_and_custom_handoff_offline_wal() {
         spawn_wp_mcp_and_communicate(&data_dir, &closed_hub_url, &requests_phase1, &[]);
     assert_eq!(resps1.len(), 7);
 
-    // tools/list has no enum restriction on handoff_update.client_source and exposes new workflow tools
+    // tools/list exposes only the 4 slim domain tools with unconstrained wf_record.client
     let tools = resps1[1]["result"]["tools"].as_array().unwrap();
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(tool_names.contains(&"workflow_discover_clients"));
-    assert!(tool_names.contains(&"workflow_verify"));
-    assert!(tool_names.contains(&"workflow_dispatch_subagent"));
-    let hu_schema = tools
-        .iter()
-        .find(|t| t["name"] == "handoff_update")
-        .unwrap();
-    assert!(hu_schema["inputSchema"]["properties"]["client_source"]
+    assert_eq!(
+        tool_names,
+        vec!["wf_skill", "wf_context", "wf_record", "wf_workflow"]
+    );
+    let rec_schema = tools.iter().find(|t| t["name"] == "wf_record").unwrap();
+    assert!(rec_schema["inputSchema"]["properties"]["client"]
         .get("enum")
         .is_none());
 

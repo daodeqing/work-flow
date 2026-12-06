@@ -10,6 +10,7 @@ use wp_core::dto::intelligence::WorkflowHabitsDto;
 use wp_core::{WpCore, WpResult};
 
 use crate::cli::is_truthy_env;
+use crate::decisions_client::DecisionsHttpClient;
 use crate::error::ApiError;
 use crate::github_client::GitHubHttpClient;
 use crate::relay_client::RelayHttpClient;
@@ -65,6 +66,7 @@ pub struct AppState {
     pub gh_cli_probe_cache: Arc<Mutex<Option<GhCliProbeCacheEntry>>>,
     pub habits_cache: Arc<Mutex<HashMap<Option<u32>, HabitsCacheEntry>>>,
     pub relay_client: RelayHttpClient,
+    pub decisions_client: DecisionsHttpClient,
     pub relay_sync_lock: Arc<AsyncMutex<()>>,
     pub relay_configured_tx: watch::Sender<bool>,
     pub watcher: Arc<WatcherController>,
@@ -89,6 +91,7 @@ impl AppState {
             gh_cli_probe_cache: Arc::new(Mutex::new(None)),
             habits_cache: Arc::new(Mutex::new(HashMap::new())),
             relay_client: RelayHttpClient::new(),
+            decisions_client: DecisionsHttpClient::new(),
             relay_sync_lock: Arc::new(AsyncMutex::new(())),
             relay_configured_tx,
             watcher: Arc::new(WatcherController::new(watcher_enabled)),

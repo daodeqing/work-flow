@@ -348,13 +348,20 @@ Panel {
   function submitQuickIdea() {
     var content = ideaDraft.trim()
     if (!content) return
-    httpJson("POST", "/api/v1/ideas", { content: content, tags: [] }, function(err) {
+    httpJson("POST", "/api/v1/ideas", { content: content, auto_match_project: true, tags: [] }, function(err, res) {
       if (err) {
         showFeedback(strings.t("feedback.ideaFailed").arg(err), true)
         return
       }
       ideaDraft = ""
-      showFeedback(strings.t("feedback.ideaSaved"), false)
+      var matchedName = (res && typeof res.project_name === "string" && res.project_name.trim().length > 0)
+        ? res.project_name.trim()
+        : ""
+      if (matchedName) {
+        showFeedback(strings.t("feedback.ideaMatched").arg(matchedName), false)
+      } else {
+        showFeedback(strings.t("feedback.ideaSaved"), false)
+      }
     })
   }
 

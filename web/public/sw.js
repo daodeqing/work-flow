@@ -1,4 +1,4 @@
-const CACHE_NAME = 'work-platform-shell-v4';
+const CACHE_NAME = 'work-platform-shell-v5';
 const SHELL_ASSETS = ['/manifest.webmanifest', '/icon.svg', '/icon-maskable.svg', '/apple-touch-icon.png'];
 
 function isTauriOrigin(loc) {

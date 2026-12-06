@@ -1,7 +1,10 @@
 use axum::extract::State;
 use axum::Json;
 use wp_core::dto::common::HubEvent;
-use wp_core::dto::relay::{AppSettingsDto, RelaySyncResultDto, UpdateSettingsRequest};
+use wp_core::dto::relay::{
+    AppSettingsDto, RelaySyncResultDto, TestDecisionsRequest, TestDecisionsResponse,
+    UpdateSettingsRequest,
+};
 
 use crate::error::{ApiError, AppJson, OptionalJson};
 use crate::state::AppState;
@@ -28,6 +31,54 @@ pub async fn relay_sync_now(
 ) -> Result<Json<RelaySyncResultDto>, ApiError> {
     let result = execute_relay_sync(&state).await?;
     Ok(Json(result))
+}
+
+pub async fn test_decisions_connection(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<TestDecisionsRequest>,
+) -> Result<Json<TestDecisionsResponse>, ApiError> {
+    let (saved_url, saved_model, saved_key) = state
+        .run_core(|core| core.effective_decisions_config())
+        .await?;
+
+    let api_url = req
+        .api_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or(saved_url);
+    let model = req
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or(saved_model);
+    let api_key = req
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .or(saved_key);
+
+    let Some(key) = api_key else {
+        return Ok(Json(TestDecisionsResponse {
+            ok: false,
+            endpoint: api_url,
+            model,
+            latency_ms: 0,
+            noul_score: None,
+            error: Some("Decisions API key is not configured".to_string()),
+        }));
+    };
+
+    let resp = state
+        .decisions_client
+        .test_connection(&api_url, &model, &key)
+        .await;
+    Ok(Json(resp))
 }
 
 pub async fn execute_relay_sync(state: &AppState) -> Result<RelaySyncResultDto, ApiError> {

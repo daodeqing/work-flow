@@ -126,6 +126,49 @@ impl McpBridge {
         )
     }
 
+    pub fn execute_wf_skill(&mut self, input: wp_core::dto::mcp::WfSkillInput) -> ToolCallOutcome {
+        self.dispatch_tool("wf_skill", input, |core, req| core.mcp_wf_skill_local(req))
+    }
+
+    pub fn execute_wf_context(
+        &mut self,
+        input: wp_core::dto::mcp::WfContextInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("wf_context", input, |core, req| core.mcp_wf_context(req))
+    }
+
+    pub fn execute_wf_record(
+        &mut self,
+        input: wp_core::dto::mcp::WfRecordInput,
+    ) -> ToolCallOutcome {
+        self.dispatch_tool("wf_record", input, |core, req| {
+            core.mcp_wf_record(req, None)
+        })
+    }
+
+    pub fn execute_wf_workflow(
+        &mut self,
+        input: wp_core::dto::mcp::WfWorkflowInput,
+    ) -> ToolCallOutcome {
+        let action = input.action.trim().to_ascii_lowercase();
+        match action.as_str() {
+            "verify" => {
+                self.dispatch_hub_only("wf_workflow", &input, std::time::Duration::from_secs(25))
+            }
+            "dispatch" => {
+                let timeout_secs = input.timeout_sec.unwrap_or(90).clamp(5, 300) + 15;
+                self.dispatch_hub_only(
+                    "wf_workflow",
+                    &input,
+                    std::time::Duration::from_secs(timeout_secs),
+                )
+            }
+            _ => self.dispatch_tool("wf_workflow", input, |core, req| {
+                core.mcp_wf_workflow_sync(req)
+            }),
+        }
+    }
+
     fn dispatch_hub_only<Req: Serialize>(
         &self,
         tool_name: &str,
@@ -148,7 +191,9 @@ impl McpBridge {
                     )),
                 }
             }
-            Ok(resp) => ToolCallOutcome::ToolError(extract_hub_error_message(resp.status, &resp.body)),
+            Ok(resp) => {
+                ToolCallOutcome::ToolError(extract_hub_error_message(resp.status, &resp.body))
+            }
             Err(err) => ToolCallOutcome::ToolError(format!(
                 "{tool_name} requires wp-hub daemon running ({err})"
             )),

@@ -268,6 +268,30 @@ export interface SkillUsageTelemetryDto {
   usage_tier: 'core' | 'active' | 'dormant' | 'unused' | string;
 }
 
+export type SkillRoutingMode = 'pinned' | 'routed' | 'disabled';
+
+export interface SkillRoutingPolicyDto {
+  slug: string;
+  mode: SkillRoutingMode;
+  source_path: string;
+  detached_count: number;
+  updated_at: string;
+}
+
+export interface UpdateSkillRoutingRequest {
+  mode: SkillRoutingMode;
+}
+
+export interface BatchUpdateSkillRoutingRequest {
+  slugs: string[];
+  mode: SkillRoutingMode;
+}
+
+export interface BatchUpdateSkillRoutingResponse {
+  updated: SkillRoutingPolicyDto[];
+  errors: string[];
+}
+
 export interface SkillAuditItemDto {
   slug: string;
   name: string;
@@ -276,6 +300,7 @@ export interface SkillAuditItemDto {
   readonly: boolean;
   source_url: string | null;
   source_repo: string | null;
+  routing_mode?: SkillRoutingMode;
   grade: 'S' | 'A' | 'B' | 'C' | 'D' | string;
   composite_score: number;
   lint: SkillStaticLintDto;
@@ -297,6 +322,9 @@ export interface SkillAuditOverviewDto {
   core_skills: number;
   unused_skills: number;
   total_description_tokens: number;
+  routed_skills?: number;
+  disabled_skills?: number;
+  saved_description_tokens?: number;
   drift_count: number;
   overlap_pairs: SkillOverlapPairDto[];
   skills: SkillAuditItemDto[];
@@ -326,6 +354,7 @@ export interface SimulateSkillTriggerResponse {
   prompt: string;
   matches: SkillTriggerMatchDto[];
   ambiguity_warning: string | null;
+  engine?: string | null;
 }
 
 // ---------------------------------------------------------------------------

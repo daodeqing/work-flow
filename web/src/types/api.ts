@@ -65,6 +65,7 @@ export interface CreateIdeaRequest {
   tags?: string[];
   project_hint?: string;
   project_id?: string | null;
+  auto_match_project?: boolean;
   source?: string;
   source_device?: string;
 }
@@ -76,6 +77,7 @@ export interface UpdateIdeaRequest {
   tags?: string[];
   project_hint?: string;
   project_id?: string | null;
+  auto_match_project?: boolean;
   status?: IdeaStatus;
 }
 
@@ -738,6 +740,10 @@ export interface AppSettingsDto {
   relay_token_configured: boolean;
   t3_export_dir: string | null;
   github_oauth_client_id?: string | null;
+  decisions_api_url?: string | null;
+  decisions_model?: string | null;
+  decisions_api_key_configured?: boolean;
+  decisions_api_key_masked?: string | null;
 }
 
 export interface UpdateSettingsRequest {
@@ -745,6 +751,24 @@ export interface UpdateSettingsRequest {
   relay_url?: string;
   t3_export_dir?: string;
   github_oauth_client_id?: string;
+  decisions_api_url?: string;
+  decisions_model?: string;
+  decisions_api_key?: string;
+}
+
+export interface TestDecisionsRequest {
+  api_url?: string;
+  model?: string;
+  api_key?: string;
+}
+
+export interface TestDecisionsResponse {
+  ok: boolean;
+  endpoint: string;
+  model: string;
+  latency_ms: number;
+  noul_score: number | null;
+  error: string | null;
 }
 
 export interface WatcherStatusDto {

@@ -772,7 +772,7 @@ fn render_workflow_rules_body(
 
     lines.push(String::new());
     lines.push("### MCP 工作流工具".to_string());
-    lines.push("- 开始项目工作前可调用 `workflow_get_for_project` 或 `workflow_get` 读取完整分工与验收规范；交付收尾调用 `handoff_update`。".to_string());
+    lines.push("- 开始项目工作前可调用 `wf_workflow(action=\"get\", project=...)` 读取完整分工与验收规范，需要专精技能时调用 `wf_skill(task=...)`；交付收尾调用 `wf_record(kind=\"handoff\", ...)`。".to_string());
 
     lines.join("\n")
 }
@@ -872,7 +872,7 @@ fn render_unified_workflow_command(
     }
 
     lines.push("## 第一步：优先通过 Work Flow MCP 获取最新工作流".to_string());
-    lines.push("1. 如果当前客户端已连接 Work Flow MCP，请先调用 `workflow_get_for_project`（传入当前工作区路径 `project_path` 或项目 slug）查询当前项目绑定的工作流；若需要查看全部工作流，调用 `workflow_list`。".to_string());
+    lines.push("1. 如果当前客户端已连接 Work Flow MCP，请先调用 `wf_workflow(action=\"get\", project=...)`（传入当前工作区路径或项目 slug）查询当前项目绑定的工作流；若需智能路由或查看全部工作流，调用 `wf_workflow(action=\"route\"|\"list\")`；需要按需托管技能时调用 `wf_skill(task=...)`。".to_string());
     lines.push("2. 如果当前项目绑定了多个工作流，且用户没有在提示词中指定具体工作流：先清晰列出所有已绑定工作流的名称、对应快捷命令（`/wf-...`）和简短说明，向用户确认要使用哪一个后再开始执行；如果用户已点名某个工作流，则直接匹配执行。".to_string());
     lines.push(
         "3. 如果当前项目只绑定了 1 个工作流，或仅返回默认工作流，直接采用该工作流。".to_string(),
@@ -909,7 +909,7 @@ fn render_unified_workflow_command(
     lines.push("## 第三步：严格按工作流分工与验收规则执行".to_string());
     lines.push("1. **规划者（主控）统筹**：先拆解任务、明确验收标准与变更范围，再按工作流定义的顺序协调各子代理。".to_string());
     lines.push("2. **可写实施与只读复核分离**：标明「只读检查」的子代理严禁修改代码，仅以独立视角审计问题；发现问题退回可写实施者修复并再次复核。".to_string());
-    lines.push("3. **真实证据验证与交付**：交付前必须实际运行构建与测试命令并附上真实结果，严禁臆测通过；任务完成后若 MCP 可用，调用 `handoff_update` 回写项目交接摘要。".to_string());
+    lines.push("3. **真实证据验证与交付**：交付前必须实际运行构建与测试命令并附上真实结果，严禁臆测通过；任务完成后若 MCP 可用，调用 `wf_record(kind=\"handoff\", ...)` 回写项目交接摘要。".to_string());
     lines.push(String::new());
 
     lines.join("\n")
@@ -976,7 +976,7 @@ fn render_single_workflow_command(
 
     lines.push("## 启动前同步最新配置（推荐）".to_string());
     lines.push(format!(
-        "1. 若当前客户端已连接 Work Flow MCP，请先调用 `workflow_get(workflow_id: \"{}\")` 获取本工作流的最新配置；同时可按当前工作区调用 `get_project_context` 读取项目上下文。",
+        "1. 若当前客户端已连接 Work Flow MCP，请先调用 `wf_workflow(action: \"get\", workflow_id: \"{}\")` 获取本工作流的最新配置；同时可按当前工作区调用 `wf_context(project: ...)` 读取项目上下文与记忆，需要按需加载技能时调用 `wf_skill(task: ...)`。",
         wf.id
     ));
     lines.push("2. 若 MCP 不可用，直接严格遵循下方已同步的完整工作流快照执行。".to_string());
@@ -1050,14 +1050,17 @@ fn render_single_workflow_command(
         "- 严格遵守规划者统筹、可写实施与只读复核分离原则；所有只读检查子代理严禁直接改动代码。"
             .to_string(),
     );
-    lines.push("- 可优先使用已同步的客户端原生子代理配置，或在 MCP 可用时先调用 `workflow_verify` 校验环境，再按步骤调用 `workflow_dispatch_subagent` 调度真实模型子代理。".to_string());
-    lines.push("- 交付前必须附上实际运行的构建/测试命令及真实输出；完成后如 MCP 可用，调用 `handoff_update` 回写进展。".to_string());
+    lines.push("- 可优先使用已同步的客户端原生子代理配置，或在 MCP 可用时先调用 `wf_workflow(action=\"verify\", workflow_id=...)` 校验环境，再按步骤调用 `wf_workflow(action=\"dispatch\", ...)` 调度真实模型子代理；需要按需技能规范时调用 `wf_skill(task=...)`。".to_string());
+    lines.push("- 交付前必须附上实际运行的构建/测试命令及真实输出；完成后如 MCP 可用，调用 `wf_record(kind=\"handoff\", ...)` 回写进展。".to_string());
     lines.push(String::new());
 
     lines.join("\n")
 }
 
-fn subagent_native_name(wf: &WorkflowConfig, sub: &crate::dto::workflows::WorkflowSubagentConfig) -> String {
+fn subagent_native_name(
+    wf: &WorkflowConfig,
+    sub: &crate::dto::workflows::WorkflowSubagentConfig,
+) -> String {
     format!("{}--step-{}", wf.command_slug, sub.sort_order)
 }
 
@@ -1128,7 +1131,10 @@ fn build_codex_native_agents(codex_home: &Path, wf: &WorkflowConfig) -> Vec<Nati
                 instr.push_str(wf.execution_rules.trim());
                 instr.push('\n');
             }
-            tbl.insert("developer_instructions".to_string(), toml::Value::String(instr));
+            tbl.insert(
+                "developer_instructions".to_string(),
+                toml::Value::String(instr),
+            );
             let content = toml::to_string_pretty(&toml::Value::Table(tbl)).unwrap_or_default();
             NativeAgentTargetSpec {
                 target_path: agents_dir.join(format!("{agent_name}.toml")),
@@ -1138,7 +1144,10 @@ fn build_codex_native_agents(codex_home: &Path, wf: &WorkflowConfig) -> Vec<Nati
         .collect()
 }
 
-fn build_claude_native_agents(claude_home: &Path, wf: &WorkflowConfig) -> Vec<NativeAgentTargetSpec> {
+fn build_claude_native_agents(
+    claude_home: &Path,
+    wf: &WorkflowConfig,
+) -> Vec<NativeAgentTargetSpec> {
     let agents_dir = claude_home.join("agents");
     wf.subagents
         .iter()
@@ -1199,7 +1208,8 @@ fn resolve_t3_model_target(
     if use_system_defaults {
         if let Some(home) = system_home_dir() {
             let userdata = home.join(".t3").join("userdata");
-            if let Ok(manifest_raw) = std::fs::read_to_string(userdata.join("model-manifest.json")) {
+            if let Ok(manifest_raw) = std::fs::read_to_string(userdata.join("model-manifest.json"))
+            {
                 if let Ok(manifest_val) = serde_json::from_str::<serde_json::Value>(&manifest_raw) {
                     if let Some(providers) = manifest_val
                         .get("manifest")
@@ -1213,7 +1223,8 @@ fn resolve_t3_model_target(
                                 .is_some_and(|arr| {
                                     arr.iter().any(|item| {
                                         item.get("id").and_then(|v| v.as_str()) == Some(clean_model)
-                                            || item.get("slug").and_then(|v| v.as_str()) == Some(clean_model)
+                                            || item.get("slug").and_then(|v| v.as_str())
+                                                == Some(clean_model)
                                             || item.as_str() == Some(clean_model)
                                     })
                                 });
@@ -1233,10 +1244,8 @@ fn resolve_t3_model_target(
                         .and_then(|v| v.as_object())
                     {
                         for (inst_id, cfg) in instances {
-                            let enabled = cfg
-                                .get("enabled")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(true);
+                            let enabled =
+                                cfg.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
                             let drv = cfg.get("driver").and_then(|v| v.as_str()).unwrap_or("");
                             if enabled && drv == driver_kind {
                                 provider_instance_id = inst_id.clone();
@@ -1275,11 +1284,8 @@ fn build_t3_native_workflows(
         .subagents
         .iter()
         .map(|sub| {
-            let target = resolve_t3_model_target(
-                use_system_defaults,
-                &sub.model_id,
-                &sub.reasoning_effort,
-            );
+            let target =
+                resolve_t3_model_target(use_system_defaults, &sub.model_id, &sub.reasoning_effort);
             serde_json::json!({
                 "id": sub.id,
                 "sortOrder": sub.sort_order,
@@ -1322,11 +1328,8 @@ fn build_antigravity_native_workflows(
     wf: &WorkflowConfig,
     project_slug_map: &HashMap<String, String>,
 ) -> Vec<NativeAgentTargetSpec> {
-    let mut base = render_single_workflow_command(
-        wf,
-        project_slug_map,
-        SlashCommandFormat::SkillMarkdown,
-    );
+    let mut base =
+        render_single_workflow_command(wf, project_slug_map, SlashCommandFormat::SkillMarkdown);
     if !wf.subagents.is_empty() {
         base.push_str("\n## Antigravity 原生子代理与模型调度指引\n");
         for sub in &wf.subagents {
@@ -1336,7 +1339,7 @@ fn build_antigravity_native_workflows(
                 sub.model_id.trim().to_string()
             };
             base.push_str(&format!(
-                "- **{}** (`{}`): `define_subagent` 设置 `EnableWriteTools: {}`；若需指定模型 `{}` 或跨 ECPA/Cockpit 执行，优先调用 MCP 工具 `workflow_dispatch_subagent(workflow_id: \"{}\", subagent_id: \"{}\", task_prompt: \"...\")`。\n",
+                "- **{}** (`{}`): `define_subagent` 设置 `EnableWriteTools: {}`；若需指定模型 `{}` 或跨 ECPA/Cockpit 执行，优先调用 MCP 工具 `wf_workflow(action: \"dispatch\", workflow_id: \"{}\", subagent_id: \"{}\", task_prompt: \"...\")`。\n",
                 sub.name,
                 sub.id,
                 if sub.is_readonly { "false" } else { "true" },
@@ -1417,6 +1420,13 @@ fn build_claude_slash_specs(
     specs
 }
 
+type ClientTargetSpecs = (
+    Vec<RuleTargetSpec>,
+    Option<McpTargetSpec>,
+    Vec<SlashCommandTargetSpec>,
+    Vec<NativeAgentTargetSpec>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn resolve_client_targets(
     conn: &Connection,
@@ -1428,12 +1438,7 @@ fn resolve_client_targets(
     all_workflows: &[WorkflowConfig],
     project_slug_map: &HashMap<String, String>,
     register_mcp: bool,
-) -> WpResult<(
-    Vec<RuleTargetSpec>,
-    Option<McpTargetSpec>,
-    Vec<SlashCommandTargetSpec>,
-    Vec<NativeAgentTargetSpec>,
-)> {
+) -> WpResult<ClientTargetSpecs> {
     let lower = client_id.trim().to_ascii_lowercase();
     match lower.as_str() {
         "antigravity" => {
@@ -1466,7 +1471,8 @@ fn resolve_client_targets(
                 all_workflows,
                 project_slug_map,
             );
-            let native_agents = build_antigravity_native_workflows(gemini_root, wf, project_slug_map);
+            let native_agents =
+                build_antigravity_native_workflows(gemini_root, wf, project_slug_map);
             Ok((rules, mcp, slash_specs, native_agents))
         }
         "codex" => {
@@ -1530,8 +1536,7 @@ fn resolve_client_targets(
             }];
             let slash_specs =
                 build_skill_slash_specs(&t3_root.join("skills"), all_workflows, project_slug_map);
-            let native_agents =
-                build_t3_native_workflows(&t3_root, roots.use_system_defaults, wf);
+            let native_agents = build_t3_native_workflows(&t3_root, roots.use_system_defaults, wf);
             Ok((rules, None, slash_specs, native_agents))
         }
         "cindy" => {
