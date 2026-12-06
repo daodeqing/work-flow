@@ -524,7 +524,7 @@ Panel {
     bar: root.bar
     owner: root
     open: root.opened
-    contentWidth: Style.space(740)
+    contentWidth: Style.space(760)
     contentHeight: Math.min(Style.space(620), popupBody.implicitHeight + Style.spacing.popupPadding * 2)
 
     ColumnLayout {
@@ -647,7 +647,11 @@ Panel {
         readonly property int headerH: 28
         readonly property int leftColW: 146
         readonly property int rightColW: 194
-        readonly property int midColW: Math.max(220, width - sideMargin * 2 - leftColW - rightColW - 76)
+        readonly property int channelGap: 44
+        readonly property int leftColX: sideMargin
+        readonly property int midColX: sideMargin + leftColW + channelGap
+        readonly property int rightColX: Math.round(width - sideMargin - rightColW)
+        readonly property int midColW: Math.round(Math.max(220, width - sideMargin * 2 - leftColW - rightColW - channelGap * 2))
         readonly property int clientH: 36
         readonly property int clientGap: 8
         readonly property int projH: 54
@@ -710,7 +714,7 @@ Panel {
           }
 
           Text {
-            x: Math.round((parent.width - flowMapBox.midColW) / 2)
+            x: flowMapBox.midColX - flowMapBox.sideMargin
             width: flowMapBox.midColW
             height: parent.height
             verticalAlignment: Text.AlignVCenter
@@ -722,7 +726,7 @@ Panel {
           }
 
           Text {
-            x: parent.width - flowMapBox.rightColW
+            x: flowMapBox.rightColX - flowMapBox.sideMargin
             width: flowMapBox.rightColW
             height: parent.height
             verticalAlignment: Text.AlignVCenter
@@ -767,11 +771,10 @@ Panel {
               outputY[outputs[oi].id] = flowMapBox.colNodeCenterY(outputs.length, oi, flowMapBox.outH, flowMapBox.outGap)
             }
 
-            var midX = Math.round((width - flowMapBox.midColW) / 2)
-            var clientOutX = flowMapBox.sideMargin + flowMapBox.leftColW + 4
-            var projInX = midX - 4
-            var projOutX = midX + flowMapBox.midColW + 4
-            var outInX = width - flowMapBox.sideMargin - flowMapBox.rightColW - 4
+            var clientOutX = flowMapBox.leftColX + flowMapBox.leftColW + 1
+            var projInX = flowMapBox.midColX - 1
+            var projOutX = flowMapBox.midColX + flowMapBox.midColW + 1
+            var outInX = flowMapBox.rightColX - 1
             var animateFrame = root.opened && Style.duration(1) > 0
 
             for (var ei = 0; ei < g.edges.length; ei++) {
@@ -844,7 +847,7 @@ Panel {
         // Left Column: AI 协作端
         Item {
           z: 1
-          x: flowMapBox.sideMargin
+          x: flowMapBox.leftColX
           width: flowMapBox.leftColW
           height: parent.height
           Repeater {
@@ -933,7 +936,7 @@ Panel {
         // Middle Column: 焦点项目 (Rich 2-line cards matching Image 2)
         Item {
           z: 1
-          x: Math.round((parent.width - flowMapBox.midColW) / 2)
+          x: flowMapBox.midColX
           width: flowMapBox.midColW
           height: parent.height
           Repeater {
@@ -1089,7 +1092,7 @@ Panel {
         // Right Column: 交付与关注 (Rich 2-line cards matching Image 2)
         Item {
           z: 1
-          x: parent.width - flowMapBox.sideMargin - flowMapBox.rightColW
+          x: flowMapBox.rightColX
           width: flowMapBox.rightColW
           height: parent.height
           Repeater {
