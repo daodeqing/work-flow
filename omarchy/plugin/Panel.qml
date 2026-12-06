@@ -57,6 +57,8 @@ Panel {
   property var lastSseEvent: null
   property bool livePulseActive: false
   property string ideaDraft: ""
+  property bool quickIdeaExternalAi: false
+  property var decisionsProvider: Model.describeDecisionsProvider(null)
   property string feedbackText: ""
   property bool feedbackError: false
 
@@ -285,7 +287,7 @@ Panel {
         return
       }
       hubOnline = true
-      var pending = 3
+      var pending = 4
       var latestPulse = null
       var finishOne = function() {
         pending -= 1
@@ -307,6 +309,13 @@ Panel {
       })
       httpJson("GET", "/api/v1/workflows/clients/discover", null, function(cErr, clientsRes) {
         if (!cErr && Array.isArray(clientsRes)) discoveredClientsData = clientsRes
+        finishOne()
+      })
+      httpJson("GET", "/api/v1/settings", null, function(sErr, settingsRes) {
+        if (!sErr && settingsRes) {
+          decisionsProvider = Model.describeDecisionsProvider(settingsRes)
+          if (!decisionsProvider.configured) quickIdeaExternalAi = false
+        }
         finishOne()
       })
     })
@@ -348,7 +357,13 @@ Panel {
   function submitQuickIdea() {
     var content = ideaDraft.trim()
     if (!content) return
-    httpJson("POST", "/api/v1/ideas", { content: content, auto_match_project: true, tags: [] }, function(err, res) {
+    var useExternalAi = !!(quickIdeaExternalAi && decisionsProvider && decisionsProvider.configured)
+    httpJson("POST", "/api/v1/ideas", {
+      content: content,
+      project_id: null,
+      auto_match_project: useExternalAi,
+      tags: []
+    }, function(err, res) {
       if (err) {
         showFeedback(strings.t("feedback.ideaFailed").arg(err), true)
         return
@@ -357,7 +372,7 @@ Panel {
       var matchedName = (res && typeof res.project_name === "string" && res.project_name.trim().length > 0)
         ? res.project_name.trim()
         : ""
-      if (matchedName) {
+      if (useExternalAi && matchedName) {
         showFeedback(strings.t("feedback.ideaMatched").arg(matchedName), false)
       } else {
         showFeedback(strings.t("feedback.ideaSaved"), false)
@@ -451,6 +466,7 @@ Panel {
     } else {
       hoverKind = ""
       hoverNodeId = ""
+      quickIdeaExternalAi = false
     }
   }
 
@@ -1530,51 +1546,96 @@ Panel {
         }
       }
 
-      // Inline Quick Idea Capture
-      RowLayout {
+      // Inline Quick Idea Capture (defaults to unbound local capture; external AI match is explicit opt-in)
+      ColumnLayout {
         visible: root.hubOnline
         Layout.fillWidth: true
-        spacing: 6
+        spacing: 4
 
-        TextField {
-          id: quickIdeaInput
+        RowLayout {
           Layout.fillWidth: true
-          placeholderText: strings.t("idea.placeholder")
-          text: root.ideaDraft
-          onTextChanged: root.ideaDraft = text
-          onAccepted: root.submitQuickIdea()
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.body
-          color: root.foreground
-          placeholderTextColor: root.dim
-          background: Rectangle {
+          spacing: 6
+
+          TextField {
+            id: quickIdeaInput
+            Layout.fillWidth: true
+            placeholderText: (root.quickIdeaExternalAi && root.decisionsProvider.configured)
+              ? strings.t("idea.placeholderExternalAi")
+              : strings.t("idea.placeholder")
+            text: root.ideaDraft
+            onTextChanged: root.ideaDraft = text
+            onAccepted: root.submitQuickIdea()
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.body
+            color: root.foreground
+            placeholderTextColor: root.dim
+            background: Rectangle {
+              radius: Style.cornerRadius
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06)
+              border.width: 1
+              border.color: quickIdeaInput.activeFocus ? root.accent : root.borderCol
+            }
+          }
+
+          Rectangle {
+            visible: root.decisionsProvider.configured
+            implicitWidth: aiModeTxt.implicitWidth + 14
+            implicitHeight: 30
             radius: Style.cornerRadius
-            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06)
+            color: root.quickIdeaExternalAi
+              ? Qt.rgba(0.96, 0.62, 0.04, 0.22)
+              : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06)
             border.width: 1
-            border.color: quickIdeaInput.activeFocus ? root.accent : root.borderCol
+            border.color: root.quickIdeaExternalAi ? "#F59E0B" : root.borderCol
+            Text {
+              id: aiModeTxt
+              textFormat: Text.PlainText
+              anchors.centerIn: parent
+              text: root.quickIdeaExternalAi ? strings.t("idea.modeExternalAi") : strings.t("idea.modeLocal")
+              color: root.quickIdeaExternalAi ? "#F59E0B" : root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.bold: root.quickIdeaExternalAi
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.quickIdeaExternalAi = !root.quickIdeaExternalAi
+            }
+          }
+
+          Rectangle {
+            implicitWidth: saveIdeaTxt.implicitWidth + 14
+            implicitHeight: 30
+            radius: Style.cornerRadius
+            color: root.accent
+            Text {
+              id: saveIdeaTxt
+              textFormat: Text.PlainText
+              anchors.centerIn: parent
+              text: strings.t("idea.add")
+              color: root.surface
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              font.bold: true
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.submitQuickIdea()
+            }
           }
         }
 
-        Rectangle {
-          implicitWidth: saveIdeaTxt.implicitWidth + 14
-          implicitHeight: 30
-          radius: Style.cornerRadius
-          color: root.accent
-          Text {
-            id: saveIdeaTxt
-            textFormat: Text.PlainText
-            anchors.centerIn: parent
-            text: strings.t("idea.add")
-            color: root.surface
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.body
-            font.bold: true
-          }
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
-            onClicked: root.submitQuickIdea()
-          }
+        Text {
+          textFormat: Text.PlainText
+          visible: root.quickIdeaExternalAi && root.decisionsProvider.configured
+          text: strings.t("idea.externalAiDisclosure").arg(root.decisionsProvider.label)
+          color: "#F59E0B"
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          wrapMode: Text.WordWrap
+          Layout.fillWidth: true
         }
       }
 

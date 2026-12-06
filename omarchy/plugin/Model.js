@@ -688,3 +688,24 @@ function formatSseEventLine(eventName, dataJson) {
   }
   return "Live: " + ev.rawName;
 }
+
+function describeDecisionsProvider(settings) {
+  var configured = !!(settings && settings.decisions_api_key_configured);
+  var rawUrl = (settings && typeof settings.decisions_api_url === "string" && settings.decisions_api_url.trim())
+    ? settings.decisions_api_url.trim()
+    : "https://generativelanguage.googleapis.com/v1beta/decisions";
+  var hostMatch = rawUrl.match(/^https?:\/\/([^\/?#]+)/i);
+  var host = sanitizePlainText(hostMatch ? hostMatch[1] : rawUrl, 64);
+  var model = sanitizePlainText(
+    (settings && typeof settings.decisions_model === "string" && settings.decisions_model.trim())
+      ? settings.decisions_model.trim()
+      : "gemini-decision-1",
+    48
+  );
+  return {
+    configured: configured,
+    host: host,
+    model: model,
+    label: host + " (" + model + ")"
+  };
+}

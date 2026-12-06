@@ -41,10 +41,13 @@ Item {
   property string queryText: ""
   property string ideaText: ""
   property int selectedProjectIdx: 0
-  property int ideaProjectIdx: 0 // 0 = General, 1..N = projectRows[idx-1]
+  property int ideaProjectIdx: 0 // 0 = Local (unbound), 1..N = projectRows[idx-1] (local), N+1 = Opt-in External AI Match (only when configured)
+  property var decisionsProvider: Model.describeDecisionsProvider(null)
   property string statusKind: "" // "" | "offline" | "saveFailed"
   property string statusArg: ""
 
+  readonly property int ideaTargetCount: projectRows.length + (decisionsProvider && decisionsProvider.configured ? 2 : 1)
+  readonly property bool isExternalAiSelected: !!(decisionsProvider && decisionsProvider.configured && ideaProjectIdx === projectRows.length + 1)
   readonly property var filteredRows: Model.filterProjectRows(projectRows, queryText, "all")
   readonly property string statusNotice: {
     if (statusKind === "offline") return strings.t("overlay.offline").arg(statusArg)
@@ -92,6 +95,7 @@ Item {
     ideaText = ""
     selectedProjectIdx = 0
     ideaProjectIdx = 0
+    decisionsProvider = Model.describeDecisionsProvider(null)
     statusKind = ""
     statusArg = ""
     fetchProjects()
@@ -154,6 +158,21 @@ Item {
         projectRows = Model.buildProjectRows(projects, pulse)
       }
       pXhr.send(null)
+
+      var sXhr = new XMLHttpRequest()
+      sXhr.open("GET", hubUrl + "/api/v1/settings")
+      sXhr.setRequestHeader("Accept", "application/json")
+      sXhr.onreadystatechange = function() {
+        if (sXhr.readyState !== XMLHttpRequest.DONE) return
+        var rawSettings = String(sXhr.responseText || "")
+        if (rawSettings.length <= 2 * 1024 * 1024 && sXhr.status >= 200 && sXhr.status < 300) {
+          var parsedSettings = null
+          try { parsedSettings = JSON.parse(rawSettings || "null") } catch (e) { parsedSettings = null }
+          decisionsProvider = Model.describeDecisionsProvider(parsedSettings)
+          if (ideaProjectIdx >= ideaTargetCount) ideaProjectIdx = 0
+        }
+      }
+      sXhr.send(null)
     }
     xhr.send(null)
   }
@@ -166,9 +185,9 @@ Item {
       statusArg = hubUrl
       return
     }
-    var isAutoProject = ideaProjectIdx === 0
-    var boundProjectId = ideaProjectIdx >= 2 && ideaProjectIdx <= projectRows.length + 1
-      ? projectRows[ideaProjectIdx - 2].id
+    var useExternalAi = isExternalAiSelected
+    var boundProjectId = (!useExternalAi && ideaProjectIdx >= 1 && ideaProjectIdx <= projectRows.length)
+      ? projectRows[ideaProjectIdx - 1].id
       : null
     var xhr = new XMLHttpRequest()
     xhr.open("POST", hubUrl + "/api/v1/ideas")
@@ -185,7 +204,7 @@ Item {
     xhr.send(JSON.stringify({
       content: content,
       project_id: boundProjectId,
-      auto_match_project: isAutoProject,
+      auto_match_project: useExternalAi,
       tags: []
     }))
   }
@@ -316,7 +335,7 @@ Item {
             onTextChanged: root.ideaText = text
             onAccepted: root.submitIdea()
             Keys.onTabPressed: {
-              root.ideaProjectIdx = (root.ideaProjectIdx + 1) % (root.projectRows.length + 2)
+              root.ideaProjectIdx = (root.ideaProjectIdx + 1) % Math.max(1, root.ideaTargetCount)
             }
             Keys.onEscapePressed: root.dismiss()
             font.family: root.fontFamily
@@ -336,15 +355,16 @@ Item {
             Text {
               textFormat: Text.PlainText
               text: strings.t("overlay.projectLabel").arg(
-                root.ideaProjectIdx === 0
-                  ? strings.t("overlay.autoProject")
-                  : (root.ideaProjectIdx >= 2 && root.ideaProjectIdx <= root.projectRows.length + 1
-                    ? root.projectRows[root.ideaProjectIdx - 2].name
+                root.isExternalAiSelected
+                  ? strings.t("overlay.autoProject").arg(root.decisionsProvider.label)
+                  : (root.ideaProjectIdx >= 1 && root.ideaProjectIdx <= root.projectRows.length
+                    ? root.projectRows[root.ideaProjectIdx - 1].name
                     : strings.t("overlay.generalProject"))
               )
-              color: root.accent
+              color: root.isExternalAiSelected ? "#F59E0B" : root.accent
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
+              elide: Text.ElideRight
               Layout.fillWidth: true
             }
             Text {
@@ -354,6 +374,17 @@ Item {
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
             }
+          }
+
+          Text {
+            textFormat: Text.PlainText
+            visible: root.isExternalAiSelected
+            text: strings.t("idea.externalAiDisclosure").arg(root.decisionsProvider.label)
+            color: "#F59E0B"
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.WordWrap
+            Layout.fillWidth: true
           }
         }
 

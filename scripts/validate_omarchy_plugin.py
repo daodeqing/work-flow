@@ -280,6 +280,23 @@ assert.ok(!sseParsed.pid.includes("<") && !sseParsed.pid.includes(">"));
 const sseLine = ctx.formatSseEventLine("session_indexed", JSON.stringify({ client_source: "codex", project_id: "<img src=x>proj" }));
 assert.ok(!sseLine.includes("<") && !sseLine.includes(">"));
 assert.ok(sseLine.includes("codex"));
+
+// Decisions provider descriptor (default unconfigured + custom provider)
+const dpDefault = ctx.describeDecisionsProvider(null);
+assert.equal(dpDefault.configured, false);
+assert.equal(dpDefault.host, "generativelanguage.googleapis.com");
+assert.equal(dpDefault.model, "gemini-decision-1");
+assert.equal(dpDefault.label, "generativelanguage.googleapis.com (gemini-decision-1)");
+
+const dpCustom = ctx.describeDecisionsProvider({
+  decisions_api_key_configured: true,
+  decisions_api_url: "https://decisions.example.org/v1/route",
+  decisions_model: "custom-router-2",
+});
+assert.equal(dpCustom.configured, true);
+assert.equal(dpCustom.host, "decisions.example.org");
+assert.equal(dpCustom.model, "custom-router-2");
+assert.equal(dpCustom.label, "decisions.example.org (custom-router-2)");
 """
         proc = subprocess.run(
             ["node", "-e", test_script, str(model_js)],

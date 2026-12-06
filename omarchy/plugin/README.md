@@ -59,6 +59,8 @@ Configure `daodeqing.work-flow` in Omarchy's plugin settings:
 
 All session indexing, SQLite storage (`~/.local/share/work-platform/`), and HTTP/SSE APIs run strictly on `127.0.0.1:18420`. The plugin sends no telemetry and only talks to the configured local `wp-hub` daemon (plus optional user-initiated GitHub links in your browser).
 
+Quick idea capture in both the bar popup and fullscreen overlay defaults to unbound local capture (`auto_match_project: false`). If you configure Decisions AI provider credentials in Work Flow settings and explicitly opt in to **External AI** matching, `wp-hub` sends the idea text along with candidate project names, descriptions, next actions, and recent handoff summaries to your configured provider endpoint (shown directly in the capture UI before you submit).
+
 ## Uninstall
 
 ```bash
