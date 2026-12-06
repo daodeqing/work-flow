@@ -5023,7 +5023,10 @@ async fn workflows_crud_clone_reset_builtin_and_project_bindings_roundtrip() {
     let (st, list_val) = send_req(&app, Method::GET, "/api/v1/workflows", None).await;
     assert_eq!(st, StatusCode::OK);
     let arr = list_val.as_array().unwrap();
-    assert!(arr.is_empty(), "expected empty workflow list initially, got {list_val}");
+    assert!(
+        arr.is_empty(),
+        "expected empty workflow list initially, got {list_val}"
+    );
 
     // Unknown workflow reset-builtin -> 404
     let (st_rst, _) = send_req(
@@ -5288,7 +5291,8 @@ async fn registry_custom_models_and_clients_crud_and_workflow_sync_and_launch_pr
     assert_eq!(st_lp, StatusCode::OK);
     let prompt = lp_val["prompt"].as_str().unwrap();
     assert!(prompt.contains("Sync Hub Proj"));
-    assert!(prompt.contains("workflow_get_for_project"));
+    assert!(prompt.contains("wf_context"));
+    assert!(prompt.contains("wf_record"));
     assert!(prompt.contains("\"opencode\""));
 
     // 5. Delete model & client -> 204
@@ -5356,17 +5360,15 @@ async fn mcp_http_sse_and_stdio_workflow_tools_parity_and_custom_handoff_client(
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert!(http_names.contains(&"workflow_list"));
-    assert!(http_names.contains(&"workflow_get"));
-    assert!(http_names.contains(&"workflow_get_for_project"));
-    assert!(http_names.contains(&"workflow_discover_clients"));
-    assert!(http_names.contains(&"workflow_verify"));
-    assert!(http_names.contains(&"workflow_dispatch_subagent"));
-    let hu_tool = http_tools
+    assert_eq!(
+        http_names,
+        vec!["wf_skill", "wf_context", "wf_record", "wf_workflow"]
+    );
+    let rec_tool = http_tools
         .iter()
-        .find(|t| t["name"] == "handoff_update")
+        .find(|t| t["name"] == "wf_record")
         .unwrap();
-    assert!(hu_tool["inputSchema"]["properties"]["client_source"]
+    assert!(rec_tool["inputSchema"]["properties"]["client"]
         .get("enum")
         .is_none());
 
@@ -5973,7 +5975,8 @@ async fn http_workflow_clients_discover_reads_codex_cockpit_t3_and_live_v1_model
 
     let _env_lock = GITHUB_ENV_LOCK.lock().await;
     let tmp = TempDir::new().unwrap();
-    let (roots, _gemini_root, codex_home, _cindy_home, _claude_json, _) = isolated_roots(tmp.path());
+    let (roots, _gemini_root, codex_home, _cindy_home, _claude_json, _) =
+        isolated_roots(tmp.path());
 
     let cockpit_dir = tmp.path().join("cockpit");
     std::fs::create_dir_all(&cockpit_dir).unwrap();
@@ -6029,7 +6032,13 @@ async fn http_workflow_clients_discover_reads_codex_cockpit_t3_and_live_v1_model
     let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
     let app = build_router(AppState::new(core, None, true));
 
-    let (st, val) = send_req(&app, Method::GET, "/api/v1/workflows/clients/discover", None).await;
+    let (st, val) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/workflows/clients/discover",
+        None,
+    )
+    .await;
     assert_eq!(st, StatusCode::OK, "discover failed: {val}");
     let clients = val.as_array().unwrap();
 
@@ -6041,8 +6050,14 @@ async fn http_workflow_clients_discover_reads_codex_cockpit_t3_and_live_v1_model
         .filter_map(|v| v.as_str())
         .collect();
     assert!(codex_models.contains(&"gpt-5.4"), "codex={codex_models:?}");
-    assert!(codex_models.contains(&"gpt-5-codex"), "codex={codex_models:?}");
-    assert!(codex_models.contains(&"cockpit-cached-model"), "codex={codex_models:?}");
+    assert!(
+        codex_models.contains(&"gpt-5-codex"),
+        "codex={codex_models:?}"
+    );
+    assert!(
+        codex_models.contains(&"cockpit-cached-model"),
+        "codex={codex_models:?}"
+    );
 
     let t3 = clients.iter().find(|c| c["clientId"] == "t3").unwrap();
     let t3_models: Vec<&str> = t3["discoveredModels"]
@@ -6052,7 +6067,10 @@ async fn http_workflow_clients_discover_reads_codex_cockpit_t3_and_live_v1_model
         .filter_map(|v| v.as_str())
         .collect();
     assert!(t3_models.contains(&"gemini-3-pro"), "t3={t3_models:?}");
-    assert!(!t3_models.contains(&"disabled-claude-model"), "disabled provider leaked: {t3_models:?}");
+    assert!(
+        !t3_models.contains(&"disabled-claude-model"),
+        "disabled provider leaked: {t3_models:?}"
+    );
 
     // Cross-client isolation check: Claude must not inherit Codex/Cockpit/T3 models
     let claude = clients.iter().find(|c| c["clientId"] == "claude").unwrap();
@@ -6072,9 +6090,7 @@ async fn http_workflow_clients_discover_reads_codex_cockpit_t3_and_live_v1_model
 async fn http_workflow_verify_reports_checks_before_and_after_sync() {
     let mock_router = axum::Router::new().route(
         "/v1/models",
-        axum::routing::get(|| async {
-            axum::Json(json!({ "data": [{ "id": "gpt-5.4" }] }))
-        }),
+        axum::routing::get(|| async { axum::Json(json!({ "data": [{ "id": "gpt-5.4" }] })) }),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mock_addr = listener.local_addr().unwrap();
@@ -6084,7 +6100,8 @@ async fn http_workflow_verify_reports_checks_before_and_after_sync() {
 
     let _env_lock = GITHUB_ENV_LOCK.lock().await;
     let tmp = TempDir::new().unwrap();
-    let (roots, _gemini_root, codex_home, _cindy_home, _claude_json, _) = isolated_roots(tmp.path());
+    let (roots, _gemini_root, codex_home, _cindy_home, _claude_json, _) =
+        isolated_roots(tmp.path());
     std::fs::write(
         codex_home.join("config.toml"),
         format!(
@@ -6128,9 +6145,24 @@ async fn http_workflow_verify_reports_checks_before_and_after_sync() {
     .await;
     assert_eq!(st_v1, StatusCode::OK, "verify1={v1}");
     let checks1 = v1["checks"].as_array().unwrap();
-    assert_eq!(checks1.iter().find(|c| c["key"] == "single_client").unwrap()["ok"], true);
-    assert_eq!(checks1.iter().find(|c| c["key"] == "planner_model").unwrap()["ok"], true);
-    assert_eq!(checks1.iter().find(|c| c["key"] == "native_sync").unwrap()["ok"], false);
+    assert_eq!(
+        checks1
+            .iter()
+            .find(|c| c["key"] == "single_client")
+            .unwrap()["ok"],
+        true
+    );
+    assert_eq!(
+        checks1
+            .iter()
+            .find(|c| c["key"] == "planner_model")
+            .unwrap()["ok"],
+        true
+    );
+    assert_eq!(
+        checks1.iter().find(|c| c["key"] == "native_sync").unwrap()["ok"],
+        false
+    );
 
     // Sync workflow -> creates native .codex/agents/*.toml + SKILL.md + MCP entry
     let (st_sync, sync_val) = send_req(
@@ -6152,8 +6184,379 @@ async fn http_workflow_verify_reports_checks_before_and_after_sync() {
     .await;
     assert_eq!(st_v2, StatusCode::OK, "verify2={v2}");
     let checks2 = v2["checks"].as_array().unwrap();
-    assert_eq!(checks2.iter().find(|c| c["key"] == "native_sync").unwrap()["ok"], true);
+    assert_eq!(
+        checks2.iter().find(|c| c["key"] == "native_sync").unwrap()["ok"],
+        true
+    );
     assert_eq!(v2["ok"], true, "expected verified ok=true, got {v2}");
+
+    mock_srv.abort();
+}
+
+#[tokio::test]
+async fn decisions_api_mock_powers_wf_skill_idea_matching_workflow_route_and_fallbacks() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, _gemini_root, codex_home, _cindy_home, _claude_json, _) =
+        isolated_roots(tmp.path());
+    std::fs::create_dir_all(codex_home.join("skills")).unwrap();
+
+    let ext_skill_dir = tmp.path().join("ext-skills").join("omarchy-demo");
+    std::fs::create_dir_all(ext_skill_dir.join("references")).unwrap();
+    std::fs::write(
+        ext_skill_dir.join("SKILL.md"),
+        "---\nname: omarchy-demo\ndescription: Build Omarchy desktop apps cleanly\n---\n\n# Omarchy Demo\nUse native desktop conventions.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        ext_skill_dir.join("references").join("guide.md"),
+        "# Companion Guide\nStep-by-step instructions.\n",
+    )
+    .unwrap();
+    // Place real dir in codex_home/skills/omarchy-demo so vault offloading works cross-platform too
+    let sk_dir = codex_home.join("skills").join("omarchy-demo");
+    std::fs::create_dir_all(sk_dir.join("references")).unwrap();
+    std::fs::copy(ext_skill_dir.join("SKILL.md"), sk_dir.join("SKILL.md")).unwrap();
+    std::fs::copy(
+        ext_skill_dir.join("references").join("guide.md"),
+        sk_dir.join("references").join("guide.md"),
+    )
+    .unwrap();
+
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    core.set_skill_routing_mode(
+        "omarchy-demo",
+        wp_core::dto::intelligence::SkillRoutingMode::Routed,
+    )
+    .unwrap();
+
+    let proj = core
+        .create_project(wp_core::dto::projects::CreateProjectRequest {
+            name: "Telemetry Metrics Service".to_string(),
+            slug: Some("telemetry-metrics".to_string()),
+            description: Some("Live Prometheus & OpenTelemetry exporter".to_string()),
+            status: Some(wp_core::dto::common::ProjectStatus::InProgress),
+            next_action: Some("Add live metrics dashboard".to_string()),
+            local_path: None,
+            quick_commands: vec![],
+        })
+        .unwrap();
+    let wf = create_sample_hub_workflow(&core);
+    let _wf2 = core
+        .create_workflow(wp_core::dto::workflows::CreateWorkflowRequest {
+            name: "Codex Fast Flow".to_string(),
+            description: "Quick bugfix and test flow in Codex".to_string(),
+            planner: wp_core::dto::workflows::WorkflowPlannerConfig {
+                client_id: "codex".to_string(),
+                model_id: "gpt-5.4".to_string(),
+                reasoning_effort: String::new(),
+                custom_params: String::new(),
+                responsibility: "Fast implementation".to_string(),
+            },
+            subagents: vec![],
+            execution_rules: "Run cargo test before finishing.".to_string(),
+            bound_project_ids: vec![],
+        })
+        .unwrap();
+    let proj_id = proj.id.clone();
+    let wf_id = wf.id.clone();
+    let expected_key = ["mock", "-decisions-test-key"].concat();
+
+    let mock_proj_id = proj_id.clone();
+    let mock_wf_id = wf_id.clone();
+    let mock_expected_key = expected_key.clone();
+    let mock_router = axum::Router::new().route(
+        "/v1beta/decisions",
+        axum::routing::post(
+            move |headers: axum::http::HeaderMap, axum::Json(payload): axum::Json<Value>| {
+                let p_id = mock_proj_id.clone();
+                let w_id = mock_wf_id.clone();
+                let exp_k = mock_expected_key.clone();
+                async move {
+                    let key_ok = headers.get("x-goog-api-key").and_then(|v| v.to_str().ok())
+                        == Some(exp_k.as_str());
+                    if !key_ok {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            axum::Json(json!({ "error": "invalid key" })),
+                        );
+                    }
+                    let mut answers = serde_json::Map::new();
+                    if let Some(qs) = payload.get("questions").and_then(|v| v.as_object()) {
+                        for (qkey, qdef) in qs {
+                            if qkey == "ping" {
+                                answers.insert(
+                                    qkey.clone(),
+                                    json!({ "noul": 0.99, "confidence": 0.99 }),
+                                );
+                            } else if qkey == "project" {
+                                answers.insert(
+                                    qkey.clone(),
+                                    json!({
+                                        "choice": p_id,
+                                        "probabilities": { (p_id.clone()): 0.91, "__none__": 0.09 },
+                                        "confidence": 0.91
+                                    }),
+                                );
+                            } else if qkey == "workflow" {
+                                answers.insert(
+                                    qkey.clone(),
+                                    json!({
+                                        "choice": w_id,
+                                        "probabilities": { (w_id.clone()): 0.89 },
+                                        "confidence": 0.89
+                                    }),
+                                );
+                            } else if qkey == "client" {
+                                answers.insert(
+                                    qkey.clone(),
+                                    json!({
+                                        "choice": "codex",
+                                        "probabilities": { "codex": 0.87 },
+                                        "confidence": 0.87
+                                    }),
+                                );
+                            } else {
+                                let instr = qdef
+                                    .get("instructions")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if instr.contains("omarchy-demo") {
+                                    answers.insert(
+                                        qkey.clone(),
+                                        json!({ "noul": 0.92, "confidence": 0.90 }),
+                                    );
+                                } else {
+                                    answers.insert(
+                                        qkey.clone(),
+                                        json!({ "noul": 0.05, "confidence": 0.95 }),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    (StatusCode::OK, axum::Json(json!({ "answers": answers })))
+                }
+            },
+        ),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let app = build_router(AppState::new(core, None, true));
+
+    // Configure Decisions API via settings API and check key masking
+    let decisions_url = format!("http://{mock_addr}/v1beta/decisions");
+    let (st_put, put_val) = send_req(
+        &app,
+        Method::PUT,
+        "/api/v1/settings",
+        Some(json!({
+            "decisions_api_url": decisions_url,
+            "decisions_model": "gemini-decision-1",
+            "decisions_api_key": expected_key
+        })),
+    )
+    .await;
+    assert_eq!(st_put, StatusCode::OK, "put settings={put_val}");
+    assert_eq!(put_val["decisions_api_key_configured"], true);
+    let masked = put_val["decisions_api_key_masked"].as_str().unwrap_or("");
+    assert!(!masked.is_empty() && !masked.contains(&expected_key));
+
+    // 1. POST /api/v1/decisions/test -> ok=true
+    let (st_test, test_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/decisions/test",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(st_test, StatusCode::OK, "decisions test={test_val}");
+    assert_eq!(test_val["ok"], true, "decisions test={test_val}");
+    assert!(test_val["noul_score"].as_f64().unwrap_or(0.0) > 0.9);
+
+    // 2. POST /mcp wf_skill -> uses gemini-decisions and loads full SKILL.md + companions
+    let (st_sk, sk_val) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {
+                "name": "wf_skill",
+                "arguments": { "task": "Help me build a new UI utility" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_sk, StatusCode::OK);
+    let sk_out = &sk_val["result"]["structuredContent"];
+    assert_eq!(sk_out["engine"], "gemini-decisions", "sk_out={sk_out}");
+    assert_eq!(sk_out["matches"][0]["slug"], "omarchy-demo");
+    assert!(sk_out["matches"][0]["skill_md"]
+        .as_str()
+        .is_some_and(|s| s.contains("Use native desktop conventions")));
+    assert!(sk_out["matches"][0]["companion_files"]
+        .as_array()
+        .is_some_and(|arr| arr.iter().any(|v| v == "references/guide.md")));
+
+    // 3. POST /mcp wf_record(kind="idea") without project -> auto-binds to proj.id
+    let (st_rec, rec_val) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {
+                "name": "wf_record",
+                "arguments": {
+                    "kind": "idea",
+                    "title": "Add live metrics",
+                    "content": "Export Prometheus latency histograms"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_rec, StatusCode::OK);
+    assert_eq!(
+        rec_val["result"]["structuredContent"]["project_id"], proj_id,
+        "idea={rec_val}"
+    );
+
+    // 4. POST /mcp wf_workflow(action="route") -> returns gemini-decisions choice + codex client
+    let (st_rt, rt_val) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {
+                "name": "wf_workflow",
+                "arguments": {
+                    "action": "route",
+                    "task": "Refactor Rust MCP handlers"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_rt, StatusCode::OK);
+    let rt_out = &rt_val["result"]["structuredContent"];
+    assert_eq!(rt_out["engine"], "gemini-decisions", "rt_out={rt_out}");
+    assert_eq!(rt_out["workflow_id"], wf_id);
+    assert_eq!(rt_out["recommended_client"], "codex");
+
+    // 4b. Explicit auto_match_project=false skips Decisions, and PATCH auto_match_project=true classifies existing idea
+    let (st_gen, gen_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/ideas",
+        Some(json!({
+            "content": "Keep this strictly general",
+            "auto_match_project": false
+        })),
+    )
+    .await;
+    assert_eq!(st_gen, StatusCode::CREATED);
+    assert!(
+        gen_val["project_id"].is_null(),
+        "auto_match_project=false should stay general: {gen_val}"
+    );
+    let gen_id = gen_val["id"].as_str().unwrap().to_string();
+
+    let (st_rebind, rebind_val) = send_req(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/ideas/{gen_id}"),
+        Some(json!({ "auto_match_project": true })),
+    )
+    .await;
+    assert_eq!(st_rebind, StatusCode::OK, "rebind_val={rebind_val}");
+    assert_eq!(
+        rebind_val["project_id"].as_str(),
+        Some(proj_id.as_str()),
+        "PATCH auto_match_project=true should bind via Decisions: {rebind_val}"
+    );
+
+    // 5. Clear decisions_api_key -> verifies seamless local fallback
+    let (st_clr, clr_val) = send_req(
+        &app,
+        Method::PUT,
+        "/api/v1/settings",
+        Some(json!({ "decisions_api_key": "" })),
+    )
+    .await;
+    assert_eq!(st_clr, StatusCode::OK);
+    assert_eq!(clr_val["decisions_api_key_configured"], false);
+
+    // Explicit PATCH auto_match_project=true without key returns clear config error
+    let (st_nocfg, nocfg_val) = send_req(
+        &app,
+        Method::PATCH,
+        &format!("/api/v1/ideas/{gen_id}"),
+        Some(json!({ "auto_match_project": true })),
+    )
+    .await;
+    assert_eq!(st_nocfg, StatusCode::BAD_REQUEST);
+    assert_eq!(nocfg_val["error"]["code"], "decisions_not_configured");
+
+    let (st_sk_fb, sk_fb_val) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 13,
+            "method": "tools/call",
+            "params": {
+                "name": "wf_skill",
+                "arguments": { "task": "omarchy-demo desktop app" }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_sk_fb, StatusCode::OK);
+    assert_eq!(
+        sk_fb_val["result"]["structuredContent"]["engine"],
+        "local_keyword"
+    );
+    assert_eq!(
+        sk_fb_val["result"]["structuredContent"]["matches"][0]["slug"],
+        "omarchy-demo"
+    );
+
+    let (st_rt_fb, rt_fb_val) = send_req(
+        &app,
+        Method::POST,
+        "/mcp",
+        Some(json!({
+            "jsonrpc": "2.0",
+            "id": 14,
+            "method": "tools/call",
+            "params": {
+                "name": "wf_workflow",
+                "arguments": {
+                    "action": "route",
+                    "task": "Refactor Rust MCP handlers"
+                }
+            }
+        })),
+    )
+    .await;
+    assert_eq!(st_rt_fb, StatusCode::OK);
+    assert_eq!(
+        rt_fb_val["result"]["structuredContent"]["engine"],
+        "local_heuristic"
+    );
 
     mock_srv.abort();
 }

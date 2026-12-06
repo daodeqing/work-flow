@@ -25,7 +25,7 @@ import {
   X,
 } from '../assets/work-flow-action-icons';
 import { toast } from 'sonner';
-import { hubApi } from '../api/client';
+import { ApiClientError, hubApi } from '../api/client';
 import { IdeaStatusBadge } from '../components/StatusBadge';
 import { Button, IconButton, MorphButton } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -36,6 +36,7 @@ import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import {
   IDEA_MAIN_DRAFT_KEY,
+  IDEA_PROJECT_AUTO,
   cancelPendingIdeaDelete,
   clearIdeaDraft,
   flushAllPendingIdeaDeletes,
@@ -104,10 +105,11 @@ export function IdeasView({
 
   const [content, setContent] = useState(() => draftOnMount?.content ?? '');
   const [selectedProjectId, setSelectedProjectId] = useState(
-    () => draftOnMount?.projectId ?? '',
+    () => draftOnMount?.projectId ?? IDEA_PROJECT_AUTO,
   );
   const [draftSaved, setDraftSaved] = useState(() => Boolean(draftOnMount?.content));
   const [addStatus, setAddStatus] = useState<'idle' | 'loading' | 'success'>('idle');
+  const [reclassifyingIds, setReclassifyingIds] = useState<Set<string>>(() => new Set());
 
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -179,7 +181,7 @@ export function IdeasView({
   useEffect(() => {
     if (!initialProjectId) return;
     setProjectFilter(initialProjectId);
-    if (!selectedProjectId) {
+    if (!selectedProjectId || selectedProjectId === IDEA_PROJECT_AUTO) {
       setSelectedProjectId(initialProjectId);
     }
     onClearInitialProject?.();
@@ -187,8 +189,12 @@ export function IdeasView({
 
   // Keep selectedProjectId & projectFilter valid if projects list changes
   useEffect(() => {
-    if (selectedProjectId && !projects.some((p) => p.id === selectedProjectId)) {
-      setSelectedProjectId('');
+    if (
+      selectedProjectId &&
+      selectedProjectId !== IDEA_PROJECT_AUTO &&
+      !projects.some((p) => p.id === selectedProjectId)
+    ) {
+      setSelectedProjectId(IDEA_PROJECT_AUTO);
     }
   }, [projects, selectedProjectId]);
 
@@ -376,7 +382,7 @@ export function IdeasView({
 
   const handleClearDraft = () => {
     setContent('');
-    setSelectedProjectId('');
+    setSelectedProjectId(IDEA_PROJECT_AUTO);
     clearIdeaDraft(IDEA_MAIN_DRAFT_KEY);
     setDraftSaved(false);
     clearError('content');
@@ -396,7 +402,9 @@ export function IdeasView({
     }
 
     clearError('content');
-    const linkedProject = selectedProjectId ? projectById.get(selectedProjectId) ?? null : null;
+    const isAutoProject = selectedProjectId === IDEA_PROJECT_AUTO;
+    const explicitProjectId = !isAutoProject && selectedProjectId ? selectedProjectId : null;
+    const linkedProject = explicitProjectId ? projectById.get(explicitProjectId) ?? null : null;
     const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const nowIso = new Date().toISOString();
     const { title, body } = parseIdeaTitleAndBody(trimmed);
@@ -407,7 +415,7 @@ export function IdeasView({
       body,
       tags: [],
       project_hint: linkedProject?.name ?? null,
-      project_id: selectedProjectId || null,
+      project_id: explicitProjectId,
       project_name: linkedProject?.name ?? null,
       source: 'desktop',
       source_device: null,
@@ -431,7 +439,8 @@ export function IdeasView({
     try {
       const created = await hubApi.createIdea({
         content: trimmed,
-        project_id: previousProjectId || null,
+        project_id: explicitProjectId,
+        auto_match_project: isAutoProject,
         project_hint: linkedProject?.name,
         source: 'desktop',
       });
@@ -440,11 +449,22 @@ export function IdeasView({
         prev.map((item) => (item.id === tempId ? created : item)),
       );
       setAddStatus('success');
-      toast.success(
-        linkedProject
-          ? tx(`已记入「${linkedProject.name}」`, `Added to "${linkedProject.name}"`)
-          : tx('灵感已记录', 'Idea added'),
-      );
+      if (isAutoProject) {
+        toast.success(
+          created.project_name
+            ? tx(
+                `Decisions 已归类到「${created.project_name}」`,
+                `Decisions matched "${created.project_name}"`,
+              )
+            : tx('灵感已记录（通用）', 'Idea added (General)'),
+        );
+      } else {
+        toast.success(
+          linkedProject
+            ? tx(`已记入「${linkedProject.name}」`, `Added to "${linkedProject.name}"`)
+            : tx('灵感已记录（通用）', 'Idea added (General)'),
+        );
+      }
       onRefreshProjects();
     } catch (err) {
       if (!mountedRef.current) return;
@@ -517,9 +537,58 @@ export function IdeasView({
     }
   };
 
-  // Optimistic project rebind with rollback on error
+  // Optimistic project rebind (or Decisions auto-classification) with rollback on error
   const handleRebindProject = async (idea: IdeaDto, nextProjectId: string) => {
     if (idea.id.startsWith('temp-')) return;
+    if (nextProjectId === IDEA_PROJECT_AUTO) {
+      setReclassifyingIds((prev) => {
+        const next = new Set(prev);
+        next.add(idea.id);
+        return next;
+      });
+      try {
+        const updated = await hubApi.updateIdea(idea.id, {
+          auto_match_project: true,
+        });
+        if (!mountedRef.current) return;
+        updateIdeasState((prev) =>
+          prev.map((item) => (item.id === idea.id ? updated : item)),
+        );
+        toast.success(
+          updated.project_name
+            ? tx(
+                `Decisions 已归类到「${updated.project_name}」`,
+                `Decisions matched "${updated.project_name}"`,
+              )
+            : tx('Decisions 未找到高置信度项目，保持通用', 'No high-confidence match; kept as General'),
+        );
+        onRefreshProjects();
+      } catch (err) {
+        if (!mountedRef.current) return;
+        if (err instanceof ApiClientError && err.code === 'decisions_not_configured') {
+          toast.error(
+            tx(
+              '请先在「连接」页配置 Gemini Decisions API Key',
+              'Configure Gemini Decisions API key in Connections first',
+            ),
+          );
+        } else {
+          toast.error(
+            err instanceof Error ? err.message : tx('Decisions 判别失败', 'Decisions matching failed'),
+          );
+        }
+      } finally {
+        if (mountedRef.current) {
+          setReclassifyingIds((prev) => {
+            const next = new Set(prev);
+            next.delete(idea.id);
+            return next;
+          });
+        }
+      }
+      return;
+    }
+
     const prevProjectId = idea.project_id ?? null;
     const prevProjectName = idea.project_name ?? null;
     const target = nextProjectId ? projectById.get(nextProjectId) ?? null : null;
@@ -719,6 +788,9 @@ export function IdeasView({
                 onChange={(e) => setSelectedProjectId(e.target.value)}
                 className="wf-input"
               >
+                <option value={IDEA_PROJECT_AUTO}>
+                  {tx('✨ 让 Decisions 判断', '✨ Auto (Decisions)')}
+                </option>
                 <option value="">{tx('通用（不绑定具体项目）', 'General (Unlinked)')}</option>
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
@@ -738,7 +810,7 @@ export function IdeasView({
           </div>
 
           <div className="flex items-center gap-2">
-            {(content.length > 0 || selectedProjectId.length > 0) && (
+            {(content.length > 0 || selectedProjectId !== IDEA_PROJECT_AUTO) && (
               <Button
                 type="button"
                 data-testid="idea-clear-draft-btn"
@@ -1087,11 +1159,16 @@ export function IdeasView({
                   <div className="flex w-full min-w-0 flex-wrap items-center gap-2 lg:w-auto">
                     <select
                       aria-label={tx('关联项目', 'Project')}
-                      disabled={isTemp}
+                      disabled={isTemp || reclassifyingIds.has(idea.id)}
                       value={idea.project_id ?? ''}
                       onChange={(e) => void handleRebindProject(idea, e.target.value)}
                       className="wf-input w-full sm:w-44"
                     >
+                      <option value={IDEA_PROJECT_AUTO}>
+                        {reclassifyingIds.has(idea.id)
+                          ? tx('✨ Decisions 判别中…', '✨ Matching…')
+                          : tx('✨ 让 Decisions 判断', '✨ Auto (Decisions)')}
+                      </option>
                       <option value="">{tx('通用（不绑定）', 'General (Unlinked)')}</option>
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>

@@ -166,8 +166,9 @@ Item {
       statusArg = hubUrl
       return
     }
-    var boundProjectId = ideaProjectIdx > 0 && ideaProjectIdx <= projectRows.length
-      ? projectRows[ideaProjectIdx - 1].id
+    var isAutoProject = ideaProjectIdx === 0
+    var boundProjectId = ideaProjectIdx >= 2 && ideaProjectIdx <= projectRows.length + 1
+      ? projectRows[ideaProjectIdx - 2].id
       : null
     var xhr = new XMLHttpRequest()
     xhr.open("POST", hubUrl + "/api/v1/ideas")
@@ -184,6 +185,7 @@ Item {
     xhr.send(JSON.stringify({
       content: content,
       project_id: boundProjectId,
+      auto_match_project: isAutoProject,
       tags: []
     }))
   }
@@ -314,7 +316,7 @@ Item {
             onTextChanged: root.ideaText = text
             onAccepted: root.submitIdea()
             Keys.onTabPressed: {
-              root.ideaProjectIdx = (root.ideaProjectIdx + 1) % (root.projectRows.length + 1)
+              root.ideaProjectIdx = (root.ideaProjectIdx + 1) % (root.projectRows.length + 2)
             }
             Keys.onEscapePressed: root.dismiss()
             font.family: root.fontFamily
@@ -334,9 +336,11 @@ Item {
             Text {
               textFormat: Text.PlainText
               text: strings.t("overlay.projectLabel").arg(
-                root.ideaProjectIdx > 0 && root.ideaProjectIdx <= root.projectRows.length
-                  ? root.projectRows[root.ideaProjectIdx - 1].name
-                  : strings.t("overlay.generalProject")
+                root.ideaProjectIdx === 0
+                  ? strings.t("overlay.autoProject")
+                  : (root.ideaProjectIdx >= 2 && root.ideaProjectIdx <= root.projectRows.length + 1
+                    ? root.projectRows[root.ideaProjectIdx - 2].name
+                    : strings.t("overlay.generalProject"))
               )
               color: root.accent
               font.family: root.fontFamily

@@ -276,6 +276,64 @@ pub struct SkillUsageTelemetryDto {
     pub usage_tier: String, // "core" | "active" | "dormant" | "unused"
 }
 
+fn default_routing_mode() -> String {
+    "pinned".to_string()
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillRoutingMode {
+    #[default]
+    Pinned,
+    Routed,
+    Disabled,
+}
+
+impl SkillRoutingMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pinned => "pinned",
+            Self::Routed => "routed",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    pub fn from_db(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "routed" => Self::Routed,
+            "disabled" => Self::Disabled,
+            _ => Self::Pinned,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillRoutingPolicyDto {
+    pub slug: String,
+    pub mode: SkillRoutingMode,
+    pub source_path: String,
+    pub detached_count: usize,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateSkillRoutingRequest {
+    pub mode: SkillRoutingMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct BatchUpdateSkillRoutingRequest {
+    #[serde(default)]
+    pub slugs: Vec<String>,
+    pub mode: SkillRoutingMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BatchUpdateSkillRoutingResponse {
+    pub updated: Vec<SkillRoutingPolicyDto>,
+    pub failed: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SkillAuditItemDto {
     pub slug: String,
@@ -285,6 +343,8 @@ pub struct SkillAuditItemDto {
     pub readonly: bool,
     pub source_url: Option<String>,
     pub source_repo: Option<String>,
+    #[serde(default = "default_routing_mode")]
+    pub routing_mode: String, // "pinned" | "routed" | "disabled"
     pub grade: String, // "S" | "A" | "B" | "C" | "D"
     pub composite_score: u8,
     pub lint: SkillStaticLintDto,
@@ -308,6 +368,12 @@ pub struct SkillAuditOverviewDto {
     pub core_skills: usize,
     pub unused_skills: usize,
     pub total_description_tokens: u64,
+    #[serde(default)]
+    pub routed_skills: usize,
+    #[serde(default)]
+    pub disabled_skills: usize,
+    #[serde(default)]
+    pub saved_description_tokens: u64,
     pub drift_count: usize,
     pub overlap_pairs: Vec<SkillOverlapPairDto>,
     pub skills: Vec<SkillAuditItemDto>,
@@ -345,6 +411,8 @@ pub struct SimulateSkillTriggerResponse {
     pub prompt: String,
     pub matches: Vec<SkillTriggerMatchDto>,
     pub ambiguity_warning: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
 }
 
 // ---------------------------------------------------------------------------

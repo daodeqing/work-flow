@@ -40,7 +40,8 @@ pub const PRIMARY_CLIENTS: [ClientSource; 4] = [
     ClientSource::T3,
 ];
 
-const ALLOWED_COMPANION_DIRS: [&str; 4] = ["scripts", "references", "examples", "resources"];
+pub(crate) const ALLOWED_COMPANION_DIRS: [&str; 4] =
+    ["scripts", "references", "examples", "resources"];
 const MAX_SUBFILE_PREVIEW_BYTES: u64 = 64 * 1024;
 const MAX_SCAN_DEPTH: usize = 3;
 
@@ -112,20 +113,20 @@ struct SkillTimestamps {
 }
 
 #[derive(Debug, Clone)]
-struct DiscoveredLocation {
-    slug: String,
-    display_name: String,
-    description: String,
-    client: ClientSource,
-    dir_path: PathBuf,
-    display_path: String,
-    readonly: bool,
-    scope: SkillScopeKind,
-    installed_at: Option<TimestampPair>,
-    updated_at: Option<TimestampPair>,
-    source_url: Option<String>,
-    source_repo: Option<String>,
-    subfiles: Vec<String>,
+pub(crate) struct DiscoveredLocation {
+    pub slug: String,
+    pub display_name: String,
+    pub description: String,
+    pub client: ClientSource,
+    pub dir_path: PathBuf,
+    pub display_path: String,
+    pub readonly: bool,
+    pub scope: SkillScopeKind,
+    pub installed_at: Option<TimestampPair>,
+    pub updated_at: Option<TimestampPair>,
+    pub source_url: Option<String>,
+    pub source_repo: Option<String>,
+    pub subfiles: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -157,9 +158,9 @@ struct RawSkillLockEntry {
 }
 
 #[derive(Debug, Clone)]
-struct WorkbenchSkillInternal {
-    dto: ManagedSkillItemDto,
-    raw_locations: Vec<DiscoveredLocation>,
+pub(crate) struct WorkbenchSkillInternal {
+    pub dto: ManagedSkillItemDto,
+    pub raw_locations: Vec<DiscoveredLocation>,
 }
 
 #[derive(Debug, Clone)]
@@ -973,7 +974,7 @@ pub fn batch_delete_workbench_skills(
 
 // --- Internal Scanning & Helpers ---
 
-fn collect_workbench_items(
+pub(crate) fn collect_workbench_items(
     data_root: &Path,
     roots: &ResolvedClientRoots,
 ) -> Vec<WorkbenchSkillInternal> {
@@ -2072,7 +2073,7 @@ fn inspect_subfiles_with_preview(skill_dir: &Path) -> Vec<SkillSubfileDto> {
     out
 }
 
-fn select_preferred_location(
+pub(crate) fn select_preferred_location(
     locs: &[DiscoveredLocation],
     requested_client: Option<ClientSource>,
 ) -> Option<&DiscoveredLocation> {
@@ -2106,7 +2107,7 @@ fn select_sync_source_location(
         .or_else(|| locs.first())
 }
 
-fn parse_skill_document(
+pub(crate) fn parse_skill_document(
     skill_md_path: &Path,
 ) -> WpResult<(Option<String>, String, String, String, bool)> {
     let raw_bytes = std::fs::read(skill_md_path)?;

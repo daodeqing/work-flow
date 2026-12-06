@@ -13,6 +13,7 @@ import { WorkFlowWordmark } from '../components/WorkFlowWordmark';
 import { ViewSkeleton } from '../components/ui/Skeleton';
 import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
+import { IDEA_PROJECT_AUTO } from '../lib/ideasDraft';
 import type {
   GlobalAnalyticsDto,
   IdeaDto,
@@ -498,6 +499,7 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
   const [scrolled, setScrolled] = useState(false);
 
   const [ideaTitle, setIdeaTitle] = useState('');
+  const [ideaProjectId, setIdeaProjectId] = useState(IDEA_PROJECT_AUTO);
   const [noteProjectId, setNoteProjectId] = useState('');
   const [noteNext, setNoteNext] = useState('');
   const [captureStatus, setCaptureStatus] = useState<'idle' | 'loading' | 'success'>('idle');
@@ -615,14 +617,35 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
     }
     setCaptureStatus('loading');
     try {
-      await hubApi.createIdea({
+      const isAutoProject = ideaProjectId === IDEA_PROJECT_AUTO;
+      const explicitProjectId = !isAutoProject && ideaProjectId ? ideaProjectId : null;
+      const linked = explicitProjectId ? projects.find((p) => p.id === explicitProjectId) : undefined;
+      const created = await hubApi.createIdea({
         content: ideaTitle.trim(),
+        project_id: explicitProjectId,
+        auto_match_project: isAutoProject,
+        project_hint: linked?.name,
         source: 'mobile-hub',
       });
       setIdeaTitle('');
       clearError('idea');
       setCaptureStatus('success');
-      toast.success(tx('灵感已保存', 'Idea saved'));
+      if (isAutoProject) {
+        toast.success(
+          created.project_name
+            ? tx(
+                `Decisions 已归类到「${created.project_name}」`,
+                `Decisions matched "${created.project_name}"`,
+              )
+            : tx('灵感已保存（通用）', 'Idea saved (General)'),
+        );
+      } else {
+        toast.success(
+          linked
+            ? tx(`已记入「${linked.name}」`, `Saved to "${linked.name}"`)
+            : tx('灵感已保存（通用）', 'Idea saved (General)'),
+        );
+      }
       await loadData();
     } catch (err) {
       setCaptureStatus('idle');
@@ -733,6 +756,23 @@ function HubMobileView({ onGoDesktop }: { onGoDesktop?: () => void }) {
                   idleIcon={<Plus className="h-3.5 w-3.5" />}
                 />
               </div>
+              <select
+                data-testid="mobile-idea-project"
+                aria-label={tx('关联项目', 'Project')}
+                value={ideaProjectId}
+                onChange={(e) => setIdeaProjectId(e.target.value)}
+                className="wf-input min-h-[40px] text-[13px]"
+              >
+                <option value={IDEA_PROJECT_AUTO}>
+                  {tx('✨ 让 Decisions 判断', '✨ Auto (Decisions)')}
+                </option>
+                <option value="">{tx('通用（不绑定）', 'General (Unlinked)')}</option>
+                {projects.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
               <MobileFieldError id="hub-mobile-idea-error" error={errors.idea} />
             </form>
 

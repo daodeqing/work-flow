@@ -17,7 +17,9 @@ use wp_core::dto::workflows::{
     WorkflowConfig, WorkflowSubagentConfig, WorkflowVerifyCheckDto, WorkflowVerifyResponse,
 };
 
-use crate::client_discovery::{discover_workflow_clients, resolve_client_api_endpoint, LocalApiEndpoint};
+use crate::client_discovery::{
+    discover_workflow_clients, resolve_client_api_endpoint, LocalApiEndpoint,
+};
 use crate::error::ApiError;
 use crate::state::AppState;
 use crate::sys;
@@ -153,7 +155,11 @@ pub async fn verify_workflow(
         label: "单客户端一致性".to_string(),
         ok: mismatched.is_empty(),
         detail: if mismatched.is_empty() {
-            format!("主控与 {} 个子代理均绑定客户端 `{}`", wf.subagents.len(), wf.planner.client_id)
+            format!(
+                "主控与 {} 个子代理均绑定客户端 `{}`",
+                wf.subagents.len(),
+                wf.planner.client_id
+            )
         } else {
             format!("存在跨客户端子代理：{}", mismatched.join(", "))
         },
@@ -161,8 +167,8 @@ pub async fn verify_workflow(
 
     // 3. Planner model availability
     let p_model = wf.planner.model_id.trim();
-    let p_model_ok = p_model.is_empty()
-        || known_models.iter().any(|m| m.eq_ignore_ascii_case(p_model));
+    let p_model_ok =
+        p_model.is_empty() || known_models.iter().any(|m| m.eq_ignore_ascii_case(p_model));
     checks.push(WorkflowVerifyCheckDto {
         key: "planner_model".to_string(),
         label: "主控模型校验".to_string(),
@@ -172,7 +178,10 @@ pub async fn verify_workflow(
         } else if p_model_ok {
             format!("模型 `{p_model}` 在 `{}` 可用列表中", wf.planner.client_id)
         } else {
-            format!("模型 `{p_model}` 未在 `{}` 当前探测列表中发现", wf.planner.client_id)
+            format!(
+                "模型 `{p_model}` 未在 `{}` 当前探测列表中发现",
+                wf.planner.client_id
+            )
         },
     });
 
@@ -196,9 +205,15 @@ pub async fn verify_workflow(
         detail: if wf.subagents.is_empty() {
             "当前无独立子代理".to_string()
         } else if missing_sub_models.is_empty() {
-            format!("全部 {} 个子代理模型均通过当前客户端目录校验", wf.subagents.len())
+            format!(
+                "全部 {} 个子代理模型均通过当前客户端目录校验",
+                wf.subagents.len()
+            )
         } else {
-            format!("以下子代理模型未在当前客户端发现：{}", missing_sub_models.join("；"))
+            format!(
+                "以下子代理模型未在当前客户端发现：{}",
+                missing_sub_models.join("；")
+            )
         },
     });
 
@@ -246,9 +261,7 @@ pub async fn verify_workflow(
                 label: "原生配置同步状态".to_string(),
                 ok: sync_ok,
                 detail: if sync_ok {
-                    format!(
-                        "已同步并匹配磁盘配置（含 {native_count} 个原生子代理/工作流文件）"
-                    )
+                    format!("已同步并匹配磁盘配置（含 {native_count} 个原生子代理/工作流文件）")
                 } else if !missing_files.is_empty() {
                     format!(
                         "尚未同步或缺少 {} 个配置文件（点击「同步到客户端」即可生成）",
@@ -284,7 +297,12 @@ fn find_target_subagent<'a>(
     wf: &'a WorkflowConfig,
     req: &DispatchWorkflowSubagentRequest,
 ) -> Result<&'a WorkflowSubagentConfig, ApiError> {
-    if let Some(sid) = req.subagent_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(sid) = req
+        .subagent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return wf
             .subagents
             .iter()
@@ -552,7 +570,9 @@ pub async fn dispatch_workflow_subagent(
         || (!force_cli && sub.is_readonly && endpoint_opt.is_some() && !effective_model.is_empty())
     {
         let ep = endpoint_opt.ok_or_else(|| {
-            ApiError::validation(format!("No local API provider configured for client '{client_id}'"))
+            ApiError::validation(format!(
+                "No local API provider configured for client '{client_id}'"
+            ))
         })?;
         if effective_model.is_empty() {
             return Err(ApiError::validation(
@@ -618,7 +638,8 @@ pub async fn dispatch_workflow_subagent(
         if cmd_opt.is_none() {
             if let Some(ep) = endpoint_opt {
                 if !effective_model.is_empty() {
-                    let user_msg = format!("工作目录：{}\n\n{}", working_dir.display(), task_prompt);
+                    let user_msg =
+                        format!("工作目录：{}\n\n{}", working_dir.display(), task_prompt);
                     let res = run_api_chat_completion(
                         &ep,
                         &effective_model,
@@ -681,7 +702,11 @@ pub async fn dispatch_workflow_subagent(
             let ok = exit_code.unwrap_or(0) == 0;
             state.emit_event(HubEvent::WorkflowUpdated {
                 workflow_id: wf.id.clone(),
-                action: format!("dispatch_finished:{}:{}", sub.name, if ok { "ok" } else { "err" }),
+                action: format!(
+                    "dispatch_finished:{}:{}",
+                    sub.name,
+                    if ok { "ok" } else { "err" }
+                ),
             });
             Ok(DispatchWorkflowSubagentResponse {
                 ok,

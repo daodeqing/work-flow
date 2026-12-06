@@ -7,6 +7,7 @@ import { useFieldShake } from '../hooks/useFieldShake';
 import { useI18n } from '../i18n';
 import {
   IDEA_MODAL_DRAFT_KEY,
+  IDEA_PROJECT_AUTO,
   clearIdeaDraft,
   getCachedIdeas,
   loadIdeaDraft,
@@ -60,8 +61,8 @@ function QuickIdeaDialog({
   const initialDraft = loadIdeaDraft(IDEA_MODAL_DRAFT_KEY);
 
   const [content, setContent] = useState(() => initialDraft?.content ?? '');
-  const [projectId, setProjectId] = useState(
-    () => initialDraft?.projectId || defaultProjectId || '',
+  const [projectId, setProjectId] = useState(() =>
+    initialDraft ? initialDraft.projectId : defaultProjectId || IDEA_PROJECT_AUTO,
   );
   const [draftSaved, setDraftSaved] = useState(() => Boolean(initialDraft?.content));
   const [submitting, setSubmitting] = useState(false);
@@ -76,8 +77,12 @@ function QuickIdeaDialog({
   });
 
   useEffect(() => {
-    if (projectId && !projects.some((p) => p.id === projectId)) {
-      setProjectId('');
+    if (
+      projectId &&
+      projectId !== IDEA_PROJECT_AUTO &&
+      !projects.some((p) => p.id === projectId)
+    ) {
+      setProjectId(IDEA_PROJECT_AUTO);
     }
   }, [projects, projectId]);
 
@@ -88,7 +93,7 @@ function QuickIdeaDialog({
 
   const handleClearDraft = () => {
     setContent('');
-    setProjectId(defaultProjectId ?? '');
+    setProjectId(defaultProjectId || IDEA_PROJECT_AUTO);
     clearIdeaDraft(IDEA_MODAL_DRAFT_KEY);
     setDraftSaved(false);
     clearError('content');
@@ -107,10 +112,13 @@ function QuickIdeaDialog({
     setSubmitting(true);
     clearError('content');
     try {
-      const linked = projectId ? projects.find((p) => p.id === projectId) : undefined;
+      const isAutoProject = projectId === IDEA_PROJECT_AUTO;
+      const explicitProjectId = !isAutoProject && projectId ? projectId : null;
+      const linked = explicitProjectId ? projects.find((p) => p.id === explicitProjectId) : undefined;
       const created = await hubApi.createIdea({
         content: trimmed,
-        project_id: projectId || null,
+        project_id: explicitProjectId,
+        auto_match_project: isAutoProject,
         project_hint: linked?.name,
         source: 'topbar',
       });
@@ -120,11 +128,22 @@ function QuickIdeaDialog({
         setCachedIdeas([created, ...cached.filter((i) => i.id !== created.id)]);
       }
       onCreated();
-      toast.success(
-        linked
-          ? tx(`已记入「${linked.name}」`, `Saved to "${linked.name}"`)
-          : tx('灵感已保存', 'Idea saved'),
-      );
+      if (isAutoProject) {
+        toast.success(
+          created.project_name
+            ? tx(
+                `Decisions 已归类到「${created.project_name}」`,
+                `Decisions matched "${created.project_name}"`,
+              )
+            : tx('灵感已保存（通用）', 'Idea saved (General)'),
+        );
+      } else {
+        toast.success(
+          linked
+            ? tx(`已记入「${linked.name}」`, `Saved to "${linked.name}"`)
+            : tx('灵感已保存（通用）', 'Idea saved (General)'),
+        );
+      }
       onClose();
     } catch (err) {
       const msg = err instanceof Error ? err.message : tx('保存失败', 'Save failed');
@@ -232,6 +251,9 @@ function QuickIdeaDialog({
                     onChange={(e) => setProjectId(e.target.value)}
                     className="wf-input"
                   >
+                    <option value={IDEA_PROJECT_AUTO}>
+                      {tx('✨ 让 Decisions 判断', '✨ Auto (Decisions)')}
+                    </option>
                     <option value="">{tx('通用（暂不绑定项目）', 'General (Unlinked)')}</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>

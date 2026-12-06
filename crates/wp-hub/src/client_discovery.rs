@@ -189,10 +189,7 @@ fn resolve_cockpit_dir(use_system_defaults: bool) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-fn resolve_t3_userdata_dir(
-    data_root: &Path,
-    roots: &ResolvedClientRoots,
-) -> Option<PathBuf> {
+fn resolve_t3_userdata_dir(data_root: &Path, roots: &ResolvedClientRoots) -> Option<PathBuf> {
     if let Ok(override_dir) = std::env::var("WP_T3_USERDATA_DIR") {
         let trimmed = override_dir.trim();
         if !trimmed.is_empty() {
@@ -259,7 +256,12 @@ fn infer_provider_from_model(model_id: &str, fallback: &str) -> String {
         "claudeAgent".to_string()
     } else if lower.starts_with("gemini-") {
         "antigravity".to_string()
-    } else if lower.starts_with("gpt-") || lower.starts_with("codex") || lower.starts_with("o1") || lower.starts_with("o3") || lower.starts_with("o4") {
+    } else if lower.starts_with("gpt-")
+        || lower.starts_with("codex")
+        || lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+    {
         "codex".to_string()
     } else if fallback.is_empty() {
         "custom".to_string()
@@ -268,6 +270,7 @@ fn infer_provider_from_model(model_id: &str, fallback: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn push_model(
     by_id: &mut BTreeMap<String, WorkflowDiscoveredModelDto>,
     order: &mut Vec<String>,
@@ -383,7 +386,9 @@ fn extract_models_from_catalog_json(raw: &str) -> Vec<(String, String, Vec<Strin
     out
 }
 
-fn extract_codex_endpoint(codex_home: &Path) -> Option<(LocalApiEndpoint, Option<String>, Option<PathBuf>)> {
+fn extract_codex_endpoint(
+    codex_home: &Path,
+) -> Option<(LocalApiEndpoint, Option<String>, Option<PathBuf>)> {
     let config_path = codex_home.join("config.toml");
     let raw = std::fs::read_to_string(&config_path).ok()?;
     let val: toml::Value = toml::from_str(&raw).ok()?;
@@ -461,7 +466,9 @@ fn extract_codex_endpoint(codex_home: &Path) -> Option<(LocalApiEndpoint, Option
     ))
 }
 
-fn extract_claude_endpoint(claude_home: &Path) -> Option<(Option<LocalApiEndpoint>, Option<String>)> {
+fn extract_claude_endpoint(
+    claude_home: &Path,
+) -> Option<(Option<LocalApiEndpoint>, Option<String>)> {
     let settings_path = claude_home.join("settings.json");
     let raw = std::fs::read_to_string(&settings_path).ok()?;
     let val: Value = serde_json::from_str(&raw).ok()?;
@@ -604,8 +611,13 @@ pub async fn discover_workflow_clients(
 
     let allow_system = roots.use_system_defaults
         && !(is_truthy_env("WP_ISOLATED_CLIENTS") || is_truthy_env("WP_TEST_ISOLATE_ENV"));
-    let home = if allow_system { system_home_dir() } else { None };
-    let cockpit_dir = resolve_cockpit_dir(allow_system || std::env::var_os("WP_COCKPIT_DIR").is_some());
+    let home = if allow_system {
+        system_home_dir()
+    } else {
+        None
+    };
+    let cockpit_dir =
+        resolve_cockpit_dir(allow_system || std::env::var_os("WP_COCKPIT_DIR").is_some());
     let t3_userdata = resolve_t3_userdata_dir(&data_root, &roots);
 
     // 1. Discover Codex models (config.toml -> live ECPA /v1/models -> catalog JSON -> Cockpit cache)
@@ -762,7 +774,8 @@ pub async fn discover_workflow_clients(
         .iter()
         .filter_map(|id| codex_by_id.get(id).cloned())
         .collect();
-    let codex_detected = codex_bin.is_some() || codex_cfg_path.is_some() || !codex_models.is_empty();
+    let codex_detected =
+        codex_bin.is_some() || codex_cfg_path.is_some() || !codex_models.is_empty();
 
     // 2. Discover T3 Code (settings.json providerInstances + model-manifest.json + cockpit bindings + enabled codex ECPA models)
     let mut t3_by_id: BTreeMap<String, WorkflowDiscoveredModelDto> = BTreeMap::new();
@@ -789,10 +802,7 @@ pub async fn discover_workflow_clients(
                 {
                     t3_has_settings_instances = true;
                     for (inst_id, cfg) in instances {
-                        let enabled = cfg
-                            .get("enabled")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true);
+                        let enabled = cfg.get("enabled").and_then(Value::as_bool).unwrap_or(true);
                         let driver = cfg
                             .get("driver")
                             .and_then(Value::as_str)
@@ -938,17 +948,23 @@ pub async fn discover_workflow_clients(
             ag_extra_bins.push(h.join(".local/bin/agy"));
         }
     }
-    let ag_bin = find_binary_path("WP_AGY_BIN", &["agy", "antigravity"], &ag_extra_bins, allow_system);
+    let ag_bin = find_binary_path(
+        "WP_AGY_BIN",
+        &["agy", "antigravity"],
+        &ag_extra_bins,
+        allow_system,
+    );
     if let Some(ref cdir) = cockpit_dir {
         if cdir.join("antigravity_accounts.sqlite").is_file() {
             add_runtime_source(&mut ag_sources, "Cockpit Tools");
         }
     }
     // Pull Antigravity models from T3's model-manifest if present & Antigravity is detected
-    let ag_dir_present = roots
-        .gemini_root
-        .as_ref()
-        .is_some_and(|g| g.join("antigravity").is_dir() || g.join("antigravity-cli").is_dir() || g.join("GEMINI.md").is_file());
+    let ag_dir_present = roots.gemini_root.as_ref().is_some_and(|g| {
+        g.join("antigravity").is_dir()
+            || g.join("antigravity-cli").is_dir()
+            || g.join("GEMINI.md").is_file()
+    });
     if ag_bin.is_some() || ag_dir_present {
         if let Some(ref ud) = t3_userdata {
             if let Ok(manifest_raw) = std::fs::read_to_string(ud.join("model-manifest.json")) {
@@ -1029,7 +1045,12 @@ pub async fn discover_workflow_clients(
     if let Some(ref h) = home {
         claude_extra_bins.push(h.join(".local/bin/claude"));
     }
-    let claude_bin = find_binary_path("WP_CLAUDE_BIN", &["claude"], &claude_extra_bins, allow_system);
+    let claude_bin = find_binary_path(
+        "WP_CLAUDE_BIN",
+        &["claude"],
+        &claude_extra_bins,
+        allow_system,
+    );
     let claude_settings_path = roots
         .claude_home
         .as_ref()
@@ -1087,7 +1108,10 @@ pub async fn discover_workflow_clients(
                         .and_then(Value::as_array)
                     {
                         for item in arr {
-                            if let Some(mid) = item.as_str().or_else(|| item.get("id").and_then(Value::as_str)) {
+                            if let Some(mid) = item
+                                .as_str()
+                                .or_else(|| item.get("id").and_then(Value::as_str))
+                            {
                                 push_model(
                                     &mut claude_by_id,
                                     &mut claude_order,
@@ -1105,7 +1129,12 @@ pub async fn discover_workflow_clients(
             }
         }
     }
-    push_custom_models(&mut claude_by_id, &mut claude_order, "claude", &custom_models);
+    push_custom_models(
+        &mut claude_by_id,
+        &mut claude_order,
+        "claude",
+        &custom_models,
+    );
     let claude_models: Vec<String> = claude_order.clone();
     let claude_details: Vec<WorkflowDiscoveredModelDto> = claude_order
         .iter()

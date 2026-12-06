@@ -58,6 +58,8 @@ pub struct CreateIdeaRequest {
     #[serde(default)]
     pub project_id: Option<String>,
     #[serde(default)]
+    pub auto_match_project: Option<bool>,
+    #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
     pub source_device: Option<String>,
@@ -75,6 +77,8 @@ pub struct UpdateIdeaRequest {
     pub project_hint: Option<String>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub project_id: Option<Option<String>>,
+    #[serde(default)]
+    pub auto_match_project: Option<bool>,
     pub status: Option<IdeaStatus>,
 }
 

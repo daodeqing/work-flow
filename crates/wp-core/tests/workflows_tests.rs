@@ -114,7 +114,11 @@ fn workflow_seed_crud_clone_reset_and_delete_protection() {
 
     // 1. Fresh DB starts empty (no pre-seeded builtin row); canonical seed helper remains available for templates
     let list = core.list_workflows(None).unwrap();
-    assert!(list.is_empty(), "expected empty workflows on fresh DB, got {}", list.len());
+    assert!(
+        list.is_empty(),
+        "expected empty workflows on fresh DB, got {}",
+        list.len()
+    );
     let canonical = builtin_reference_workflow_seed();
     assert_eq!(canonical.subagents.len(), 5);
     assert!(!canonical.subagents[0].is_readonly);
@@ -692,9 +696,16 @@ fn workflow_sync_preserves_user_configs_enforces_antigravity_cap_and_rolls_back(
         .iter()
         .flat_map(|c| c.native_agent_paths.iter().map(PathBuf::from))
         .collect();
-    assert!(!native_paths.is_empty(), "expected native agent/workflow files");
+    assert!(
+        !native_paths.is_empty(),
+        "expected native agent/workflow files"
+    );
     for np in &native_paths {
-        assert!(np.is_file(), "expected native agent file at {}", np.display());
+        assert!(
+            np.is_file(),
+            "expected native agent file at {}",
+            np.display()
+        );
     }
     assert!(!applied.dry_run);
     assert!(!applied.backup_id.is_empty());
@@ -870,8 +881,9 @@ fn launch_prompt_and_custom_handoff_client_label_preserve_custom_names() {
     assert!(prompt_resp.prompt.contains("Prompt Launch Proj"));
     assert!(prompt_resp.prompt.contains("全栈实现执行者"));
     assert!(prompt_resp.prompt.contains("[只读检查 — 严禁修改代码]"));
-    assert!(prompt_resp.prompt.contains("workflow_get_for_project"));
-    assert!(prompt_resp.prompt.contains("handoff_update"));
+    assert!(prompt_resp.prompt.contains("wf_context"));
+    assert!(prompt_resp.prompt.contains("wf_skill"));
+    assert!(prompt_resp.prompt.contains("wf_record"));
 
     let t3_prompt = core
         .build_workflow_launch_prompt(
@@ -2138,7 +2150,10 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
             native_paths.push(p);
         }
     }
-    assert!(!native_paths.is_empty(), "expected native agent files on sync");
+    assert!(
+        !native_paths.is_empty(),
+        "expected native agent files on sync"
+    );
 
     // Verify SKILL.md roots for Antigravity, Codex, Cindy, CindyGlobal, T3
     let skill_roots = vec![
@@ -2182,8 +2197,8 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
         }
 
         let unified = std::fs::read_to_string(root.join("workflow").join("SKILL.md")).unwrap();
-        assert!(unified.contains("workflow_get_for_project"));
-        assert!(unified.contains("workflow_list"));
+        assert!(unified.contains("wf_workflow"));
+        assert!(unified.contains("wf_skill"));
         assert!(unified.contains("/wf-快修"));
         assert!(unified.contains("/wf-hotfix-qa"));
         assert!(unified.contains(&quick_wf.id));
@@ -2191,7 +2206,9 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
 
         let single = std::fs::read_to_string(root.join("wf-快修").join("SKILL.md")).unwrap();
         assert!(single.contains(&quick_wf.id));
-        assert!(single.contains("workflow_get("));
+        assert!(single.contains("wf_workflow("));
+        assert!(single.contains("wf_context("));
+        assert!(single.contains("wf_skill("));
         assert!(single.contains("快速修复实施"));
         assert!(single.contains("只读回归复核"));
         assert!(single.contains("[只读检查 — 严禁修改代码]"));
@@ -2220,7 +2237,8 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
         );
     }
     let claude_unified = std::fs::read_to_string(claude_cmds.join("workflow.md")).unwrap();
-    assert!(claude_unified.contains("workflow_get_for_project"));
+    assert!(claude_unified.contains("wf_workflow"));
+    assert!(claude_unified.contains("wf_skill"));
     assert!(claude_unified.contains("/wf-快修"));
     let claude_quick = std::fs::read_to_string(claude_cmds.join("wf-快修.md")).unwrap();
     assert!(claude_quick.contains(&quick_wf.id));

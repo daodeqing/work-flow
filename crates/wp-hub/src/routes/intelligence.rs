@@ -4,19 +4,21 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
+use wp_core::dto::common::HubEvent;
 use wp_core::dto::intelligence::{
     AdvisorContextBundleDto, AdvisorConversationDto, AdvisorMessageDto, AdvisorReportDto,
-    AppendAdvisorMessageRequest, BuildAdvisorContextRequest, ConfigSnapshotDiffDto,
-    ConfigSnapshotDto, CreateAdvisorConversationRequest, CreateAdvisorReportRequest,
-    CreateConfigSnapshotRequest, ErrorTriageRequest, ErrorTriageResponseDto, GitWorktreeItemDto,
-    GuardrailTemplateDto, HabitExperienceCardDto, InstructionAuditOverviewDto,
-    McpInventoryResponse, McpProbeRequest, McpProbeResultDto, PatchAdvisorReportRequest,
-    PatchExperienceCardRequest, PortfolioBriefDto, ProjectAdvisorBriefDto,
-    RefreshSkillReputationRequest, ResolveEffectiveRulesRequest, ResolveEffectiveRulesResponse,
-    SanitizeTextRequest, SanitizeTextResponse, SessionResumeGroupDto, SimulateSkillTriggerRequest,
-    SimulateSkillTriggerResponse, SkillAuditOverviewDto, SkillReputationDto, SkillUserReviewDto,
-    UpsertExperienceCardRequest, UpsertSkillReviewRequest, UpsertWorkModeRequest,
-    WorkModeProfileDto, WorkflowHabitsDto,
+    AppendAdvisorMessageRequest, BatchUpdateSkillRoutingRequest, BatchUpdateSkillRoutingResponse,
+    BuildAdvisorContextRequest, ConfigSnapshotDiffDto, ConfigSnapshotDto,
+    CreateAdvisorConversationRequest, CreateAdvisorReportRequest, CreateConfigSnapshotRequest,
+    ErrorTriageRequest, ErrorTriageResponseDto, GitWorktreeItemDto, GuardrailTemplateDto,
+    HabitExperienceCardDto, InstructionAuditOverviewDto, McpInventoryResponse, McpProbeRequest,
+    McpProbeResultDto, PatchAdvisorReportRequest, PatchExperienceCardRequest, PortfolioBriefDto,
+    ProjectAdvisorBriefDto, RefreshSkillReputationRequest, ResolveEffectiveRulesRequest,
+    ResolveEffectiveRulesResponse, SanitizeTextRequest, SanitizeTextResponse,
+    SessionResumeGroupDto, SimulateSkillTriggerRequest, SimulateSkillTriggerResponse,
+    SkillAuditOverviewDto, SkillReputationDto, SkillRoutingPolicyDto, SkillTriggerMatchDto,
+    SkillUserReviewDto, UpdateSkillRoutingRequest, UpsertExperienceCardRequest,
+    UpsertSkillReviewRequest, UpsertWorkModeRequest, WorkModeProfileDto, WorkflowHabitsDto,
 };
 use wp_core::dto::projects::OpenDirResponse;
 use wp_core::habits::ProjectHoverTagDto;
@@ -312,10 +314,125 @@ pub async fn upsert_skill_review(
     Ok(Json(review))
 }
 
+pub async fn update_skill_routing(
+    State(state): State<AppState>,
+    Path(slug): Path<String>,
+    AppJson(req): AppJson<UpdateSkillRoutingRequest>,
+) -> Result<Json<SkillRoutingPolicyDto>, ApiError> {
+    let policy = state
+        .run_core(move |core| core.set_skill_routing_mode(&slug, req.mode))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: vec!["skill_routing".to_string()],
+        drift_count: 0,
+    });
+    Ok(Json(policy))
+}
+
+pub async fn batch_update_skill_routing(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<BatchUpdateSkillRoutingRequest>,
+) -> Result<Json<BatchUpdateSkillRoutingResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.batch_set_skill_routing_mode(req))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: vec!["skill_routing".to_string()],
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
 pub async fn simulate_skill_trigger(
     State(state): State<AppState>,
     AppJson(req): AppJson<SimulateSkillTriggerRequest>,
 ) -> Result<Json<SimulateSkillTriggerResponse>, ApiError> {
+    let prompt_trimmed = req.prompt.trim().to_string();
+    if prompt_trimmed.is_empty() {
+        return Err(ApiError::validation("prompt cannot be empty"));
+    }
+
+    let (dec_cfg, candidates, sanitized_prompt) = state
+        .run_core({
+            let p = prompt_trimmed.clone();
+            move |core| {
+                let dec = core.effective_decisions_config()?;
+                let cands = core.collect_routable_skills(true)?;
+                let san = core.sanitize_for_external_decision(&p)?;
+                Ok((dec, cands, san))
+            }
+        })
+        .await?;
+
+    let (dec_url, dec_model, dec_key_opt) = dec_cfg;
+    if let Some(ref api_key) = dec_key_opt {
+        let candidate_tuples: Vec<(String, String, String)> = candidates
+            .iter()
+            .map(|c| (c.slug.clone(), c.name.clone(), c.description.clone()))
+            .collect();
+        if let Ok(ranked) = state
+            .decisions_client
+            .rank_skills(
+                &dec_url,
+                &dec_model,
+                api_key,
+                &sanitized_prompt,
+                &candidate_tuples,
+            )
+            .await
+        {
+            let cand_map: std::collections::HashMap<String, _> = candidates
+                .into_iter()
+                .map(|c| (c.slug.clone(), c))
+                .collect();
+            let mut matches = Vec::new();
+            for (slug, prob, _conf) in ranked.into_iter().take(8) {
+                if prob < 0.25 {
+                    continue;
+                }
+                let Some(c) = cand_map.get(&slug) else {
+                    continue;
+                };
+                let confidence = if prob >= 0.65 {
+                    "high"
+                } else if prob >= 0.35 {
+                    "medium"
+                } else {
+                    "low"
+                };
+                let installed_on_client = req
+                    .client
+                    .map(|cl| c.installed_clients.contains(&cl))
+                    .unwrap_or(true);
+                matches.push(SkillTriggerMatchDto {
+                    slug: c.slug.clone(),
+                    name: c.name.clone(),
+                    score: (prob * 100.0).round() / 100.0,
+                    confidence: confidence.to_string(),
+                    matched_terms: vec!["semantic".to_string()],
+                    installed_on_client,
+                });
+            }
+            let ambiguity_warning = if matches.len() >= 2
+                && matches[0].score >= 0.35
+                && (matches[0].score - matches[1].score).abs() <= 0.10
+            {
+                Some(format!(
+                    "Close semantic scores between '{}' and '{}'; consider tightening trigger descriptions.",
+                    matches[0].slug, matches[1].slug
+                ))
+            } else {
+                None
+            };
+            return Ok(Json(SimulateSkillTriggerResponse {
+                prompt: prompt_trimmed,
+                matches,
+                ambiguity_warning,
+                engine: Some("gemini-decisions".to_string()),
+            }));
+        }
+    }
+
     let resp = state
         .run_core(move |core| core.simulate_skill_trigger(req))
         .await?;

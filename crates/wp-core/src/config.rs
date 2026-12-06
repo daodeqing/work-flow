@@ -10,6 +10,9 @@ use crate::workspace::atomic_write;
 pub const DEFAULT_PORT: u16 = 18420;
 pub const DEFAULT_STALE_DAYS: u32 = 7;
 pub const DEFAULT_CONTEXT_BUDGET_TOKENS: usize = 1200;
+pub const DEFAULT_DECISIONS_API_URL: &str =
+    "https://generativelanguage.googleapis.com/v1beta/decisions"; // DECOUPLING_ALLOW: opt-in user-configured Gemini Decisions API
+pub const DEFAULT_DECISIONS_MODEL: &str = "gemini-decision-1";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ClientRootsConfig {
@@ -409,6 +412,12 @@ pub struct AppConfig {
     #[serde(default)]
     pub github_oauth_client_id: Option<String>,
     #[serde(default)]
+    pub decisions_api_url: Option<String>,
+    #[serde(default)]
+    pub decisions_model: Option<String>,
+    #[serde(default)]
+    pub decisions_api_key: Option<String>,
+    #[serde(default)]
     pub client_roots: ClientRootsConfig,
 }
 
@@ -435,6 +444,9 @@ impl Default for AppConfig {
             local_client_token: None,
             t3_export_dir: None,
             github_oauth_client_id: None,
+            decisions_api_url: None,
+            decisions_model: None,
+            decisions_api_key: None,
             client_roots: ClientRootsConfig::default(),
         }
     }
@@ -454,6 +466,11 @@ impl AppConfig {
             ));
         }
         if let Some(ref url) = self.relay_url {
+            if !url.trim().is_empty() {
+                validate_relay_url(url)?;
+            }
+        }
+        if let Some(ref url) = self.decisions_api_url {
             if !url.trim().is_empty() {
                 validate_relay_url(url)?;
             }
@@ -544,6 +561,7 @@ impl AppConfig {
                 .as_deref()
                 .is_some_and(|h| !h.trim().is_empty());
 
+        let (eff_dec_url, eff_dec_model, eff_dec_key) = self.effective_decisions_config();
         AppSettingsDto {
             port: self.port,
             stale_days: self.stale_days,
@@ -551,7 +569,40 @@ impl AppConfig {
             relay_token_configured,
             t3_export_dir: self.t3_export_dir.clone(),
             github_oauth_client_id: self.effective_github_oauth_client_id(),
+            decisions_api_url: Some(eff_dec_url),
+            decisions_model: Some(eff_dec_model),
+            decisions_api_key_configured: eff_dec_key.is_some(),
+            decisions_api_key_masked: eff_dec_key.as_deref().map(mask_secret_key),
         }
+    }
+
+    pub fn effective_decisions_config(&self) -> (String, String, Option<String>) {
+        let url = non_empty_env("WP_DECISIONS_API_URL")
+            .or_else(|| {
+                self.decisions_api_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| DEFAULT_DECISIONS_API_URL.to_string());
+        let model = non_empty_env("WP_DECISIONS_MODEL")
+            .or_else(|| {
+                self.decisions_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            })
+            .unwrap_or_else(|| DEFAULT_DECISIONS_MODEL.to_string());
+        let api_key = non_empty_env("WP_DECISIONS_API_KEY").or_else(|| {
+            self.decisions_api_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+        });
+        (url, model, api_key)
     }
 
     pub fn effective_github_oauth_client_id(&self) -> Option<String> {
@@ -613,8 +664,55 @@ impl AppConfig {
                 self.github_oauth_client_id = Some(trimmed);
             }
         }
+        if let Some(api_url) = req.decisions_api_url {
+            let trimmed = api_url.trim();
+            self.decisions_api_url = if trimmed.is_empty() {
+                None
+            } else {
+                Some(validate_relay_url(trimmed)?)
+            };
+        }
+        if let Some(model) = req.decisions_model {
+            let trimmed = model.trim().to_string();
+            if trimmed.is_empty() {
+                self.decisions_model = None;
+            } else {
+                if trimmed.len() > 128
+                    || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Err(WpError::Validation(
+                        "decisions_model must be a valid model identifier".to_string(),
+                    ));
+                }
+                self.decisions_model = Some(trimmed);
+            }
+        }
+        if let Some(api_key) = req.decisions_api_key {
+            let trimmed = api_key.trim().to_string();
+            if trimmed.is_empty() {
+                self.decisions_api_key = None;
+            } else {
+                if trimmed.chars().any(|c| c.is_control()) || trimmed.len() > 512 {
+                    return Err(WpError::Validation(
+                        "decisions_api_key format is invalid".to_string(),
+                    ));
+                }
+                self.decisions_api_key = Some(trimmed);
+            }
+        }
         Ok(())
     }
+}
+
+pub fn mask_secret_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 8 {
+        return "****".to_string();
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars[chars.len().saturating_sub(4)..].iter().collect();
+    format!("{prefix}...{suffix}")
 }
 
 fn validate_t3_export_dir(raw: &str) -> WpResult<()> {

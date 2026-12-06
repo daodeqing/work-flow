@@ -279,6 +279,321 @@ pub async fn internal_record_verification(
     Ok(Json(exec_record_verification(&state, input).await?))
 }
 
+pub async fn exec_wf_skill(
+    state: &AppState,
+    input: wp_core::dto::mcp::WfSkillInput,
+) -> Result<wp_core::dto::mcp::WfSkillOutput, ApiError> {
+    let task_trimmed = input.task.trim().to_string();
+    if task_trimmed.is_empty() {
+        return Err(ApiError::validation("task cannot be empty"));
+    }
+    let limit = input.limit.unwrap_or(2).clamp(1, 5);
+    let include_pinned = input.include_pinned.unwrap_or(true);
+
+    let (dec_cfg, candidates, sanitized_task) = state
+        .run_core({
+            let t = task_trimmed.clone();
+            move |core| {
+                let dec = core.effective_decisions_config()?;
+                let cands = core.collect_routable_skills(include_pinned)?;
+                let san = core.sanitize_for_external_decision(&t)?;
+                Ok((dec, cands, san))
+            }
+        })
+        .await?;
+
+    let (dec_url, dec_model, dec_key_opt) = dec_cfg;
+    if let Some(ref api_key) = dec_key_opt {
+        if !candidates.is_empty() {
+            let candidate_tuples: Vec<(String, String, String)> = candidates
+                .iter()
+                .map(|c| (c.slug.clone(), c.name.clone(), c.description.clone()))
+                .collect();
+            if let Ok(ranked) = state
+                .decisions_client
+                .rank_skills(
+                    &dec_url,
+                    &dec_model,
+                    api_key,
+                    &sanitized_task,
+                    &candidate_tuples,
+                )
+                .await
+            {
+                let ranked_items: Vec<(String, f64, Vec<String>)> = ranked
+                    .into_iter()
+                    .filter(|(_, prob, _)| *prob >= 0.25)
+                    .map(|(slug, prob, _conf)| {
+                        (
+                            slug,
+                            (prob * 100.0).round() / 100.0,
+                            vec!["semantic".to_string()],
+                        )
+                    })
+                    .collect();
+                if ranked_items.is_empty() {
+                    return Ok(wp_core::dto::mcp::WfSkillOutput {
+                        engine: "gemini-decisions".to_string(),
+                        reason: "No skills matched task above threshold via Gemini Decisions."
+                            .to_string(),
+                        matches: Vec::new(),
+                    });
+                }
+                let reason = format!(
+                    "Selected top {} skill(s) via Gemini Decisions ({dec_model}).",
+                    ranked_items.len().min(limit)
+                );
+                let out = state
+                    .run_core(move |core| {
+                        Ok(core.materialize_wf_skill_matches(
+                            "gemini-decisions",
+                            reason,
+                            ranked_items,
+                            &candidates,
+                            limit,
+                        ))
+                    })
+                    .await?;
+                return Ok(out);
+            }
+        }
+    }
+
+    state
+        .run_core(move |core| core.mcp_wf_skill_local(input))
+        .await
+}
+
+pub async fn exec_wf_context(
+    state: &AppState,
+    input: wp_core::dto::mcp::WfContextInput,
+) -> Result<wp_core::dto::mcp::WfContextOutput, ApiError> {
+    state.run_core(move |core| core.mcp_wf_context(input)).await
+}
+
+pub async fn exec_wf_record(
+    state: &AppState,
+    input: wp_core::dto::mcp::WfRecordInput,
+) -> Result<Value, ApiError> {
+    let mut matched_project_id = None;
+    if input.kind.trim().eq_ignore_ascii_case("idea")
+        && input
+            .project
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(t) = input
+            .title
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(t.to_string());
+        }
+        if let Some(c) = input
+            .content
+            .as_deref()
+            .or(input.summary.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(c.to_string());
+        }
+        if let Some(tags) = input.tags.as_ref().filter(|v| !v.is_empty()) {
+            parts.push(format!("tags: {}", tags.join(", ")));
+        }
+        if !parts.is_empty() {
+            matched_project_id =
+                super::ideas::auto_match_idea_project(state, &parts.join("\n")).await;
+        }
+    }
+
+    state
+        .run_core(move |core| core.mcp_wf_record(input, matched_project_id))
+        .await
+}
+
+pub async fn exec_wf_workflow(
+    state: &AppState,
+    input: wp_core::dto::mcp::WfWorkflowInput,
+) -> Result<Value, ApiError> {
+    let action = input.action.trim().to_ascii_lowercase();
+    match action.as_str() {
+        "verify" => {
+            let workflow_id = input
+                .workflow_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::validation("workflow_id is required for action=verify"))?
+                .to_string();
+            let out = exec_workflow_verify(state, WorkflowVerifyInput { workflow_id }).await?;
+            serde_json::to_value(out).map_err(|e| ApiError::internal(e.to_string()))
+        }
+        "dispatch" => {
+            let workflow_id = input
+                .workflow_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::validation("workflow_id is required for action=dispatch"))?
+                .to_string();
+            let task_prompt = input
+                .task_prompt
+                .as_deref()
+                .or(input.task.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    ApiError::validation("task_prompt or task is required for action=dispatch")
+                })?
+                .to_string();
+            let dispatch_input = WorkflowDispatchSubagentInput {
+                workflow_id,
+                subagent_id: input.subagent_id,
+                subagent_name: input.subagent_name,
+                task_prompt,
+                working_dir: input.working_dir,
+                mode: input.mode,
+                timeout_sec: input.timeout_sec,
+            };
+            let out = exec_workflow_dispatch_subagent(state, dispatch_input).await?;
+            serde_json::to_value(out).map_err(|e| ApiError::internal(e.to_string()))
+        }
+        "route" => {
+            let task = input
+                .task
+                .as_deref()
+                .or(input.task_prompt.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| ApiError::validation("task is required for action=route"))?
+                .to_string();
+            let project_ref = input.project.clone();
+            let prep = state
+                .run_core({
+                    let t = task.clone();
+                    let p_ref = project_ref.clone();
+                    move |core| {
+                        let (url, model, key_opt) = core.effective_decisions_config()?;
+                        let Some(api_key) = key_opt else {
+                            return Ok(None);
+                        };
+                        let workflows = core.list_workflows(None)?;
+                        if workflows.is_empty() {
+                            return Ok(None);
+                        }
+                        let san_task = core.sanitize_for_external_decision(&t)?;
+                        let bound_tag = p_ref.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                        let wf_tuples: Vec<(String, String, String, String)> = workflows
+                            .iter()
+                            .map(|w| {
+                                let subs = w
+                                    .subagents
+                                    .iter()
+                                    .map(|s| s.name.clone())
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                let desc = format!(
+                                    "{} | model={} | subagents=[{}] | bound={}",
+                                    w.description,
+                                    w.planner.model_id,
+                                    subs,
+                                    bound_tag.unwrap_or("-")
+                                );
+                                (
+                                    w.id.clone(),
+                                    w.name.clone(),
+                                    desc,
+                                    w.planner.client_id.clone(),
+                                )
+                            })
+                            .collect();
+                        let mut clients: Vec<String> = workflows
+                            .iter()
+                            .map(|w| w.planner.client_id.clone())
+                            .collect();
+                        clients.sort();
+                        clients.dedup();
+                        Ok(Some((
+                            url, model, api_key, san_task, workflows, wf_tuples, clients,
+                        )))
+                    }
+                })
+                .await?;
+
+            if let Some((url, model, api_key, san_task, workflows, wf_tuples, clients)) = prep {
+                if let Ok((Some(chosen_id), chosen_client_opt, prob)) = state
+                    .decisions_client
+                    .route_workflow(&url, &model, &api_key, &san_task, &wf_tuples, &clients)
+                    .await
+                {
+                    if let Some(wf) = workflows.into_iter().find(|w| w.id == chosen_id) {
+                        let rec_client =
+                            chosen_client_opt.unwrap_or_else(|| wf.planner.client_id.clone());
+                        let route_out = wp_core::dto::mcp::WfWorkflowRouteOutput {
+                            engine: "gemini-decisions".to_string(),
+                            workflow_id: Some(wf.id.clone()),
+                            workflow_name: Some(wf.name.clone()),
+                            recommended_client: Some(rec_client.clone()),
+                            reason: format!(
+                                "Gemini Decisions ({model}) routed task to '{}' led by '{}' (score {:.2}).",
+                                wf.name, rec_client, prob
+                            ),
+                            next_step: format!(
+                                "Call wf_workflow(action=\"get\", workflow_id=\"{}\") or action=\"verify\" before dispatching.",
+                                wf.id
+                            ),
+                        };
+                        return serde_json::to_value(route_out)
+                            .map_err(|e| ApiError::internal(e.to_string()));
+                    }
+                }
+            }
+
+            state
+                .run_core(move |core| core.mcp_wf_workflow_sync(input))
+                .await
+        }
+        _ => {
+            state
+                .run_core(move |core| core.mcp_wf_workflow_sync(input))
+                .await
+        }
+    }
+}
+
+pub async fn internal_wf_skill(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<wp_core::dto::mcp::WfSkillInput>,
+) -> Result<Json<wp_core::dto::mcp::WfSkillOutput>, ApiError> {
+    Ok(Json(exec_wf_skill(&state, input).await?))
+}
+
+pub async fn internal_wf_context(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<wp_core::dto::mcp::WfContextInput>,
+) -> Result<Json<wp_core::dto::mcp::WfContextOutput>, ApiError> {
+    Ok(Json(exec_wf_context(&state, input).await?))
+}
+
+pub async fn internal_wf_record(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<wp_core::dto::mcp::WfRecordInput>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(exec_wf_record(&state, input).await?))
+}
+
+pub async fn internal_wf_workflow(
+    State(state): State<AppState>,
+    AppJson(input): AppJson<wp_core::dto::mcp::WfWorkflowInput>,
+) -> Result<Json<Value>, ApiError> {
+    Ok(Json(exec_wf_workflow(&state, input).await?))
+}
+
 // --- Streamable HTTP (/mcp) & Legacy SSE (/sse + /mcp/message) ---
 
 pub async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
@@ -731,15 +1046,13 @@ async fn handle_tools_call(
                 Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
             }
         }
-        "workflow_discover_clients" => {
-            match exec_workflow_discover_clients(state).await {
-                Ok(clients) => {
-                    let out = json!({ "clients": clients, "total": clients.len() });
-                    jsonrpc_result(req_id, tool_ok_result(&out, include_structured))
-                }
-                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+        "workflow_discover_clients" => match exec_workflow_discover_clients(state).await {
+            Ok(clients) => {
+                let out = json!({ "clients": clients, "total": clients.len() });
+                jsonrpc_result(req_id, tool_ok_result(&out, include_structured))
             }
-        }
+            Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+        },
         "workflow_verify" => {
             let input: WorkflowVerifyInput = match serde_json::from_value(args) {
                 Ok(v) => v,
@@ -756,6 +1069,46 @@ async fn handle_tools_call(
                 Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
             };
             match exec_workflow_dispatch_subagent(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "wf_skill" => {
+            let input: wp_core::dto::mcp::WfSkillInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_wf_skill(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "wf_context" => {
+            let input: wp_core::dto::mcp::WfContextInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_wf_context(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "wf_record" => {
+            let input: wp_core::dto::mcp::WfRecordInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_wf_record(state, input).await {
+                Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
+                Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
+            }
+        }
+        "wf_workflow" => {
+            let input: wp_core::dto::mcp::WfWorkflowInput = match serde_json::from_value(args) {
+                Ok(v) => v,
+                Err(err) => return jsonrpc_error(req_id, -32602, format!("invalid params: {err}")),
+            };
+            match exec_wf_workflow(state, input).await {
                 Ok(out) => jsonrpc_result(req_id, tool_ok_result(&out, include_structured)),
                 Err(err) => jsonrpc_result(req_id, tool_err_result(&err.message)),
             }

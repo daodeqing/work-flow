@@ -17,6 +17,7 @@ export interface ProjectSummary {
 
 export const IDEA_MAIN_DRAFT_KEY = 'wf:draft:idea:main';
 export const IDEA_MODAL_DRAFT_KEY = 'wf:draft:idea:modal';
+export const IDEA_PROJECT_AUTO = '__decisions__';
 
 const IDEAS_SWR_STORAGE_KEY = 'wf:swr:ideas:v1';
 const IDEAS_SWR_TTL_MS = 5 * 60 * 1000;
@@ -35,8 +36,9 @@ export function loadIdeaDraft(key: string): IdeaDraft | null {
     const parsed = JSON.parse(raw) as Partial<IdeaDraft> | null;
     if (!parsed || typeof parsed !== 'object') return null;
     const content = typeof parsed.content === 'string' ? parsed.content : '';
-    const projectId = typeof parsed.projectId === 'string' ? parsed.projectId : '';
-    if (!content && !projectId) return null;
+    const projectId =
+      typeof parsed.projectId === 'string' ? parsed.projectId : IDEA_PROJECT_AUTO;
+    if (!content && (!projectId || projectId === IDEA_PROJECT_AUTO)) return null;
     return {
       content,
       projectId,
@@ -54,8 +56,8 @@ export function saveIdeaDraft(
   if (typeof window === 'undefined') return false;
   try {
     const hasContent = draft.content.length > 0;
-    const hasProject = draft.projectId.length > 0;
-    if (!hasContent && !hasProject) {
+    const hasCustomProject = draft.projectId !== IDEA_PROJECT_AUTO;
+    if (!hasContent && !hasCustomProject) {
       window.localStorage.removeItem(key);
       return false;
     }

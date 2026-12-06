@@ -120,6 +120,14 @@ pub struct AppSettingsDto {
     pub t3_export_dir: Option<String>,
     #[serde(default)]
     pub github_oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub decisions_api_url: Option<String>,
+    #[serde(default)]
+    pub decisions_model: Option<String>,
+    #[serde(default)]
+    pub decisions_api_key_configured: bool,
+    #[serde(default)]
+    pub decisions_api_key_masked: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -131,4 +139,32 @@ pub struct UpdateSettingsRequest {
     pub t3_export_dir: Option<String>,
     #[serde(default)]
     pub github_oauth_client_id: Option<String>,
+    #[serde(default)]
+    pub decisions_api_url: Option<String>,
+    #[serde(default)]
+    pub decisions_model: Option<String>,
+    #[serde(default)]
+    pub decisions_api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TestDecisionsRequest {
+    #[serde(default)]
+    pub api_url: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TestDecisionsResponse {
+    pub ok: bool,
+    pub endpoint: String,
+    pub model: String,
+    pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub noul_score: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }

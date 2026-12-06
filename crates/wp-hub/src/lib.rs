@@ -1,5 +1,6 @@
 pub mod cli;
 pub mod client_discovery;
+pub mod decisions_client;
 pub mod error;
 pub mod github_client;
 pub mod mcp_probe;

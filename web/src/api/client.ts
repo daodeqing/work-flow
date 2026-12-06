@@ -50,6 +50,8 @@ import type {
   SyncPreviewResponse,
   SyncRollbackResponse,
   SyncSkillRequest,
+  TestDecisionsRequest,
+  TestDecisionsResponse,
   UpdateClientInstructionRequest,
   UpdateIdeaRequest,
   UpdateProjectRequest,
@@ -583,6 +585,11 @@ export const hubApi = {
   updateSettings: (body: UpdateSettingsRequest) =>
     requestJson<AppSettingsDto>('/api/v1/settings', {
       method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  testDecisions: (body: TestDecisionsRequest = {}) =>
+    requestJson<TestDecisionsResponse>('/api/v1/decisions/test', {
+      method: 'POST',
       body: JSON.stringify(body),
     }),
   relaySyncNow: () =>

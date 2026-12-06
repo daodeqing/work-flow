@@ -102,6 +102,40 @@ pub fn sanitize_for_relay(text: &str, sensitive_paths: &[String]) -> String {
     sanitize_for_relay_counted(text, sensitive_paths).0
 }
 
+pub fn sanitize_for_external_decision(
+    raw: &str,
+    data_root: &Path,
+    project_paths: &[String],
+) -> String {
+    let mut sensitive = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(home) = system_home_dir() {
+        push_path_variants(&mut sensitive, &mut seen, &home.to_string_lossy());
+        if let Ok(canon) = std::fs::canonicalize(&home) {
+            push_path_variants(&mut sensitive, &mut seen, &canon.to_string_lossy());
+        }
+    }
+    push_path_variants(&mut sensitive, &mut seen, &data_root.to_string_lossy());
+    if let Ok(canon) = std::fs::canonicalize(data_root) {
+        push_path_variants(&mut sensitive, &mut seen, &canon.to_string_lossy());
+    }
+    for p in project_paths {
+        push_path_variants(&mut sensitive, &mut seen, p);
+        if let Ok(canon) = std::fs::canonicalize(p) {
+            push_path_variants(&mut sensitive, &mut seen, &canon.to_string_lossy());
+        }
+    }
+    sensitive.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+
+    let cleaned = sanitize_for_relay(raw, &sensitive);
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= 4000 {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(4000).collect()
+    }
+}
+
 pub(crate) fn sanitize_for_relay_counted(
     text: &str,
     sensitive_paths: &[String],

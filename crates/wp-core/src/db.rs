@@ -24,6 +24,7 @@ const MIGRATION_0016_SQL: &str =
     include_str!("../migrations/0016_commit_verifications_and_handoff_context.sql");
 const MIGRATION_0017_SQL: &str =
     include_str!("../migrations/0017_clear_unmodified_builtin_workflow.sql");
+const MIGRATION_0018_SQL: &str = include_str!("../migrations/0018_skill_routing_policies.sql");
 
 pub fn open_connection(db_path: &Path) -> WpResult<Connection> {
     if let Some(parent) = db_path.parent() {
@@ -302,6 +303,19 @@ pub fn run_migrations(conn: &Connection) -> WpResult<()> {
             let now = Utc::now().to_rfc3339();
             conn.execute(
                 "INSERT INTO schema_migrations(version, name, applied_at) VALUES (17, '0017_clear_unmodified_builtin_workflow', ?1)",
+                [now],
+            )?;
+        }
+        let applied_m20: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 18",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m20 == 0 {
+            conn.execute_batch(MIGRATION_0018_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (18, '0018_skill_routing_policies', ?1)",
                 [now],
             )?;
         }
