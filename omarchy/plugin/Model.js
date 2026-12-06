@@ -129,6 +129,9 @@ function buildProjectRows(projects, pulse) {
       localPath: p.local_path || "",
       githubRepo: p.github_repo || (sum && sum.github_repo) || "",
       nextAction: p.next_action || p.latest_handoff_summary || "",
+      percent: (sum && sum.percent !== undefined && sum.percent !== null && isFinite(Number(sum.percent))) ? Math.round(Number(sum.percent)) : null,
+      subtitle: sanitizePlainText((sum && sum.latest_achievement && sum.latest_achievement.title) || p.next_action || p.latest_handoff_summary || p.github_repo || "", 64),
+      stageLabel: (sum && sum.stage_label) ? sanitizePlainText(sum.stage_label, 16) : "",
       clientSources: Array.isArray(p.client_sources) ? p.client_sources.slice() : [],
       latestClientSource: p.latest_client_source || "",
       health: health
@@ -192,12 +195,18 @@ function statusLabel(status) {
   return "Active";
 }
 
-var BASELINE_CLIENTS = ["codex", "antigravity", "claude", "t3"];
+var BASELINE_CLIENTS = ["antigravity", "codex", "claude", "t3"];
 var CLIENT_DISPLAY_NAMES = {
   codex: "Codex",
   antigravity: "Antigravity",
   claude: "Claude",
   t3: "T3"
+};
+var CLIENT_BRAND_COLORS = {
+  antigravity: "#3B82F6",
+  codex: "#10B981",
+  claude: "#F97316",
+  t3: "#A855F7"
 };
 
 function sanitizePlainText(raw, maxLen) {
@@ -231,22 +240,61 @@ function evalCubicBezier(p0, cp1, cp2, p3, t) {
   };
 }
 
-function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjects) {
+function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjects, toneFilter) {
   var limit = Math.max(1, Number(maxProjects || 5));
   var allRows = buildProjectRows(projects, pulse);
-  var visProjects = allRows.slice(0, limit);
+  var filterTone = String(toneFilter || "all");
+  var filteredRows = filterTone === "all" ? allRows : filterProjectRows(allRows, "", filterTone);
+  var visProjects = filteredRows.slice(0, limit);
   var counts = summarizeHealthCounts(allRows);
 
+  var statusCounts = {
+    ideas: Math.max(0, Number((analytics && analytics.total_ideas) || 0)),
+    incubating: 0,
+    inProgress: 0,
+    completed: 0
+  };
+  for (var si0 = 0; si0 < allRows.length; si0++) {
+    var st = allRows[si0].status;
+    if (st === "incubating") statusCounts.incubating += 1;
+    else if (st === "completed") statusCounts.completed += 1;
+    else statusCounts.inProgress += 1;
+  }
+
   var sessionMap = {};
-  var byClient = (analytics && Array.isArray(analytics.by_client)) ? analytics.by_client : [];
-  for (var i = 0; i < byClient.length; i++) {
-    var row = byClient[i];
+  var rawClientRows = [];
+  if (analytics) {
+    if (Array.isArray(analytics.client_activity_14d) && analytics.client_activity_14d.length > 0) {
+      rawClientRows = analytics.client_activity_14d;
+    } else if (Array.isArray(analytics.client_activity) && analytics.client_activity.length > 0) {
+      rawClientRows = analytics.client_activity;
+    } else if (Array.isArray(analytics.by_client)) {
+      rawClientRows = analytics.by_client;
+    }
+  }
+  for (var i = 0; i < rawClientRows.length; i++) {
+    var row = rawClientRows[i];
     if (!row) continue;
-    var cid = normalizeClientId(row.client_source);
-    if (!cid) continue;
+    var cid = normalizeClientId(row.client_source || row.client);
+    if (!cid || cid === "cindy" || cid === "manual") continue;
     var val = Number(row.sessions || 0) > 0 ? Number(row.sessions || 0) : Number(row.total || 0);
     if (isFinite(val) && val > 0) {
       sessionMap[cid] = (sessionMap[cid] || 0) + val;
+    }
+  }
+
+  var projectCountByClient = {};
+  for (var prc = 0; prc < allRows.length; prc++) {
+    var pRow = allRows[prc];
+    var pSrcs = Array.isArray(pRow.clientSources) ? pRow.clientSources.slice() : [];
+    if (pRow.latestClientSource) pSrcs.push(pRow.latestClientSource);
+    var pSeen = {};
+    for (var psi = 0; psi < pSrcs.length; psi++) {
+      var pcid = normalizeClientId(pSrcs[psi]);
+      if (pcid && !pSeen[pcid]) {
+        pSeen[pcid] = true;
+        projectCountByClient[pcid] = (projectCountByClient[pcid] || 0) + 1;
+      }
     }
   }
 
@@ -265,8 +313,10 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
     }
   }
 
+  var baselineRank = {};
   var clientIdSet = {};
   for (var b = 0; b < BASELINE_CLIENTS.length; b++) {
+    baselineRank[BASELINE_CLIENTS[b]] = b;
     clientIdSet[BASELINE_CLIENTS[b]] = true;
   }
   for (var sKey in sessionMap) {
@@ -283,57 +333,95 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
     clientList.push({
       id: key,
       label: CLIENT_DISPLAY_NAMES[key] || sanitizePlainText(key, 16),
+      color: CLIENT_BRAND_COLORS[key] || "#7AA2F7",
       sessions: sessionMap[key] || 0,
+      projectCount: projectCountByClient[key] || 0,
       modelCount: modelCountMap[key] || 0,
-      detected: !!detectedMap[key]
+      detected: !!detectedMap[key],
+      _baseOrder: baselineRank[key] !== undefined ? baselineRank[key] : 99
     });
   }
 
   clientList.sort(function(a, b) {
+    if (a._baseOrder !== b._baseOrder) return a._baseOrder - b._baseOrder;
     if (b.sessions !== a.sessions) return b.sessions - a.sessions;
-    if ((b.detected ? 1 : 0) !== (a.detected ? 1 : 0)) return (b.detected ? 1 : 0) - (a.detected ? 1 : 0);
     return b.modelCount - a.modelCount;
   });
-  var clients = clientList.slice(0, 5);
+  var clients = [];
+  for (var cf = 0; cf < Math.min(5, clientList.length); cf++) {
+    var item = clientList[cf];
+    clients.push({
+      id: item.id,
+      label: item.label,
+      color: item.color,
+      sessions: item.sessions,
+      projectCount: item.projectCount,
+      modelCount: item.modelCount,
+      detected: item.detected
+    });
+  }
   var activeClientIds = {};
+  var topClientId = clients.length > 0 ? clients[0].id : "codex";
+  var topSessions = -1;
+  var activeClientCount = 0;
   for (var ci = 0; ci < clients.length; ci++) {
     activeClientIds[clients[ci].id] = true;
-  }
-
-  var topClientId = clients.length > 0 ? clients[0].id : "codex";
-  var activeClientCount = 0;
-  for (var c2 = 0; c2 < clients.length; c2++) {
-    if (clients[c2].sessions > 0 || clients[c2].detected) activeClientCount += 1;
+    if (clients[ci].sessions > topSessions) {
+      topSessions = clients[ci].sessions;
+      topClientId = clients[ci].id;
+    }
+    if (clients[ci].sessions > 0 || clients[ci].detected) activeClientCount += 1;
   }
 
   var stats = (pulse && pulse.stats) ? pulse.stats : {};
-  var shippedTotal =
-    Math.max(0, Number(stats.merged_prs_14d || 0)) +
-    Math.max(0, Number(stats.releases_14d || 0)) +
-    Math.max(0, Number(stats.milestones_done_14d || 0));
+  var merged14d = Math.max(0, Number(stats.merged_prs_14d || 0));
+  var releases14d = Math.max(0, Number(stats.releases_14d || 0));
+  var milestones14d = Math.max(0, Number(stats.milestones_done_14d || 0));
+  var shippedTotal = merged14d + releases14d + milestones14d;
+
+  var openPrItems = (pulse && Array.isArray(pulse.open_prs)) ? pulse.open_prs : [];
+  var firstPr = openPrItems.length > 0 ? openPrItems[0] : null;
+  var firstPrTitle = firstPr ? ((firstPr.item && firstPr.item.title) || firstPr.title || "") : "";
+  var openPrSubtitle = firstPr
+    ? sanitizePlainText((firstPr.project_name ? firstPr.project_name + " · " : "") + firstPrTitle, 36)
+    : "暂无待合并 PR";
+
+  var thirdOutput = counts.red > 0
+    ? {
+        id: "alert",
+        label: "异常提醒",
+        value: counts.red,
+        color: "#EF4444",
+        tone: "red",
+        subtitle: "含 Issue 或停滞≥10天"
+      }
+    : {
+        id: "alert",
+        label: "待处理灵感",
+        value: statusCounts.ideas,
+        color: "#A855F7",
+        tone: "green",
+        subtitle: "无停滞 · 已完成 " + statusCounts.completed + " 项"
+      };
 
   var outputs = [
     {
       id: "open_pr",
-      label: "Open PR",
+      label: "待合并 PR",
       value: counts.openPrs,
       color: counts.openPrs > 0 ? "#F59E0B" : "#10B981",
-      tone: counts.openPrs > 0 ? "yellow" : "green"
+      tone: counts.openPrs > 0 ? "yellow" : "green",
+      subtitle: openPrSubtitle
     },
     {
       id: "shipped",
-      label: "14d Shipped",
+      label: "14 天交付",
       value: shippedTotal,
-      color: "#10B981",
-      tone: "green"
+      color: "#7AA2F7",
+      tone: "green",
+      subtitle: "合并 " + merged14d + " · 版本 " + releases14d + " · 里程碑 " + milestones14d
     },
-    {
-      id: "alert",
-      label: counts.red > 0 ? "Alert" : "Healthy",
-      value: counts.red > 0 ? counts.red : counts.total,
-      color: counts.red > 0 ? "#EF4444" : "#10B981",
-      tone: counts.red > 0 ? "red" : "green"
-    }
+    thirdOutput
   ];
 
   var edges = [];
@@ -366,10 +454,10 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
           fromId: fromClient,
           toId: pr.id,
           color: pr.health.color,
-          lineWidth: inferred ? 1.25 : 1.9,
-          baseAlpha: inferred ? 0.44 : 0.72,
+          lineWidth: inferred ? 1.35 : 2.0,
+          baseAlpha: inferred ? 0.52 : 0.78,
           dashed: inferred,
-          animated: !inferred || pr.health.tone !== "green"
+          animated: true
         });
       }
 
@@ -382,21 +470,36 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
         fromId: pr.id,
         toId: targetOut,
         color: pr.health.color,
-        lineWidth: pr.health.tone === "green" ? 1.7 : 2.1,
-        baseAlpha: 0.78,
+        lineWidth: pr.health.tone === "green" ? 1.8 : 2.1,
+        baseAlpha: 0.82,
         dashed: false,
-        animated: pr.health.tone !== "green" || pr.health.chats14d > 0
+        animated: true
       });
+      if (pr.health.tone === "yellow" && shippedTotal > 0) {
+        edges.push({
+          id: "po:" + pr.id + "->shipped",
+          kind: "project-output",
+          fromId: pr.id,
+          toId: "shipped",
+          color: "#10B981",
+          lineWidth: 1.4,
+          baseAlpha: 0.45,
+          dashed: true,
+          animated: true
+        });
+      }
     }
   } else {
     projectNodes.push({
       id: "__scan__",
-      name: "Scan local projects",
-      isPlaceholder: true,
+      name: filterTone === "all" ? "Scan local projects" : "No projects in filter",
+      subtitle: filterTone === "all" ? "点击自动扫描本机 AI 客户端目录" : "切换右上角筛选查看其它项目",
+      percent: null,
+      isPlaceholder: filterTone === "all",
       health: {
         tone: "yellow",
         color: "#7AA2F7",
-        reason: "Click Scan",
+        reason: filterTone === "all" ? "Click Scan" : "Empty",
         openPrs: 0,
         openIssues: 0,
         chats14d: 0
@@ -434,6 +537,8 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
     projects: projectNodes,
     outputs: outputs,
     edges: edges,
+    statusCounts: statusCounts,
+    totalProjects: allRows.length,
     activeClientCount: activeClientCount,
     openPrs: counts.openPrs,
     shippedTotal: shippedTotal,

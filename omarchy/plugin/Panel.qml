@@ -36,10 +36,12 @@ Panel {
   property bool loading: false
   property bool discoveringProjects: false
   property var projectRows: []
+  property var lastProjectsRaw: []
+  property var lastPulseRaw: null
   property var analyticsData: null
   property var discoveredClientsData: []
   property var summary: ({ red: 0, yellow: 0, green: 0, total: 0, openPrs: 0, openIssues: 0 })
-  property var flowGraph: Model.buildFlowGraph([], null, null, [], 5)
+  property var flowGraph: Model.buildFlowGraph([], null, null, [], 5, "all")
   property real flowPhase: 0.0
   property real pulseBoost: 0.0
   property string toneFilter: "all"
@@ -54,10 +56,19 @@ Panel {
   property bool feedbackError: false
 
   readonly property var visibleRows: Model.filterProjectRows(projectRows, "", toneFilter)
+  readonly property var selectedProjectRow: {
+    if (!expandedProjectId) return null
+    for (var i = 0; i < projectRows.length; i++) {
+      if (projectRows[i].id === expandedProjectId) return projectRows[i]
+    }
+    return null
+  }
   readonly property string activeTraceKind: hoverKind || (expandedProjectId ? "project" : "")
   readonly property string activeTraceId: hoverNodeId || expandedProjectId
   readonly property var flowHighlight: Model.computeHighlightSets(flowGraph.edges, activeTraceKind, activeTraceId)
   readonly property bool validHubHttpUrl: /^https?:\/\/[^\s]+$/.test(hubUrl)
+
+  onToneFilterChanged: rebuildFlowGraph(lastProjectsRaw, lastPulseRaw)
 
   function showFeedback(text, isError) {
     feedbackText = text
@@ -71,7 +82,8 @@ Panel {
       pulseRaw || null,
       analyticsData,
       discoveredClientsData,
-      5
+      5,
+      toneFilter
     )
     if (flowCanvas) flowCanvas.requestPaint()
   }
@@ -156,6 +168,8 @@ Panel {
       var finishOne = function() {
         pending -= 1
         if (pending > 0) return
+        lastProjectsRaw = projects
+        lastPulseRaw = latestPulse
         projectRows = Model.buildProjectRows(projects, latestPulse)
         summary = Model.summarizeHealthCounts(projectRows)
         rebuildFlowGraph(projects, latestPulse)
@@ -165,7 +179,7 @@ Panel {
         latestPulse = pulse || null
         finishOne()
       })
-      httpJson("GET", "/api/v1/analytics/global", null, function(aErr, analytics) {
+      httpJson("GET", "/api/v1/analytics/global?window_days=30", null, function(aErr, analytics) {
         if (!aErr && analytics) analyticsData = analytics
         finishOne()
       })
@@ -413,7 +427,7 @@ Panel {
         text: "WF"
         color: root.hubOnline ? root.barForeground : Qt.darker(root.barForeground, 1.6)
         font.family: root.fontFamily
-        font.pixelSize: Style.font.bar
+        font.pixelSize: Style.font.body
         font.bold: true
       }
 
@@ -438,7 +452,7 @@ Panel {
           text: String(root.summary.red)
           color: "#F87171"
           font.family: root.fontFamily
-          font.pixelSize: Style.font.bar
+          font.pixelSize: Style.font.body
           font.bold: true
         }
       }
@@ -457,7 +471,7 @@ Panel {
           text: String(root.summary.yellow)
           color: "#FBBF24"
           font.family: root.fontFamily
-          font.pixelSize: Style.font.bar
+          font.pixelSize: Style.font.body
           font.bold: true
         }
       }
@@ -476,7 +490,7 @@ Panel {
           text: String(root.summary.green)
           color: root.barForeground
           font.family: root.fontFamily
-          font.pixelSize: Style.font.bar
+          font.pixelSize: Style.font.body
         }
       }
 
@@ -510,7 +524,7 @@ Panel {
     bar: root.bar
     owner: root
     open: root.opened
-    contentWidth: Style.space(500)
+    contentWidth: Style.space(740)
     contentHeight: Math.min(Style.space(620), popupBody.implicitHeight + Style.spacing.popupPadding * 2)
 
     ColumnLayout {
@@ -518,19 +532,57 @@ Panel {
       width: popup.contentWidth - Style.spacing.popupPadding * 2
       spacing: Style.space(10)
 
-      // Header row
+      // Header row: 协作总览图 + Status Pills + Health Tone Filter
       RowLayout {
         Layout.fillWidth: true
         spacing: Style.space(8)
 
-        Text {
-          textFormat: Text.PlainText
-          text: "WORK FLOW"
-          color: root.foreground
-          font.family: root.fontFamily
-          font.pixelSize: Style.font.title
-          font.bold: true
+        RowLayout {
+          spacing: 6
           Layout.fillWidth: true
+          Rectangle {
+            width: 7; height: 7; radius: 4
+            color: root.hubOnline ? (root.livePulseActive ? root.accent : "#10B981") : "#F87171"
+          }
+          Text {
+            textFormat: Text.PlainText
+            text: "协作总览图"
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.title
+            font.bold: true
+          }
+        }
+
+        // Image 2 status pills: 灵感 / 未开始 / 进行中 / 已完成
+        Repeater {
+          model: {
+            var sc = (root.flowGraph && root.flowGraph.statusCounts) ? root.flowGraph.statusCounts : { ideas: 0, incubating: 0, inProgress: 0, completed: 0 }
+            return [
+              { label: "灵感 " + sc.ideas },
+              { label: "未开始 " + sc.incubating },
+              { label: "进行中 " + sc.inProgress },
+              { label: "已完成 " + sc.completed }
+            ]
+          }
+          delegate: Rectangle {
+            required property var modelData
+            implicitWidth: stTxt.implicitWidth + 12
+            implicitHeight: 22
+            radius: Math.max(3, Style.cornerRadius - 2)
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+            border.width: 1
+            border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
+            Text {
+              id: stTxt
+              textFormat: Text.PlainText
+              anchors.centerIn: parent
+              text: modelData.label
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+            }
+          }
         }
 
         // Tone filter chips
@@ -544,7 +596,7 @@ Panel {
           delegate: Rectangle {
             required property var modelData
             readonly property bool selected: root.toneFilter === modelData.key
-            implicitWidth: chipRow.implicitWidth + 12
+            implicitWidth: chipRow.implicitWidth + 10
             implicitHeight: 22
             radius: Math.max(3, Style.cornerRadius - 2)
             color: selected ? Style.selectedFillFor(root.foreground, root.accent) : "transparent"
@@ -566,7 +618,7 @@ Panel {
                 text: modelData.label
                 color: selected ? root.foreground : root.dim
                 font.family: root.fontFamily
-                font.pixelSize: Math.max(11, Style.font.bar - 1)
+                font.pixelSize: Style.font.bodySmall
                 font.bold: selected
               }
             }
@@ -580,33 +632,112 @@ Panel {
         }
       }
 
-      // Dynamic 3-column WorkflowFlowMap (Clients -> Projects -> Outputs)
+      // Unified 3-column WorkflowFlowMap (AI 协作端 -> 焦点项目 -> 交付与关注)
       Rectangle {
         id: flowMapBox
         visible: root.hubOnline
         Layout.fillWidth: true
-        implicitHeight: 168
         radius: Style.cornerRadius
         color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.03)
         border.width: 1
         border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
         clip: true
 
-        readonly property int sideColWidth: 106
-        readonly property int midColWidth: Math.max(120, width - sideColWidth * 2 - 44)
-        readonly property int nodeHeight: 24
-        readonly property int sideGap: 5
-        readonly property int outGap: 9
+        readonly property int sideMargin: 12
+        readonly property int headerH: 28
+        readonly property int leftColW: 146
+        readonly property int rightColW: 194
+        readonly property int midColW: Math.max(220, width - sideMargin * 2 - leftColW - rightColW - 76)
+        readonly property int clientH: 36
+        readonly property int clientGap: 8
+        readonly property int projH: 54
+        readonly property int projGap: 8
+        readonly property int outH: 54
+        readonly property int outGap: 8
 
-        function colNodeCenterY(count, idx, gap) {
-          if (count <= 0) return height / 2
-          var totalH = count * nodeHeight + Math.max(0, count - 1) * gap
-          var startY = Math.max(8, (height - totalH) / 2)
-          return startY + idx * (nodeHeight + gap) + nodeHeight / 2
+        readonly property int clientsCount: (root.flowGraph && root.flowGraph.clients) ? root.flowGraph.clients.length : 0
+        readonly property int projectsCount: (root.flowGraph && root.flowGraph.projects) ? root.flowGraph.projects.length : 0
+        readonly property int outputsCount: (root.flowGraph && root.flowGraph.outputs) ? root.flowGraph.outputs.length : 0
+        readonly property real clientsSpan: clientsCount > 0 ? clientsCount * clientH + Math.max(0, clientsCount - 1) * clientGap : 0
+        readonly property real projectsSpan: projectsCount > 0 ? projectsCount * projH + Math.max(0, projectsCount - 1) * projGap : 0
+        readonly property real outputsSpan: outputsCount > 0 ? outputsCount * outH + Math.max(0, outputsCount - 1) * outGap : 0
+        readonly property real bodySpan: Math.max(168, Math.max(clientsSpan, Math.max(projectsSpan, outputsSpan)))
+
+        implicitHeight: Math.round(headerH + bodySpan + 16)
+
+        function colNodeCenterY(count, idx, itemH, gap) {
+          if (count <= 0) return headerH + bodySpan / 2
+          var span = count * itemH + Math.max(0, count - 1) * gap
+          var startY = headerH + 6 + Math.max(0, (bodySpan - span) / 2)
+          return startY + idx * (itemH + gap) + itemH / 2
         }
 
+        // Column Titles Row
+        Item {
+          x: flowMapBox.sideMargin
+          y: 6
+          width: parent.width - flowMapBox.sideMargin * 2
+          height: 22
+
+          RowLayout {
+            width: flowMapBox.leftColW
+            height: parent.height
+            Text {
+              textFormat: Text.PlainText
+              text: "AI 协作端"
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              Layout.fillWidth: true
+            }
+            Rectangle {
+              implicitWidth: d14Txt.implicitWidth + 8
+              implicitHeight: 18
+              radius: Math.max(2, Style.cornerRadius - 3)
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+              border.width: 1
+              border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
+              Text {
+                id: d14Txt
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: "近 14 天"
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+            }
+          }
+
+          Text {
+            x: Math.round((parent.width - flowMapBox.midColW) / 2)
+            width: flowMapBox.midColW
+            height: parent.height
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            text: "焦点项目 (" + (root.flowGraph.projects ? root.flowGraph.projects.filter(function(p) { return !p.isPlaceholder }).length : 0) + "/" + (root.flowGraph.totalProjects || 0) + ")"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            x: parent.width - flowMapBox.rightColW
+            width: flowMapBox.rightColW
+            height: parent.height
+            verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
+            text: "交付与关注"
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+        }
+
+        // Dynamic Bezier & Glowing Particles Canvas
         Canvas {
           id: flowCanvas
+          z: 0
           anchors.fill: parent
           onWidthChanged: requestPaint()
           onHeightChanged: requestPaint()
@@ -625,22 +756,22 @@ Panel {
 
             var clientY = {}
             for (var ci = 0; ci < clients.length; ci++) {
-              clientY[clients[ci].id] = flowMapBox.colNodeCenterY(clients.length, ci, flowMapBox.sideGap)
+              clientY[clients[ci].id] = flowMapBox.colNodeCenterY(clients.length, ci, flowMapBox.clientH, flowMapBox.clientGap)
             }
             var projectY = {}
             for (var pi = 0; pi < projects.length; pi++) {
-              projectY[projects[pi].id] = flowMapBox.colNodeCenterY(projects.length, pi, flowMapBox.sideGap)
+              projectY[projects[pi].id] = flowMapBox.colNodeCenterY(projects.length, pi, flowMapBox.projH, flowMapBox.projGap)
             }
             var outputY = {}
             for (var oi = 0; oi < outputs.length; oi++) {
-              outputY[outputs[oi].id] = flowMapBox.colNodeCenterY(outputs.length, oi, flowMapBox.outGap)
+              outputY[outputs[oi].id] = flowMapBox.colNodeCenterY(outputs.length, oi, flowMapBox.outH, flowMapBox.outGap)
             }
 
-            var midX = Math.round((width - flowMapBox.midColWidth) / 2)
-            var clientOutX = 8 + flowMapBox.sideColWidth + 2
-            var projInX = midX - 2
-            var projOutX = midX + flowMapBox.midColWidth + 2
-            var outInX = width - 8 - flowMapBox.sideColWidth - 2
+            var midX = Math.round((width - flowMapBox.midColW) / 2)
+            var clientOutX = flowMapBox.sideMargin + flowMapBox.leftColW + 4
+            var projInX = midX - 4
+            var projOutX = midX + flowMapBox.midColW + 4
+            var outInX = width - flowMapBox.sideMargin - flowMapBox.rightColW - 4
             var animateFrame = root.opened && Style.duration(1) > 0
 
             for (var ei = 0; ei < g.edges.length; ei++) {
@@ -671,7 +802,7 @@ Panel {
               if (isHigh) {
                 ctx.globalAlpha = 0.25
                 ctx.strokeStyle = edge.color
-                ctx.lineWidth = edge.lineWidth + 3.0
+                ctx.lineWidth = edge.lineWidth + 3.2
                 ctx.beginPath()
                 ctx.moveTo(p0.x, p0.y)
                 ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y)
@@ -680,7 +811,7 @@ Panel {
 
               ctx.globalAlpha = isDim ? 0.12 : (isHigh ? 0.96 : edge.baseAlpha)
               ctx.strokeStyle = edge.color
-              ctx.lineWidth = isHigh ? Math.max(2.0, edge.lineWidth + 0.5) : edge.lineWidth
+              ctx.lineWidth = isHigh ? Math.max(2.0, edge.lineWidth + 0.6) : edge.lineWidth
               ctx.beginPath()
               ctx.moveTo(p0.x, p0.y)
               ctx.bezierCurveTo(cp1.x, cp1.y, cp2.x, cp2.y, p3.x, p3.y)
@@ -696,10 +827,10 @@ Panel {
                 ctx.globalAlpha = isHigh ? 0.34 : 0.22
                 ctx.fillStyle = edge.color
                 ctx.beginPath()
-                ctx.arc(pt.x, pt.y, dotR + 1.9, 0, Math.PI * 2)
+                ctx.arc(pt.x, pt.y, dotR + 2.0, 0, Math.PI * 2)
                 ctx.fill()
 
-                ctx.globalAlpha = isHigh ? 0.98 : 0.88
+                ctx.globalAlpha = isHigh ? 0.98 : 0.90
                 ctx.fillStyle = edge.color
                 ctx.beginPath()
                 ctx.arc(pt.x, pt.y, dotR, 0, Math.PI * 2)
@@ -710,10 +841,11 @@ Panel {
           }
         }
 
-        // Left Column: AI Clients
+        // Left Column: AI 协作端
         Item {
-          x: 8
-          width: flowMapBox.sideColWidth
+          z: 1
+          x: flowMapBox.sideMargin
+          width: flowMapBox.leftColW
           height: parent.height
           Repeater {
             model: root.flowGraph.clients || []
@@ -723,41 +855,68 @@ Panel {
               readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeClients[modelData.id]
               readonly property bool faded: root.flowHighlight.filtering && !active
               x: 0
-              y: flowMapBox.colNodeCenterY((root.flowGraph.clients || []).length, index, flowMapBox.sideGap) - flowMapBox.nodeHeight / 2
-              width: flowMapBox.sideColWidth
-              height: flowMapBox.nodeHeight
-              radius: Math.max(3, Style.cornerRadius - 2)
+              y: flowMapBox.colNodeCenterY(flowMapBox.clientsCount, index, flowMapBox.clientH, flowMapBox.clientGap) - flowMapBox.clientH / 2
+              width: flowMapBox.leftColW
+              height: flowMapBox.clientH
+              radius: Math.max(3, Style.cornerRadius - 1)
               opacity: faded ? 0.36 : 1.0
-              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
               border.width: 1
               border.color: active ? root.accent : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
 
               RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 6
-                spacing: 4
+                anchors.leftMargin: 8
+                anchors.rightMargin: 10
+                spacing: 5
                 Rectangle {
                   width: 6; height: 6; radius: 3
-                  color: modelData.detected || modelData.sessions > 0 ? "#10B981" : root.dim
+                  color: modelData.color || "#7AA2F7"
                 }
                 Text {
                   textFormat: Text.PlainText
                   text: modelData.label
                   color: root.foreground
                   font.family: root.fontFamily
-                  font.pixelSize: Math.max(10, Style.font.bar - 1)
+                  font.pixelSize: Style.font.bodySmall
                   font.bold: modelData.sessions > 0
                   elide: Text.ElideRight
                   Layout.fillWidth: true
                 }
+                Rectangle {
+                  visible: modelData.projectCount > 0
+                  implicitWidth: pCntTxt.implicitWidth + 6
+                  implicitHeight: 16
+                  radius: 3
+                  color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
+                  Text {
+                    id: pCntTxt
+                    textFormat: Text.PlainText
+                    anchors.centerIn: parent
+                    text: modelData.projectCount + "项"
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                }
                 Text {
                   textFormat: Text.PlainText
-                  text: modelData.sessions > 0 ? String(modelData.sessions) : (modelData.modelCount > 0 ? String(modelData.modelCount) + "m" : "")
-                  color: root.dim
+                  text: String(modelData.sessions || 0)
+                  color: modelData.sessions > 0 ? root.foreground : root.dim
                   font.family: root.fontFamily
-                  font.pixelSize: Math.max(9, Style.font.bar - 2)
+                  font.pixelSize: Style.font.bodySmall
+                  font.bold: modelData.sessions > 0
                 }
+              }
+
+              // Right-edge port socket
+              Rectangle {
+                x: parent.width - 3
+                y: parent.height / 2 - 4
+                width: 8; height: 8; radius: 4
+                color: modelData.color || "#7AA2F7"
+                border.width: 1.5
+                border.color: root.surface
               }
 
               MouseArea {
@@ -771,60 +930,140 @@ Panel {
           }
         }
 
-        // Middle Column: Tracked Projects (Red / Yellow / Green)
+        // Middle Column: 焦点项目 (Rich 2-line cards matching Image 2)
         Item {
-          x: Math.round((parent.width - flowMapBox.midColWidth) / 2)
-          width: flowMapBox.midColWidth
+          z: 1
+          x: Math.round((parent.width - flowMapBox.midColW) / 2)
+          width: flowMapBox.midColW
           height: parent.height
           Repeater {
             model: root.flowGraph.projects || []
             delegate: Rectangle {
               required property var modelData
               required property int index
-              readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeProjects[modelData.id]
+              readonly property bool selected: !modelData.isPlaceholder && root.expandedProjectId === modelData.id
+              readonly property bool active: selected || (root.flowHighlight.filtering && !!root.flowHighlight.activeProjects[modelData.id])
               readonly property bool faded: root.flowHighlight.filtering && !active
               x: 0
-              y: flowMapBox.colNodeCenterY((root.flowGraph.projects || []).length, index, flowMapBox.sideGap) - flowMapBox.nodeHeight / 2
-              width: flowMapBox.midColWidth
-              height: flowMapBox.nodeHeight
-              radius: Math.max(3, Style.cornerRadius - 2)
+              y: flowMapBox.colNodeCenterY(flowMapBox.projectsCount, index, flowMapBox.projH, flowMapBox.projGap) - flowMapBox.projH / 2
+              width: flowMapBox.midColW
+              height: flowMapBox.projH
+              radius: Math.max(3, Style.cornerRadius - 1)
               opacity: faded ? 0.36 : 1.0
-              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06)
-              border.width: 1
+              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+              border.width: selected ? 1.5 : 1
               border.color: Qt.rgba(
                 Qt.color(modelData.health.color).r,
                 Qt.color(modelData.health.color).g,
                 Qt.color(modelData.health.color).b,
-                active ? 0.92 : 0.45
+                active ? 0.92 : 0.42
               )
 
-              RowLayout {
+              // Left & right port sockets
+              Rectangle {
+                x: -5
+                y: parent.height / 2 - 4
+                width: 8; height: 8; radius: 4
+                color: modelData.health.color
+                border.width: 1.5
+                border.color: root.surface
+              }
+              Rectangle {
+                x: parent.width - 3
+                y: parent.height / 2 - 4
+                width: 8; height: 8; radius: 4
+                color: modelData.health.color
+                border.width: 1.5
+                border.color: root.surface
+              }
+
+              ColumnLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 6
-                spacing: 5
-                Rectangle {
-                  width: 7; height: 7; radius: 4
-                  color: modelData.health.color
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: modelData.name
-                  color: root.foreground
-                  font.family: root.fontFamily
-                  font.pixelSize: Math.max(10, Style.font.bar - 1)
-                  font.bold: true
-                  elide: Text.ElideRight
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                anchors.topMargin: 6
+                anchors.bottomMargin: 6
+                spacing: 3
+
+                RowLayout {
                   Layout.fillWidth: true
+                  spacing: 6
+                  Rectangle {
+                    width: 7; height: 7; radius: 4
+                    color: modelData.health.color
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: modelData.name
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                  }
+                  Rectangle {
+                    visible: modelData.health.openPrs > 0 || modelData.health.openIssues > 0
+                    implicitWidth: badgeTxt.implicitWidth + 10
+                    implicitHeight: 18
+                    radius: 3
+                    color: Qt.rgba(
+                      Qt.color(modelData.health.color).r,
+                      Qt.color(modelData.health.color).g,
+                      Qt.color(modelData.health.color).b,
+                      0.18
+                    )
+                    border.width: 1
+                    border.color: Qt.rgba(
+                      Qt.color(modelData.health.color).r,
+                      Qt.color(modelData.health.color).g,
+                      Qt.color(modelData.health.color).b,
+                      0.55
+                    )
+                    Text {
+                      id: badgeTxt
+                      textFormat: Text.PlainText
+                      anchors.centerIn: parent
+                      text: modelData.health.openIssues > 0 ? ("Issue " + modelData.health.openIssues) : ("PR " + modelData.health.openPrs)
+                      color: modelData.health.color
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
+                  }
+                  Text {
+                    visible: modelData.percent !== null && modelData.percent !== undefined
+                    textFormat: Text.PlainText
+                    text: String(modelData.percent) + "%"
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: true
+                  }
                 }
-                Text {
-                  textFormat: Text.PlainText
-                  text: modelData.health.tone === "yellow"
-                    ? ("PR " + modelData.health.openPrs)
-                    : (modelData.health.tone === "red" ? modelData.health.reason : (modelData.isPlaceholder ? "Scan" : String(modelData.health.chats14d)))
-                  color: modelData.health.tone === "green" ? root.dim : modelData.health.color
-                  font.family: root.fontFamily
-                  font.pixelSize: Math.max(9, Style.font.bar - 2)
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: 8
+                  Text {
+                    textFormat: Text.PlainText
+                    text: modelData.subtitle || modelData.health.reason
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                  }
+                  Text {
+                    visible: !modelData.isPlaceholder && (modelData.health.chats14d > 0 || modelData.health.tone === "red")
+                    textFormat: Text.PlainText
+                    text: modelData.health.tone === "red"
+                      ? modelData.health.reason
+                      : ("14天 " + modelData.health.chats14d + "次")
+                    color: modelData.health.tone === "red" ? modelData.health.color : root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
                 }
               }
 
@@ -847,10 +1086,11 @@ Panel {
           }
         }
 
-        // Right Column: Outputs (Open PRs / Shipped / Alert)
+        // Right Column: 交付与关注 (Rich 2-line cards matching Image 2)
         Item {
-          x: parent.width - 8 - flowMapBox.sideColWidth
-          width: flowMapBox.sideColWidth
+          z: 1
+          x: parent.width - flowMapBox.sideMargin - flowMapBox.rightColW
+          width: flowMapBox.rightColW
           height: parent.height
           Repeater {
             model: root.flowGraph.outputs || []
@@ -860,45 +1100,73 @@ Panel {
               readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeOutputs[modelData.id]
               readonly property bool faded: root.flowHighlight.filtering && !active
               x: 0
-              y: flowMapBox.colNodeCenterY((root.flowGraph.outputs || []).length, index, flowMapBox.outGap) - flowMapBox.nodeHeight / 2
-              width: flowMapBox.sideColWidth
-              height: flowMapBox.nodeHeight
-              radius: Math.max(3, Style.cornerRadius - 2)
+              y: flowMapBox.colNodeCenterY(flowMapBox.outputsCount, index, flowMapBox.outH, flowMapBox.outGap) - flowMapBox.outH / 2
+              width: flowMapBox.rightColW
+              height: flowMapBox.outH
+              radius: Math.max(3, Style.cornerRadius - 1)
               opacity: faded ? 0.36 : 1.0
-              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+              color: active ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
               border.width: 1
               border.color: Qt.rgba(
                 Qt.color(modelData.color).r,
                 Qt.color(modelData.color).g,
                 Qt.color(modelData.color).b,
-                active ? 0.9 : 0.42
+                active ? 0.90 : 0.42
               )
 
-              RowLayout {
+              // Left-edge port socket
+              Rectangle {
+                x: -5
+                y: parent.height / 2 - 4
+                width: 8; height: 8; radius: 4
+                color: modelData.color
+                border.width: 1.5
+                border.color: root.surface
+              }
+
+              ColumnLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 6
-                anchors.rightMargin: 6
-                spacing: 4
-                Rectangle {
-                  width: 6; height: 6; radius: 3
-                  color: modelData.color
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                anchors.topMargin: 6
+                anchors.bottomMargin: 6
+                spacing: 3
+
+                RowLayout {
+                  Layout.fillWidth: true
+                  spacing: 6
+                  Rectangle {
+                    width: 6; height: 6; radius: 3
+                    color: modelData.color
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: modelData.label
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: true
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: String(modelData.value)
+                    color: modelData.color
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.body
+                    font.bold: true
+                  }
                 }
+
                 Text {
                   textFormat: Text.PlainText
-                  text: modelData.label
-                  color: root.foreground
+                  text: modelData.subtitle || ""
+                  color: root.dim
                   font.family: root.fontFamily
-                  font.pixelSize: Math.max(10, Style.font.bar - 1)
+                  font.pixelSize: Style.font.caption
                   elide: Text.ElideRight
                   Layout.fillWidth: true
-                }
-                Text {
-                  textFormat: Text.PlainText
-                  text: String(modelData.value)
-                  color: modelData.color
-                  font.family: root.fontFamily
-                  font.pixelSize: Math.max(10, Style.font.bar - 1)
-                  font.bold: true
                 }
               }
 
@@ -914,11 +1182,12 @@ Panel {
         }
       }
 
-      // Live flow readout & SSE status line
+      // Legend & Live SSE Readout Row (mirrors Image 2 bottom bar)
       RowLayout {
         visible: root.hubOnline
         Layout.fillWidth: true
-        spacing: 6
+        spacing: 8
+
         Rectangle {
           width: 6; height: 6; radius: 3
           color: root.livePulseActive ? root.accent : "#10B981"
@@ -928,9 +1197,106 @@ Panel {
           text: root.activeReadoutText()
           color: root.livePulseActive ? root.accent : root.dim
           font.family: root.fontFamily
-          font.pixelSize: Math.max(10, Style.font.bar - 1)
+          font.pixelSize: Style.font.caption
           elide: Text.ElideRight
           Layout.fillWidth: true
+        }
+
+        Repeater {
+          model: [
+            { color: "#EF4444", label: "Issue / 停滞≥10天" },
+            { color: "#F59E0B", label: "待合并 PR" },
+            { color: "#10B981", label: "无 PR/Issue · 活跃" }
+          ]
+          delegate: Row {
+            required property var modelData
+            spacing: 4
+            Rectangle {
+              width: 10; height: 3; radius: 1
+              anchors.verticalCenter: parent.verticalCenter
+              color: modelData.color
+            }
+            Text {
+              textFormat: Text.PlainText
+              text: modelData.label
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+          }
+        }
+      }
+
+      // Selected Project Contextual Action Bar (click any project card in FlowMap)
+      Rectangle {
+        visible: root.hubOnline && !!root.selectedProjectRow
+        Layout.fillWidth: true
+        implicitHeight: 34
+        radius: Style.cornerRadius
+        color: Style.selectedFillFor(root.foreground, root.accent)
+        border.width: 1
+        border.color: root.accent
+
+        RowLayout {
+          anchors.fill: parent
+          anchors.leftMargin: 10
+          anchors.rightMargin: 8
+          spacing: 6
+
+          Rectangle {
+            width: 7; height: 7; radius: 4
+            color: root.selectedProjectRow ? root.selectedProjectRow.health.color : root.accent
+          }
+          Text {
+            textFormat: Text.PlainText
+            text: root.selectedProjectRow ? root.selectedProjectRow.name : ""
+            color: root.foreground
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            font.bold: true
+            elide: Text.ElideRight
+            Layout.fillWidth: true
+          }
+
+          Repeater {
+            model: root.selectedProjectRow ? [
+              { id: "term", label: "Terminal", enabled: !!root.selectedProjectRow.localPath },
+              { id: "capsule", label: "Capsule", enabled: true },
+              { id: "status", label: Model.statusLabel(root.selectedProjectRow.status), enabled: true },
+              { id: "gh", label: "GitHub", enabled: !!root.selectedProjectRow.githubRepo },
+              { id: "close", label: "×", enabled: true }
+            ] : []
+            delegate: Rectangle {
+              required property var modelData
+              visible: modelData.enabled
+              implicitWidth: ctxActTxt.implicitWidth + 12
+              implicitHeight: 22
+              radius: Math.max(3, Style.cornerRadius - 2)
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.10)
+              Text {
+                id: ctxActTxt
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: modelData.label
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+              MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  var row = root.selectedProjectRow
+                  if (!row) return
+                  if (modelData.id === "term") root.openProjectTerminal(row)
+                  else if (modelData.id === "capsule") root.copyCapsule(row)
+                  else if (modelData.id === "status") root.cycleProjectStatus(row)
+                  else if (modelData.id === "gh") root.openProjectGithub(row)
+                  else if (modelData.id === "close") { root.expandedProjectId = ""; flowCanvas.requestPaint() }
+                }
+              }
+            }
+          }
         }
       }
 
@@ -955,7 +1321,7 @@ Panel {
             text: "wp-hub daemon offline (" + root.hubUrl + ")"
             color: root.foreground
             font.family: root.fontFamily
-            font.pixelSize: Style.font.bar
+            font.pixelSize: Style.font.body
             font.bold: true
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
@@ -965,7 +1331,7 @@ Panel {
             text: "Start the local wp-hub systemd user service or run the one-click Omarchy backend installer."
             color: root.dim
             font.family: root.fontFamily
-            font.pixelSize: Math.max(11, Style.font.bar - 1)
+            font.pixelSize: Style.font.bodySmall
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
           }
@@ -983,7 +1349,7 @@ Panel {
                 text: "Start Service"
                 color: root.surface
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.bar
+                font.pixelSize: Style.font.body
                 font.bold: true
               }
               MouseArea {
@@ -1006,148 +1372,12 @@ Panel {
                 text: "Install Backend"
                 color: root.foreground
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.bar
+                font.pixelSize: Style.font.body
               }
               MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
                 onClicked: root.launchInstaller()
-              }
-            }
-          }
-        }
-      }
-
-      // Project health list
-      Flickable {
-        visible: root.hubOnline
-        Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(180, Math.max(44, projCol.implicitHeight))
-        contentHeight: projCol.implicitHeight
-        clip: true
-
-        ColumnLayout {
-          id: projCol
-          width: parent.width
-          spacing: 6
-
-          Text {
-            visible: root.visibleRows.length === 0
-            textFormat: Text.PlainText
-            text: root.projectRows.length === 0
-              ? "No tracked projects yet. Click 'Scan Projects' below or open WebApp."
-              : "No projects match this filter."
-            color: root.dim
-            font.family: root.fontFamily
-            font.pixelSize: Style.font.bar
-            wrapMode: Text.WordWrap
-            Layout.fillWidth: true
-          }
-
-          Repeater {
-            model: root.visibleRows
-            delegate: Rectangle {
-              id: projCard
-              required property var modelData
-              readonly property bool expanded: root.expandedProjectId === modelData.id
-              Layout.fillWidth: true
-              implicitHeight: cardInner.implicitHeight + 14
-              radius: Style.cornerRadius
-              color: expanded
-                ? Style.selectedFillFor(root.foreground, root.accent)
-                : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
-              border.width: 1
-              border.color: Qt.rgba(
-                Qt.color(modelData.health.color).r,
-                Qt.color(modelData.health.color).g,
-                Qt.color(modelData.health.color).b,
-                expanded ? 0.72 : 0.32
-              )
-
-              ColumnLayout {
-                id: cardInner
-                anchors.fill: parent
-                anchors.margins: 7
-                spacing: 6
-
-                RowLayout {
-                  Layout.fillWidth: true
-                  spacing: 7
-
-                  Rectangle {
-                    width: 8; height: 8; radius: 4
-                    color: modelData.health.color
-                  }
-
-                  Text {
-                    textFormat: Text.PlainText
-                    text: modelData.name
-                    color: root.foreground
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.bar
-                    font.bold: true
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                  }
-
-                  Text {
-                    textFormat: Text.PlainText
-                    text: modelData.health.reason
-                    color: modelData.health.tone === "green" ? root.dim : modelData.health.color
-                    font.family: root.fontFamily
-                    font.pixelSize: Math.max(10, Style.font.bar - 1)
-                  }
-                }
-
-                // Expandable quick action row
-                RowLayout {
-                  visible: projCard.expanded
-                  Layout.fillWidth: true
-                  spacing: 6
-
-                  Repeater {
-                    model: [
-                      { id: "term", label: "Terminal", enabled: !!modelData.localPath },
-                      { id: "capsule", label: "Capsule", enabled: true },
-                      { id: "status", label: Model.statusLabel(modelData.status), enabled: true },
-                      { id: "gh", label: "GitHub", enabled: !!modelData.githubRepo }
-                    ]
-                    delegate: Rectangle {
-                      required property var modelData
-                      visible: modelData.enabled
-                      implicitWidth: actTxt.implicitWidth + 12
-                      implicitHeight: 22
-                      radius: Math.max(3, Style.cornerRadius - 2)
-                      color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
-                      Text {
-                        id: actTxt
-                        textFormat: Text.PlainText
-                        anchors.centerIn: parent
-                        text: modelData.label
-                        color: root.foreground
-                        font.family: root.fontFamily
-                        font.pixelSize: Math.max(10, Style.font.bar - 1)
-                      }
-                      MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                          if (modelData.id === "term") root.openProjectTerminal(projCard.modelData)
-                          else if (modelData.id === "capsule") root.copyCapsule(projCard.modelData)
-                          else if (modelData.id === "status") root.cycleProjectStatus(projCard.modelData)
-                          else if (modelData.id === "gh") root.openProjectGithub(projCard.modelData)
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-
-              MouseArea {
-                anchors.fill: parent
-                z: -1
-                cursorShape: Qt.PointingHandCursor
-                onClicked: root.expandedProjectId = expanded ? "" : modelData.id
               }
             }
           }
@@ -1168,7 +1398,7 @@ Panel {
           onTextChanged: root.ideaDraft = text
           onAccepted: root.submitQuickIdea()
           font.family: root.fontFamily
-          font.pixelSize: Style.font.bar
+          font.pixelSize: Style.font.body
           color: root.foreground
           placeholderTextColor: root.dim
           background: Rectangle {
@@ -1191,7 +1421,7 @@ Panel {
             text: "Add"
             color: root.surface
             font.family: root.fontFamily
-            font.pixelSize: Style.font.bar
+            font.pixelSize: Style.font.body
             font.bold: true
           }
           MouseArea {
@@ -1209,7 +1439,7 @@ Panel {
         text: root.feedbackText
         color: root.feedbackError ? "#F87171" : "#34D399"
         font.family: root.fontFamily
-        font.pixelSize: Math.max(10, Style.font.bar - 1)
+        font.pixelSize: Style.font.bodySmall
         Layout.fillWidth: true
       }
 
@@ -1232,7 +1462,7 @@ Panel {
             text: "Open WebApp"
             color: root.foreground
             font.family: root.fontFamily
-            font.pixelSize: Style.font.bar
+            font.pixelSize: Style.font.body
             font.bold: true
           }
           MouseArea {
@@ -1256,7 +1486,7 @@ Panel {
             text: "Overlay"
             color: root.foreground
             font.family: root.fontFamily
-            font.pixelSize: Style.font.bar
+            font.pixelSize: Style.font.body
           }
           MouseArea {
             anchors.fill: parent
@@ -1280,7 +1510,7 @@ Panel {
             text: root.discoveringProjects ? "Scanning..." : "Scan Projects"
             color: root.accent
             font.family: root.fontFamily
-            font.pixelSize: Style.font.bar
+            font.pixelSize: Style.font.body
           }
           MouseArea {
             anchors.fill: parent
@@ -1305,7 +1535,7 @@ Panel {
             text: root.loading ? "..." : "Refresh"
             color: root.dim
             font.family: root.fontFamily
-            font.pixelSize: Style.font.bar
+            font.pixelSize: Style.font.body
           }
           MouseArea {
             anchors.fill: parent

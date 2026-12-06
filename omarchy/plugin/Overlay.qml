@@ -220,7 +220,7 @@ Item {
                 text: modelData.label
                 color: active ? root.background : root.foreground
                 font.family: root.fontFamily
-                font.pixelSize: Style.font.bar
+                font.pixelSize: Style.font.body
                 font.bold: active
               }
 
@@ -278,14 +278,14 @@ Item {
               )
               color: root.accent
               font.family: root.fontFamily
-              font.pixelSize: Style.font.bar
+              font.pixelSize: Style.font.body
               Layout.fillWidth: true
             }
             Text {
               text: "Tab cycle · Enter save · Esc close"
               color: Qt.darker(root.foreground, 1.5)
               font.family: root.fontFamily
-              font.pixelSize: Math.max(10, Style.font.bar - 1)
+              font.pixelSize: Style.font.bodySmall
             }
           }
         }
@@ -369,7 +369,7 @@ Item {
                       text: modelData.name
                       color: root.foreground
                       font.family: root.fontFamily
-                      font.pixelSize: Style.font.bar
+                      font.pixelSize: Style.font.body
                       font.bold: isSelected
                       elide: Text.ElideRight
                       Layout.fillWidth: true
@@ -380,7 +380,7 @@ Item {
                         ? Qt.darker(root.foreground, 1.45)
                         : modelData.health.color
                       font.family: root.fontFamily
-                      font.pixelSize: Math.max(10, Style.font.bar - 1)
+                      font.pixelSize: Style.font.bodySmall
                     }
                   }
 
@@ -402,7 +402,7 @@ Item {
           text: root.statusNotice
           color: "#F87171"
           font.family: root.fontFamily
-          font.pixelSize: Math.max(10, Style.font.bar - 1)
+          font.pixelSize: Style.font.bodySmall
         }
       }
     }

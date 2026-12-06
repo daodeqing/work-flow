@@ -173,22 +173,51 @@ assert.equal(Math.round(bezMid.y), 50);
 const graphPopulated = ctx.buildFlowGraph(
   [
     { id: "p1", name: "Alpha", status: "in_progress", stale_days: 0, client_sources: ["codex"], recent_activity_14d: [12] },
-    { id: "p2", name: "Beta", status: "in_progress", stale_days: 15, client_sources: ["t3"], recent_activity_14d: [0] },
+    { id: "p2", name: "Beta", status: "incubating", stale_days: 15, client_sources: ["t3"], recent_activity_14d: [0] },
+  ],
+  {
+    open_prs: [{ project_id: "p1", project_name: "Alpha", item: { title: "chore(release): promote" } }],
+    project_summaries: {
+      p1: { open_prs_count: 1, open_issues_count: 0, percent: 85, latest_achievement: { title: "feat: build map" } },
+      p2: { open_prs_count: 0, open_issues_count: 1, percent: 45 },
+    },
+    stats: { merged_prs_14d: 3, releases_14d: 1, milestones_done_14d: 0 },
+  },
+  { client_activity_14d: [{ client_source: "codex", sessions: 8 }], total_ideas: 2 },
+  [{ clientId: "codex", installed: true, detected: true, discoveredModels: ["gpt-5.4"] }],
+  5,
+  "all"
+);
+assert.ok(graphPopulated.clients.length >= 4);
+assert.equal(graphPopulated.clients.find((c) => c.id === "codex").sessions, 8);
+assert.equal(graphPopulated.clients.find((c) => c.id === "codex").projectCount, 1);
+assert.equal(graphPopulated.projects.length, 2);
+assert.equal(graphPopulated.projects.find((p) => p.id === "p1").percent, 85);
+assert.equal(graphPopulated.projects.find((p) => p.id === "p1").subtitle, "feat: build map");
+assert.equal(graphPopulated.statusCounts.ideas, 2);
+assert.equal(graphPopulated.statusCounts.incubating, 1);
+assert.equal(graphPopulated.statusCounts.inProgress, 1);
+assert.equal(graphPopulated.outputs.length, 3);
+assert.ok(graphPopulated.outputs[0].subtitle.includes("Alpha"));
+assert.ok(graphPopulated.edges.some((e) => e.kind === "client-project" && e.fromId === "codex" && e.toId === "p1"));
+assert.ok(graphPopulated.edges.some((e) => e.kind === "project-output" && e.fromId === "p2" && e.toId === "alert"));
+
+const graphFiltered = ctx.buildFlowGraph(
+  [
+    { id: "p1", name: "Alpha", status: "in_progress", stale_days: 0, client_sources: ["codex"], recent_activity_14d: [12] },
+    { id: "p2", name: "Beta", status: "incubating", stale_days: 15, client_sources: ["t3"], recent_activity_14d: [0] },
   ],
   {
     open_prs: [{ project_id: "p1" }],
     project_summaries: { p1: { open_prs_count: 1, open_issues_count: 0 }, p2: { open_prs_count: 0, open_issues_count: 1 } },
-    stats: { merged_prs_14d: 3, releases_14d: 1, milestones_done_14d: 0 },
   },
-  { by_client: [{ client_source: "codex", sessions: 8 }] },
-  [{ clientId: "codex", installed: true, detected: true, discoveredModels: ["gpt-5.4"] }],
-  5
+  { client_activity_14d: [{ client_source: "codex", sessions: 8 }] },
+  [],
+  5,
+  "yellow"
 );
-assert.ok(graphPopulated.clients.length >= 4);
-assert.equal(graphPopulated.projects.length, 2);
-assert.equal(graphPopulated.outputs.length, 3);
-assert.ok(graphPopulated.edges.some((e) => e.kind === "client-project" && e.fromId === "codex" && e.toId === "p1"));
-assert.ok(graphPopulated.edges.some((e) => e.kind === "project-output" && e.fromId === "p2" && e.toId === "alert"));
+assert.equal(graphFiltered.projects.length, 1);
+assert.equal(graphFiltered.projects[0].id, "p1");
 
 const hl = ctx.computeHighlightSets(graphPopulated.edges, "project", "p1");
 assert.equal(hl.filtering, true);
