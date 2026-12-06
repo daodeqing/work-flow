@@ -25,6 +25,11 @@ Item {
   property string hubUrl: "http://127.0.0.1:18420"
   property string fontFamily: Style.font.menuFamily
 
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
   property color background: Commons.Color.menu.background
   property color foreground: Commons.Color.menu.text
   property color border: Commons.Color.menu.border
@@ -37,16 +42,49 @@ Item {
   property string ideaText: ""
   property int selectedProjectIdx: 0
   property int ideaProjectIdx: 0 // 0 = General, 1..N = projectRows[idx-1]
-  property string statusNotice: ""
+  property string statusKind: "" // "" | "offline" | "saveFailed"
+  property string statusArg: ""
 
   readonly property var filteredRows: Model.filterProjectRows(projectRows, queryText, "all")
+  readonly property string statusNotice: {
+    if (statusKind === "offline") return strings.t("overlay.offline").arg(statusArg)
+    if (statusKind === "saveFailed") return strings.t("overlay.saveFailed").arg(statusArg)
+    return ""
+  }
+
+  function fn(val) {
+    return Commons.I18n.formatNumber(Number(val || 0))
+  }
+
+  function formatHealthReason(health) {
+    if (!health) return ""
+    if (health.tone === "red") {
+      if (health.openIssues > 0 && health.staleDays >= 10) {
+        return strings.t("health.issueIdle").arg(fn(health.openIssues)).arg(fn(health.staleDays))
+      }
+      if (health.openIssues > 0) {
+        return strings.t("badge.issue").arg(fn(health.openIssues))
+      }
+      return strings.t("health.idle").arg(fn(health.staleDays))
+    }
+    if (health.tone === "yellow") {
+      return strings.t("health.prChats").arg(fn(health.openPrs)).arg(fn(health.chats14d))
+    }
+    return strings.tn("project.chats14d", Number(health.chats14d || 0)).arg(fn(health.chats14d))
+  }
+
+  function isValidHttpUrl(raw) {
+    return /^https?:\/\/[^\s]+$/.test(String(raw || ""))
+  }
 
   function open(payloadJson) {
     var payload = ({})
     try { payload = JSON.parse(payloadJson || "{}") } catch (e) { payload = ({}) }
-    if (payload.hubUrl) hubUrl = String(payload.hubUrl).replace(/\/+$/, "")
-    else if (settings && settings.hubUrl) hubUrl = String(settings.hubUrl).replace(/\/+$/, "")
-    if (payload.fontFamily) fontFamily = payload.fontFamily
+    var candidateHub = ""
+    if (payload.hubUrl) candidateHub = String(payload.hubUrl).replace(/\/+$/, "")
+    else if (settings && settings.hubUrl) candidateHub = String(settings.hubUrl).replace(/\/+$/, "")
+    if (candidateHub && isValidHttpUrl(candidateHub)) hubUrl = candidateHub
+    if (payload.fontFamily) fontFamily = String(payload.fontFamily)
     mode = payload.mode === "projects" ? "projects" : "idea"
 
     opened = true
@@ -54,7 +92,8 @@ Item {
     ideaText = ""
     selectedProjectIdx = 0
     ideaProjectIdx = 0
-    statusNotice = ""
+    statusKind = ""
+    statusArg = ""
     fetchProjects()
     Qt.callLater(function() {
       if (mode === "idea") ideaField.forceActiveFocus()
@@ -79,25 +118,38 @@ Item {
   }
 
   function fetchProjects() {
+    if (!isValidHttpUrl(hubUrl)) {
+      statusKind = "offline"
+      statusArg = hubUrl
+      return
+    }
     var xhr = new XMLHttpRequest()
     xhr.open("GET", hubUrl + "/api/v1/projects")
     xhr.setRequestHeader("Accept", "application/json")
     xhr.onreadystatechange = function() {
       if (xhr.readyState !== XMLHttpRequest.DONE) return
+      var rawProjects = String(xhr.responseText || "")
+      if (rawProjects.length > 2 * 1024 * 1024) {
+        statusKind = "offline"
+        statusArg = hubUrl
+        return
+      }
       if (xhr.status < 200 || xhr.status >= 300) {
-        statusNotice = "wp-hub offline (" + hubUrl + ")"
+        statusKind = "offline"
+        statusArg = hubUrl
         return
       }
       var projects = []
-      try { projects = JSON.parse(xhr.responseText || "[]") } catch (e) { projects = [] }
+      try { projects = JSON.parse(rawProjects || "[]") } catch (e) { projects = [] }
       var pXhr = new XMLHttpRequest()
       pXhr.open("GET", hubUrl + "/api/v1/achievements/recent?days=14&limit=18")
       pXhr.setRequestHeader("Accept", "application/json")
       pXhr.onreadystatechange = function() {
         if (pXhr.readyState !== XMLHttpRequest.DONE) return
         var pulse = null
-        if (pXhr.status >= 200 && pXhr.status < 300) {
-          try { pulse = JSON.parse(pXhr.responseText || "null") } catch (e) { pulse = null }
+        var rawPulse = String(pXhr.responseText || "")
+        if (rawPulse.length <= 2 * 1024 * 1024 && pXhr.status >= 200 && pXhr.status < 300) {
+          try { pulse = JSON.parse(rawPulse || "null") } catch (e) { pulse = null }
         }
         projectRows = Model.buildProjectRows(projects, pulse)
       }
@@ -109,6 +161,11 @@ Item {
   function submitIdea() {
     var content = ideaText.trim()
     if (!content) return
+    if (!isValidHttpUrl(hubUrl)) {
+      statusKind = "offline"
+      statusArg = hubUrl
+      return
+    }
     var boundProjectId = ideaProjectIdx > 0 && ideaProjectIdx <= projectRows.length
       ? projectRows[ideaProjectIdx - 1].id
       : null
@@ -120,7 +177,8 @@ Item {
       if (xhr.status >= 200 && xhr.status < 300) {
         dismiss()
       } else {
-        statusNotice = "Save failed (HTTP " + xhr.status + ")"
+        statusKind = "saveFailed"
+        statusArg = String(xhr.status)
       }
     }
     xhr.send(JSON.stringify({
@@ -135,6 +193,7 @@ Item {
     var idx = Math.max(0, Math.min(selectedProjectIdx, filteredRows.length - 1))
     var row = filteredRows[idx]
     if (inWebApp || !row.localPath) {
+      if (!isValidHttpUrl(hubUrl)) return
       var targetUrl = hubUrl + "/?surface=omarchy"
       Quickshell.execDetached([
         "bash", "-c",
@@ -191,7 +250,8 @@ Item {
           spacing: 8
 
           Text {
-            text: root.mode === "idea" ? "CAPTURE IDEA" : "WORK FLOW PROJECTS"
+            textFormat: Text.PlainText
+            text: root.mode === "idea" ? strings.t("overlay.titleIdea") : strings.t("overlay.titleProjects")
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.title
@@ -201,8 +261,8 @@ Item {
 
           Repeater {
             model: [
-              { id: "idea", label: "Idea" },
-              { id: "projects", label: "Projects" }
+              { id: "idea", label: strings.t("overlay.tabIdea") },
+              { id: "projects", label: strings.t("overlay.tabProjects") }
             ]
             delegate: Rectangle {
               required property var modelData
@@ -216,6 +276,7 @@ Item {
 
               Text {
                 id: mLbl
+                textFormat: Text.PlainText
                 anchors.centerIn: parent
                 text: modelData.label
                 color: active ? root.background : root.foreground
@@ -248,7 +309,7 @@ Item {
           TextField {
             id: ideaField
             Layout.fillWidth: true
-            placeholderText: "Write your idea... (Enter to save, Tab to bind project, Esc to close)"
+            placeholderText: strings.t("overlay.ideaPlaceholder")
             text: root.ideaText
             onTextChanged: root.ideaText = text
             onAccepted: root.submitIdea()
@@ -271,10 +332,11 @@ Item {
           RowLayout {
             Layout.fillWidth: true
             Text {
-              text: "Project: " + (
+              textFormat: Text.PlainText
+              text: strings.t("overlay.projectLabel").arg(
                 root.ideaProjectIdx > 0 && root.ideaProjectIdx <= root.projectRows.length
                   ? root.projectRows[root.ideaProjectIdx - 1].name
-                  : "General (unbound)"
+                  : strings.t("overlay.generalProject")
               )
               color: root.accent
               font.family: root.fontFamily
@@ -282,7 +344,8 @@ Item {
               Layout.fillWidth: true
             }
             Text {
-              text: "Tab cycle · Enter save · Esc close"
+              textFormat: Text.PlainText
+              text: strings.t("overlay.ideaHint")
               color: Qt.darker(root.foreground, 1.5)
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -299,7 +362,7 @@ Item {
           TextField {
             id: searchField
             Layout.fillWidth: true
-            placeholderText: "Filter projects... (Enter terminal, Ctrl+Enter WebApp, Esc close)"
+            placeholderText: strings.t("overlay.searchPlaceholder")
             text: root.queryText
             onTextChanged: {
               root.queryText = text
@@ -366,6 +429,7 @@ Item {
                       color: modelData.health.color
                     }
                     Text {
+                      textFormat: Text.PlainText
                       text: modelData.name
                       color: root.foreground
                       font.family: root.fontFamily
@@ -375,7 +439,8 @@ Item {
                       Layout.fillWidth: true
                     }
                     Text {
-                      text: modelData.health.reason
+                      textFormat: Text.PlainText
+                      text: root.formatHealthReason(modelData.health)
                       color: modelData.health.tone === "green"
                         ? Qt.darker(root.foreground, 1.45)
                         : modelData.health.color
@@ -398,6 +463,7 @@ Item {
         }
 
         Text {
+          textFormat: Text.PlainText
           visible: root.statusNotice !== ""
           text: root.statusNotice
           color: "#F87171"

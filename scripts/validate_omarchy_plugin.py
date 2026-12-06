@@ -101,18 +101,55 @@ def validate_plugin(plugin_dir: Path) -> int:
             if candidate.is_symlink():
                 return fail(f"symlinks are not allowed inside a plugin folder: {candidate}")
 
-    # QML contract checks matching omarchy-agent-look-plugin & ReminderFlow
+    # Validate i18n catalogs (en.json + zh-CN.json parity)
+    i18n_dir = plugin_dir / "i18n"
+    en_path = i18n_dir / "en.json"
+    zh_path = i18n_dir / "zh-CN.json"
+    if not en_path.is_file() or not zh_path.is_file():
+        return fail("i18n/en.json and i18n/zh-CN.json must both exist")
+    try:
+        en_cat = json.loads(en_path.read_text(encoding="utf-8"))
+        zh_cat = json.loads(zh_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return fail(f"i18n catalog JSON parse failed: {exc}")
+    if not isinstance(en_cat, dict) or not isinstance(zh_cat, dict):
+        return fail("i18n catalogs must be JSON objects")
+    en_keys = set(en_cat.keys())
+    zh_keys = set(zh_cat.keys())
+    if en_keys != zh_keys:
+        missing_zh = sorted(en_keys - zh_keys)
+        extra_zh = sorted(zh_keys - en_keys)
+        return fail(f"i18n key mismatch (missing in zh-CN={missing_zh}, extra={extra_zh})")
+
+    # QML contract + PlainText safety checks
+    for ep_name in (entry_points.get("barWidget"), entry_points.get("overlay")):
+        if not ep_name:
+            continue
+        qml_text = (plugin_dir / ep_name).read_text(encoding="utf-8")
+        text_blocks = len(re.findall(r"(?<![A-Za-z0-9_])Text\s*\{", qml_text))
+        plain_decls = qml_text.count("textFormat: Text.PlainText")
+        if text_blocks != plain_decls:
+            return fail(
+                f"{ep_name} has {text_blocks} Text blocks but only {plain_decls} 'textFormat: Text.PlainText' declarations"
+            )
+        if "Style.font.bar" in qml_text:
+            return fail(f"{ep_name} references unsupported Style.font.bar")
+
     panel_ep = entry_points.get("barWidget")
     if panel_ep:
         panel_text = (plugin_dir / panel_ep).read_text(encoding="utf-8")
         if "implicitWidth:" not in panel_text or "implicitHeight:" not in panel_text:
             return fail(f"{panel_ep} must declare implicitWidth and implicitHeight")
+        if "Commons.Translations" not in panel_text:
+            return fail(f"{panel_ep} must wire Commons.Translations")
 
     overlay_ep = entry_points.get("overlay")
     if overlay_ep:
         overlay_text = (plugin_dir / overlay_ep).read_text(encoding="utf-8")
         if "function open(" not in overlay_text or "function close(" not in overlay_text:
             return fail(f"{overlay_ep} must declare function open(...) and function close()")
+        if "Commons.Translations" not in overlay_text:
+            return fail(f"{overlay_ep} must wire Commons.Translations")
 
     # Unit-test Model.js with Node if present
     model_js = plugin_dir / "Model.js"
@@ -198,6 +235,11 @@ assert.equal(graphPopulated.statusCounts.ideas, 2);
 assert.equal(graphPopulated.statusCounts.incubating, 1);
 assert.equal(graphPopulated.statusCounts.inProgress, 1);
 assert.equal(graphPopulated.outputs.length, 3);
+assert.equal(graphPopulated.outputs[0].kind, "open_pr");
+assert.equal(graphPopulated.outputs[0].meta.hasPr, true);
+assert.equal(graphPopulated.outputs[1].kind, "shipped");
+assert.equal(graphPopulated.outputs[1].meta.merged14d, 3);
+assert.equal(graphPopulated.outputs[2].kind, "alert");
 assert.ok(graphPopulated.outputs[0].subtitle.includes("Alpha"));
 assert.ok(graphPopulated.edges.some((e) => e.kind === "client-project" && e.fromId === "codex" && e.toId === "p1"));
 assert.ok(graphPopulated.edges.some((e) => e.kind === "project-output" && e.fromId === "p2" && e.toId === "alert"));
@@ -227,7 +269,13 @@ assert.equal(hl.activeOutputs.open_pr, true);
 const graphEmpty = ctx.buildFlowGraph([], null, null, [{ clientId: "codex", detected: true, discoveredModels: ["gpt-5.4"] }], 5);
 assert.equal(graphEmpty.projects.length, 1);
 assert.equal(graphEmpty.projects[0].isPlaceholder, true);
+assert.equal(graphEmpty.projects[0].placeholderKind, "scan");
 assert.ok(graphEmpty.edges.length >= 2);
+
+const sseParsed = ctx.parseSseEvent("session_indexed", JSON.stringify({ client_source: "codex", project_id: "<img src=x>proj" }));
+assert.equal(sseParsed.kind, "session");
+assert.equal(sseParsed.src, "codex");
+assert.ok(!sseParsed.pid.includes("<") && !sseParsed.pid.includes(">"));
 
 const sseLine = ctx.formatSseEventLine("session_indexed", JSON.stringify({ client_source: "codex", project_id: "<img src=x>proj" }));
 assert.ok(!sseLine.includes("<") && !sseLine.includes(">"));

@@ -21,6 +21,8 @@ rm -f "$HOME/.local/bin/wp-hub" "$HOME/.local/bin/wp-mcp"
 rm -rf "$HOME/.local/share/work-flow"
 rm -f "$HOME/.local/share/applications/work-flow.desktop"
 
+rm -f "$HOME/.config/omarchy/hooks/theme-set.d/work-flow-theme-set"
+
 HOOK_FILE="$HOME/.config/omarchy/hooks/theme-set"
 if [[ -f "$HOOK_FILE" ]]; then
   awk '

@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "daodeqing.work-flow",
   "name": "Work Flow",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "author": "daodeqing",
   "license": "MIT",
-  "description": "Red/Yellow/Green AI project health bar widget, instant idea/project overlay, and theme-synced Work Flow hub for Omarchy Quattro.",
+  "description": "Animated 3-column AI collaboration flow map, Red/Yellow/Green project health bar widget, instant idea/project overlay, multi-language support, and 24-theme synced Work Flow hub for Omarchy Quattro.",
   "kinds": [
     "bar-widget",
     "overlay"
@@ -16,7 +16,7 @@
   },
   "barWidget": {
     "displayName": "Work Flow",
-    "description": "Compact red/yellow/green AI project health counts with quick terminal jump, handoff copy, status toggle, and instant idea capture.",
+    "description": "Live AI client-to-repo flow overview with Red/Yellow/Green project health counts, quick terminal launch, handoff capsule copy, and instant idea capture.",
     "category": "AI",
     "aliases": [
       "work-flow",

@@ -25,6 +25,11 @@ Panel {
   readonly property int refreshIntervalSec: Math.max(10, Math.min(300, Number(setting("refreshIntervalSec", 30))))
   readonly property bool showGreenCount: setting("showGreenCount", true) !== false
 
+  Commons.Translations {
+    id: strings
+    directory: Qt.resolvedUrl("i18n")
+  }
+
   readonly property color foreground: bar ? bar.foreground : Commons.Color.foreground
   readonly property color dim: Qt.darker(foreground, 1.5)
   readonly property color surface: Commons.Color.popups.background
@@ -49,7 +54,7 @@ Panel {
   property string hoverKind: ""
   property string hoverNodeId: ""
   property string pendingSseEvent: ""
-  property string liveEventText: ""
+  property var lastSseEvent: null
   property bool livePulseActive: false
   property string ideaDraft: ""
   property string feedbackText: ""
@@ -88,8 +93,111 @@ Panel {
     if (flowCanvas) flowCanvas.requestPaint()
   }
 
+  function fn(val) {
+    return Commons.I18n.formatNumber(Number(val || 0))
+  }
+
+  function formatHealthReason(health) {
+    if (!health) return ""
+    if (health.tone === "red") {
+      if (health.openIssues > 0 && health.staleDays >= 10) {
+        return strings.t("health.issueIdle").arg(fn(health.openIssues)).arg(fn(health.staleDays))
+      }
+      if (health.openIssues > 0) {
+        return strings.t("badge.issue").arg(fn(health.openIssues))
+      }
+      return strings.t("health.idle").arg(fn(health.staleDays))
+    }
+    if (health.tone === "yellow") {
+      return strings.t("health.prChats").arg(fn(health.openPrs)).arg(fn(health.chats14d))
+    }
+    return strings.tn("project.chats14d", Number(health.chats14d || 0)).arg(fn(health.chats14d))
+  }
+
+  function formatProjectTitle(proj) {
+    if (!proj) return ""
+    if (proj.placeholderKind === "scan") return strings.t("empty.scanTitle")
+    if (proj.placeholderKind === "filter") return strings.t("empty.filterTitle")
+    return proj.name || ""
+  }
+
+  function formatProjectSubtitle(proj) {
+    if (!proj) return ""
+    if (proj.placeholderKind === "scan") return strings.t("empty.scanSub")
+    if (proj.placeholderKind === "filter") return strings.t("empty.filterSub")
+    return proj.subtitle || formatHealthReason(proj.health)
+  }
+
+  function formatProjectActivity(proj) {
+    if (!proj) return ""
+    if (proj.placeholderKind === "scan") return strings.t("empty.scanReason")
+    if (proj.placeholderKind === "filter") return strings.t("empty.filterReason")
+    if (!proj.health) return ""
+    if (proj.health.tone === "red") return formatHealthReason(proj.health)
+    return strings.tn("project.chats14d", Number(proj.health.chats14d || 0)).arg(fn(proj.health.chats14d))
+  }
+
+  function formatOutputLabel(out) {
+    if (!out) return ""
+    var kind = out.kind || out.id
+    if (kind === "open_pr") return strings.t("output.openPr.label")
+    if (kind === "shipped") return strings.t("output.shipped.label")
+    if (kind === "alert") return strings.t("output.alert.label")
+    if (kind === "ideas") return strings.t("output.ideas.label")
+    return out.label || ""
+  }
+
+  function formatOutputSubtitle(out) {
+    if (!out) return ""
+    var kind = out.kind || out.id
+    var meta = out.meta || {}
+    if (kind === "open_pr") {
+      return (meta.hasPr && meta.prLine) ? meta.prLine : strings.t("output.openPr.empty")
+    }
+    if (kind === "shipped") {
+      return strings.t("output.shipped.sub")
+        .arg(fn(meta.merged14d))
+        .arg(fn(meta.releases14d))
+        .arg(fn(meta.milestones14d))
+    }
+    if (kind === "alert") {
+      return strings.t("output.alert.sub")
+    }
+    if (kind === "ideas") {
+      return strings.t("output.ideas.sub").arg(fn(meta.completed))
+    }
+    return out.subtitle || ""
+  }
+
+  function formatProjectStatus(status) {
+    if (status === "incubating") return strings.t("projStatus.incubating")
+    if (status === "completed") return strings.t("projStatus.completed")
+    if (status === "paused") return strings.t("projStatus.paused")
+    return strings.t("projStatus.in_progress")
+  }
+
+  function formatSseEvent(ev) {
+    if (!ev) return ""
+    if (ev.kind === "session") {
+      return ev.pid
+        ? strings.t("sse.session").arg(ev.src).arg(ev.pid)
+        : strings.t("sse.sessionActive").arg(ev.src)
+    }
+    if (ev.kind === "watcher") {
+      return ev.changes > 0
+        ? strings.t("sse.watcherChanges").arg(fn(ev.changes))
+        : strings.t("sse.watcher")
+    }
+    if (ev.kind === "workflow") return strings.t("sse.workflow").arg(ev.detail)
+    if (ev.kind === "project") return strings.t("sse.project").arg(ev.pid)
+    if (ev.kind === "idea") return strings.t("sse.idea")
+    if (ev.kind === "sync") return strings.t("sse.sync")
+    if (ev.kind === "theme") return strings.t("sse.theme").arg(ev.detail)
+    return strings.t("sse.generic").arg(ev.rawName || "event")
+  }
+
   function handleSseEvent(eventName, rawData) {
-    liveEventText = Model.formatSseEventLine(eventName, rawData)
+    lastSseEvent = Model.parseSseEvent(eventName, rawData)
     livePulseActive = true
     pulseBoost = 1.0
     ssePulseResetTimer.restart()
@@ -102,7 +210,10 @@ Panel {
       var cl = flowGraph.clients || []
       for (var i = 0; i < cl.length; i++) {
         if (cl[i].id === hoverNodeId) {
-          return cl[i].label + ": " + cl[i].sessions + " sessions · " + cl[i].modelCount + " models"
+          return strings.t("readout.client")
+            .arg(cl[i].label)
+            .arg(fn(cl[i].sessions))
+            .arg(fn(cl[i].modelCount))
         }
       }
     }
@@ -111,7 +222,7 @@ Panel {
       var ps = flowGraph.projects || []
       for (var j = 0; j < ps.length; j++) {
         if (ps[j].id === pid) {
-          return ps[j].name + " · " + (ps[j].health ? ps[j].health.reason : "")
+          return formatProjectTitle(ps[j]) + " · " + formatHealthReason(ps[j].health)
         }
       }
     }
@@ -119,17 +230,23 @@ Panel {
       var os = flowGraph.outputs || []
       for (var k = 0; k < os.length; k++) {
         if (os[k].id === hoverNodeId) {
-          return os[k].label + ": " + os[k].value
+          return strings.t("readout.output")
+            .arg(formatOutputLabel(os[k]))
+            .arg(fn(os[k].value))
         }
       }
     }
-    if (liveEventText !== "") return liveEventText
+    if (lastSseEvent) return formatSseEvent(lastSseEvent)
     return flowGraph.projects && flowGraph.projects.length > 0 && !flowGraph.projects[0].isPlaceholder
-      ? "Live flow · Hover node to trace · Click project for actions"
-      : "No tracked projects yet · Click Scan Projects to import local repos"
+      ? strings.t("readout.default")
+      : strings.t("readout.empty")
   }
 
   function httpJson(method, path, bodyObj, callback) {
+    if (!validHubHttpUrl) {
+      callback("Invalid hub URL", null)
+      return
+    }
     var xhr = new XMLHttpRequest()
     xhr.open(method, hubUrl + path)
     xhr.setRequestHeader("Accept", "application/json")
@@ -138,9 +255,14 @@ Panel {
     }
     xhr.onreadystatechange = function() {
       if (xhr.readyState !== XMLHttpRequest.DONE) return
+      var raw = String(xhr.responseText || "")
+      if (raw.length > 2 * 1024 * 1024) {
+        callback("Response too large", null)
+        return
+      }
       if (xhr.status >= 200 && xhr.status < 300) {
         var parsed = null
-        try { parsed = JSON.parse(xhr.responseText || "null") } catch (e) { parsed = null }
+        try { parsed = JSON.parse(raw || "null") } catch (e) { parsed = null }
         callback(null, parsed)
       } else {
         callback("HTTP " + xhr.status, null)
@@ -206,18 +328,18 @@ Panel {
       }
       if (err || items.length === 0) {
         discoveringProjects = false
-        showFeedback(err ? "Discovery failed (" + err + ")" : "No new local git repos found; opening WebApp", !!err)
+        showFeedback(err ? strings.t("feedback.discoverFailed").arg(err) : strings.t("feedback.noNewRepos"), !!err)
         if (!err) openWebApp()
         return
       }
       httpJson("POST", "/api/v1/projects/import", { import_all_new: false, items: items }, function(iErr, iRes) {
         discoveringProjects = false
         if (iErr) {
-          showFeedback("Import failed (" + iErr + ")", true)
+          showFeedback(strings.t("feedback.importFailed").arg(iErr), true)
           return
         }
         var count = (iRes && Array.isArray(iRes.imported)) ? iRes.imported.length : items.length
-        showFeedback("Imported " + count + " local project(s)", false)
+        showFeedback(strings.tn("feedback.imported", count).arg(fn(count)), false)
         refreshAll()
       })
     })
@@ -228,11 +350,11 @@ Panel {
     if (!content) return
     httpJson("POST", "/api/v1/ideas", { content: content, tags: [] }, function(err) {
       if (err) {
-        showFeedback("Failed to save idea (" + err + ")", true)
+        showFeedback(strings.t("feedback.ideaFailed").arg(err), true)
         return
       }
       ideaDraft = ""
-      showFeedback("Idea captured", false)
+      showFeedback(strings.t("feedback.ideaSaved"), false)
     })
   }
 
@@ -241,10 +363,10 @@ Panel {
     var nextStatus = Model.nextProjectStatus(row.status)
     httpJson("PATCH", "/api/v1/projects/" + encodeURIComponent(row.id), { status: nextStatus }, function(err) {
       if (err) {
-        showFeedback("Status update failed", true)
+        showFeedback(strings.t("feedback.statusFailed"), true)
         return
       }
-      showFeedback(row.name + " -> " + Model.statusLabel(nextStatus), false)
+      showFeedback(row.name + " -> " + formatProjectStatus(nextStatus), false)
       refreshAll()
     })
   }
@@ -253,17 +375,17 @@ Panel {
     if (!row || !row.id) return
     httpJson("GET", "/api/v1/projects/" + encodeURIComponent(row.id) + "/capsule", null, function(err, res) {
       if (err || !res || !res.capsule_text) {
-        showFeedback("Failed to fetch handoff capsule", true)
+        showFeedback(strings.t("feedback.capsuleFailed"), true)
         return
       }
       Quickshell.execDetached(["bash", "-c", "printf '%s' \"$1\" | wl-copy", "_", String(res.capsule_text)])
-      showFeedback("Copied handoff (" + (res.line_count || 0) + " lines)", false)
+      showFeedback(strings.t("feedback.capsuleCopied").arg(fn(res.line_count || 0)), false)
     })
   }
 
   function openProjectTerminal(row) {
     if (!row || !row.localPath) {
-      showFeedback("No local path for " + (row ? row.name : "project"), true)
+      showFeedback(strings.t("feedback.noLocalPath").arg(row ? row.name : "project"), true)
       return
     }
     Quickshell.execDetached(["bash", "-c", "cd \"$1\" && omarchy-launch-terminal", "_", String(row.localPath)])
@@ -273,11 +395,13 @@ Panel {
   function openProjectGithub(row) {
     if (!row || !row.githubRepo) return
     var url = row.githubRepo.indexOf("http") === 0 ? row.githubRepo : ("https://github.com/" + row.githubRepo)
+    if (!/^https?:\/\/[^\s]+$/.test(url)) return
     Quickshell.execDetached(["xdg-open", url])
     root.close()
   }
 
   function openWebApp() {
+    if (!validHubHttpUrl) return
     var targetUrl = hubUrl + "/?surface=omarchy"
     Quickshell.execDetached([
       "bash", "-c",
@@ -297,7 +421,7 @@ Panel {
 
   function startHubService() {
     Quickshell.execDetached(["systemctl", "--user", "start", "wp-hub.service"])
-    showFeedback("Starting wp-hub.service...", false)
+    showFeedback(strings.t("feedback.starting"), false)
     retryAfterStartTimer.restart()
   }
 
@@ -524,7 +648,7 @@ Panel {
     bar: root.bar
     owner: root
     open: root.opened
-    contentWidth: Style.space(760)
+    contentWidth: Style.space(780)
     contentHeight: Math.min(Style.space(620), popupBody.implicitHeight + Style.spacing.popupPadding * 2)
 
     ColumnLayout {
@@ -532,7 +656,7 @@ Panel {
       width: popup.contentWidth - Style.spacing.popupPadding * 2
       spacing: Style.space(10)
 
-      // Header row: 协作总览图 + Status Pills + Health Tone Filter
+      // Header row: Flow Overview + Status Pills + Health Tone Filter
       RowLayout {
         Layout.fillWidth: true
         spacing: Style.space(8)
@@ -546,7 +670,7 @@ Panel {
           }
           Text {
             textFormat: Text.PlainText
-            text: "协作总览图"
+            text: strings.t("panel.title")
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.title
@@ -554,15 +678,15 @@ Panel {
           }
         }
 
-        // Image 2 status pills: 灵感 / 未开始 / 进行中 / 已完成
+        // Status pills: Ideas / Todo / Active / Done
         Repeater {
           model: {
             var sc = (root.flowGraph && root.flowGraph.statusCounts) ? root.flowGraph.statusCounts : { ideas: 0, incubating: 0, inProgress: 0, completed: 0 }
             return [
-              { label: "灵感 " + sc.ideas },
-              { label: "未开始 " + sc.incubating },
-              { label: "进行中 " + sc.inProgress },
-              { label: "已完成 " + sc.completed }
+              { label: strings.t("status.ideas").arg(root.fn(sc.ideas)) },
+              { label: strings.t("status.todo").arg(root.fn(sc.incubating)) },
+              { label: strings.t("status.active").arg(root.fn(sc.inProgress)) },
+              { label: strings.t("status.done").arg(root.fn(sc.completed)) }
             ]
           }
           delegate: Rectangle {
@@ -588,10 +712,10 @@ Panel {
         // Tone filter chips
         Repeater {
           model: [
-            { key: "all", label: "All " + root.summary.total, dot: root.accent },
-            { key: "red", label: String(root.summary.red), dot: "#EF4444" },
-            { key: "yellow", label: String(root.summary.yellow), dot: "#F59E0B" },
-            { key: "green", label: String(root.summary.green), dot: "#10B981" }
+            { key: "all", label: strings.t("filter.all").arg(root.fn(root.summary.total)), dot: root.accent },
+            { key: "red", label: root.fn(root.summary.red), dot: "#EF4444" },
+            { key: "yellow", label: root.fn(root.summary.yellow), dot: "#F59E0B" },
+            { key: "green", label: root.fn(root.summary.green), dot: "#10B981" }
           ]
           delegate: Rectangle {
             required property var modelData
@@ -645,9 +769,9 @@ Panel {
 
         readonly property int sideMargin: 12
         readonly property int headerH: 28
-        readonly property int leftColW: 146
-        readonly property int rightColW: 194
-        readonly property int channelGap: 44
+        readonly property int leftColW: 158
+        readonly property int rightColW: 204
+        readonly property int channelGap: 42
         readonly property int leftColX: sideMargin
         readonly property int midColX: sideMargin + leftColW + channelGap
         readonly property int rightColX: Math.round(width - sideMargin - rightColW)
@@ -688,7 +812,7 @@ Panel {
             height: parent.height
             Text {
               textFormat: Text.PlainText
-              text: "AI 协作端"
+              text: strings.t("col.clients")
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
@@ -705,7 +829,7 @@ Panel {
                 id: d14Txt
                 textFormat: Text.PlainText
                 anchors.centerIn: parent
-                text: "近 14 天"
+                text: strings.t("col.window14d")
                 color: root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.caption
@@ -719,7 +843,9 @@ Panel {
             height: parent.height
             verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
-            text: "焦点项目 (" + (root.flowGraph.projects ? root.flowGraph.projects.filter(function(p) { return !p.isPlaceholder }).length : 0) + "/" + (root.flowGraph.totalProjects || 0) + ")"
+            text: strings.t("col.projects")
+              .arg(root.fn(root.flowGraph.projects ? root.flowGraph.projects.filter(function(p) { return !p.isPlaceholder }).length : 0))
+              .arg(root.fn(root.flowGraph.totalProjects || 0))
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -731,7 +857,7 @@ Panel {
             height: parent.height
             verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
-            text: "交付与关注"
+            text: strings.t("col.outputs")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -896,7 +1022,7 @@ Panel {
                     id: pCntTxt
                     textFormat: Text.PlainText
                     anchors.centerIn: parent
-                    text: modelData.projectCount + "项"
+                    text: strings.tn("client.repos", Number(modelData.projectCount || 0)).arg(root.fn(modelData.projectCount))
                     color: root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
@@ -904,7 +1030,7 @@ Panel {
                 }
                 Text {
                   textFormat: Text.PlainText
-                  text: String(modelData.sessions || 0)
+                  text: root.fn(modelData.sessions || 0)
                   color: modelData.sessions > 0 ? root.foreground : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
@@ -997,7 +1123,7 @@ Panel {
                   }
                   Text {
                     textFormat: Text.PlainText
-                    text: modelData.name
+                    text: root.formatProjectTitle(modelData)
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
@@ -1027,7 +1153,9 @@ Panel {
                       id: badgeTxt
                       textFormat: Text.PlainText
                       anchors.centerIn: parent
-                      text: modelData.health.openIssues > 0 ? ("Issue " + modelData.health.openIssues) : ("PR " + modelData.health.openPrs)
+                      text: modelData.health.openIssues > 0
+                        ? strings.t("badge.issue").arg(root.fn(modelData.health.openIssues))
+                        : strings.t("badge.pr").arg(root.fn(modelData.health.openPrs))
                       color: modelData.health.color
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
@@ -1037,7 +1165,7 @@ Panel {
                   Text {
                     visible: modelData.percent !== null && modelData.percent !== undefined
                     textFormat: Text.PlainText
-                    text: String(modelData.percent) + "%"
+                    text: root.fn(modelData.percent) + "%"
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
@@ -1050,7 +1178,7 @@ Panel {
                   spacing: 8
                   Text {
                     textFormat: Text.PlainText
-                    text: modelData.subtitle || modelData.health.reason
+                    text: root.formatProjectSubtitle(modelData)
                     color: root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
@@ -1060,9 +1188,7 @@ Panel {
                   Text {
                     visible: !modelData.isPlaceholder && (modelData.health.chats14d > 0 || modelData.health.tone === "red")
                     textFormat: Text.PlainText
-                    text: modelData.health.tone === "red"
-                      ? modelData.health.reason
-                      : ("14天 " + modelData.health.chats14d + "次")
+                    text: root.formatProjectActivity(modelData)
                     color: modelData.health.tone === "red" ? modelData.health.color : root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
@@ -1144,7 +1270,7 @@ Panel {
                   }
                   Text {
                     textFormat: Text.PlainText
-                    text: modelData.label
+                    text: root.formatOutputLabel(modelData)
                     color: root.foreground
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.bodySmall
@@ -1154,7 +1280,7 @@ Panel {
                   }
                   Text {
                     textFormat: Text.PlainText
-                    text: String(modelData.value)
+                    text: root.fn(modelData.value)
                     color: modelData.color
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.body
@@ -1164,7 +1290,7 @@ Panel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: modelData.subtitle || ""
+                  text: root.formatOutputSubtitle(modelData)
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1207,9 +1333,9 @@ Panel {
 
         Repeater {
           model: [
-            { color: "#EF4444", label: "Issue / 停滞≥10天" },
-            { color: "#F59E0B", label: "待合并 PR" },
-            { color: "#10B981", label: "无 PR/Issue · 活跃" }
+            { color: "#EF4444", label: strings.t("legend.red") },
+            { color: "#F59E0B", label: strings.t("legend.yellow") },
+            { color: "#10B981", label: strings.t("legend.green") }
           ]
           delegate: Row {
             required property var modelData
@@ -1263,10 +1389,10 @@ Panel {
 
           Repeater {
             model: root.selectedProjectRow ? [
-              { id: "term", label: "Terminal", enabled: !!root.selectedProjectRow.localPath },
-              { id: "capsule", label: "Capsule", enabled: true },
-              { id: "status", label: Model.statusLabel(root.selectedProjectRow.status), enabled: true },
-              { id: "gh", label: "GitHub", enabled: !!root.selectedProjectRow.githubRepo },
+              { id: "term", label: strings.t("action.terminal"), enabled: !!root.selectedProjectRow.localPath },
+              { id: "capsule", label: strings.t("action.capsule"), enabled: true },
+              { id: "status", label: root.formatProjectStatus(root.selectedProjectRow.status), enabled: true },
+              { id: "gh", label: strings.t("action.github"), enabled: !!root.selectedProjectRow.githubRepo },
               { id: "close", label: "×", enabled: true }
             ] : []
             delegate: Rectangle {
@@ -1321,7 +1447,7 @@ Panel {
 
           Text {
             textFormat: Text.PlainText
-            text: "wp-hub daemon offline (" + root.hubUrl + ")"
+            text: strings.t("offline.title").arg(root.hubUrl)
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -1331,7 +1457,7 @@ Panel {
           }
           Text {
             textFormat: Text.PlainText
-            text: "Start the local wp-hub systemd user service or run the one-click Omarchy backend installer."
+            text: strings.t("offline.desc")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.bodySmall
@@ -1349,7 +1475,7 @@ Panel {
                 id: startLbl
                 textFormat: Text.PlainText
                 anchors.centerIn: parent
-                text: "Start Service"
+                text: strings.t("offline.start")
                 color: root.surface
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
@@ -1372,7 +1498,7 @@ Panel {
                 id: installLbl
                 textFormat: Text.PlainText
                 anchors.centerIn: parent
-                text: "Install Backend"
+                text: strings.t("offline.install")
                 color: root.foreground
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.body
@@ -1396,7 +1522,7 @@ Panel {
         TextField {
           id: quickIdeaInput
           Layout.fillWidth: true
-          placeholderText: "Capture idea... (Enter)"
+          placeholderText: strings.t("idea.placeholder")
           text: root.ideaDraft
           onTextChanged: root.ideaDraft = text
           onAccepted: root.submitQuickIdea()
@@ -1421,7 +1547,7 @@ Panel {
             id: saveIdeaTxt
             textFormat: Text.PlainText
             anchors.centerIn: parent
-            text: "Add"
+            text: strings.t("idea.add")
             color: root.surface
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -1462,7 +1588,7 @@ Panel {
             id: webAppTxt
             textFormat: Text.PlainText
             anchors.centerIn: parent
-            text: "Open WebApp"
+            text: strings.t("footer.webApp")
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -1486,7 +1612,7 @@ Panel {
             id: overlayTxt
             textFormat: Text.PlainText
             anchors.centerIn: parent
-            text: "Overlay"
+            text: strings.t("footer.overlay")
             color: root.foreground
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -1510,7 +1636,7 @@ Panel {
             id: scanTxt
             textFormat: Text.PlainText
             anchors.centerIn: parent
-            text: root.discoveringProjects ? "Scanning..." : "Scan Projects"
+            text: root.discoveringProjects ? strings.t("footer.scanning") : strings.t("footer.scan")
             color: root.accent
             font.family: root.fontFamily
             font.pixelSize: Style.font.body
@@ -1535,7 +1661,7 @@ Panel {
             id: refreshTxt
             textFormat: Text.PlainText
             anchors.centerIn: parent
-            text: root.loading ? "..." : "Refresh"
+            text: root.loading ? "..." : strings.t("footer.refresh")
             color: root.dim
             font.family: root.fontFamily
             font.pixelSize: Style.font.body

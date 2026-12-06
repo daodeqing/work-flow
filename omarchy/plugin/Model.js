@@ -124,11 +124,11 @@ function buildProjectRows(projects, pulse) {
     rows.push({
       id: p.id,
       slug: p.slug || p.id,
-      name: p.name || p.slug || "Untitled",
+      name: sanitizePlainText(p.name || p.slug || "Untitled", 48),
       status: p.status || "in_progress",
       localPath: p.local_path || "",
       githubRepo: p.github_repo || (sum && sum.github_repo) || "",
-      nextAction: p.next_action || p.latest_handoff_summary || "",
+      nextAction: sanitizePlainText(p.next_action || p.latest_handoff_summary || "", 120),
       percent: (sum && sum.percent !== undefined && sum.percent !== null && isFinite(Number(sum.percent))) ? Math.round(Number(sum.percent)) : null,
       subtitle: sanitizePlainText((sum && sum.latest_achievement && sum.latest_achievement.title) || p.next_action || p.latest_handoff_summary || p.github_repo || "", 64),
       stageLabel: (sum && sum.stage_label) ? sanitizePlainText(sum.stage_label, 16) : "",
@@ -382,44 +382,53 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
   var openPrItems = (pulse && Array.isArray(pulse.open_prs)) ? pulse.open_prs : [];
   var firstPr = openPrItems.length > 0 ? openPrItems[0] : null;
   var firstPrTitle = firstPr ? ((firstPr.item && firstPr.item.title) || firstPr.title || "") : "";
-  var openPrSubtitle = firstPr
+  var openPrLine = firstPr
     ? sanitizePlainText((firstPr.project_name ? firstPr.project_name + " · " : "") + firstPrTitle, 36)
-    : "暂无待合并 PR";
+    : "";
+  var openPrSubtitle = firstPr ? openPrLine : "No open PRs";
 
   var thirdOutput = counts.red > 0
     ? {
         id: "alert",
-        label: "异常提醒",
+        kind: "alert",
+        label: "Attention",
         value: counts.red,
         color: "#EF4444",
         tone: "red",
-        subtitle: "含 Issue 或停滞≥10天"
+        subtitle: "Issues or ≥10d idle",
+        meta: {}
       }
     : {
         id: "alert",
-        label: "待处理灵感",
+        kind: "ideas",
+        label: "Open Ideas",
         value: statusCounts.ideas,
         color: "#A855F7",
         tone: "green",
-        subtitle: "无停滞 · 已完成 " + statusCounts.completed + " 项"
+        subtitle: "No stalls · " + statusCounts.completed + " done",
+        meta: { completed: statusCounts.completed }
       };
 
   var outputs = [
     {
       id: "open_pr",
-      label: "待合并 PR",
+      kind: "open_pr",
+      label: "Open PRs",
       value: counts.openPrs,
       color: counts.openPrs > 0 ? "#F59E0B" : "#10B981",
       tone: counts.openPrs > 0 ? "yellow" : "green",
-      subtitle: openPrSubtitle
+      subtitle: openPrSubtitle,
+      meta: { hasPr: !!firstPr, prLine: openPrLine }
     },
     {
       id: "shipped",
-      label: "14 天交付",
+      kind: "shipped",
+      label: "14d Shipped",
       value: shippedTotal,
       color: "#7AA2F7",
       tone: "green",
-      subtitle: "合并 " + merged14d + " · 版本 " + releases14d + " · 里程碑 " + milestones14d
+      subtitle: "Merged " + merged14d + " · Rel " + releases14d + " · MS " + milestones14d,
+      meta: { merged14d: merged14d, releases14d: releases14d, milestones14d: milestones14d }
     },
     thirdOutput
   ];
@@ -493,9 +502,10 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
     projectNodes.push({
       id: "__scan__",
       name: filterTone === "all" ? "Scan local projects" : "No projects in filter",
-      subtitle: filterTone === "all" ? "点击自动扫描本机 AI 客户端目录" : "切换右上角筛选查看其它项目",
+      subtitle: filterTone === "all" ? "Click to scan local AI workspace repos" : "Switch filter chips above to view others",
       percent: null,
       isPlaceholder: filterTone === "all",
+      placeholderKind: filterTone === "all" ? "scan" : "filter",
       health: {
         tone: "yellow",
         color: "#7AA2F7",
@@ -584,7 +594,7 @@ function computeHighlightSets(edges, activeKind, activeId) {
   return out;
 }
 
-function formatSseEventLine(eventName, dataJson) {
+function parseSseEvent(eventName, dataJson) {
   var name = sanitizePlainText(eventName || "event", 32);
   var payload = {};
   if (dataJson && String(dataJson).length <= 4096) {
@@ -595,28 +605,86 @@ function formatSseEventLine(eventName, dataJson) {
     }
   }
   if (name === "session_indexed" || name === "session_reply_detected") {
-    var src = sanitizePlainText(payload.client_source || payload.client || "agent", 18);
-    var pid = sanitizePlainText(payload.project_id || "", 24);
-    return "Live: " + src + (pid ? " · " + pid : " · active session");
+    return {
+      kind: "session",
+      src: sanitizePlainText(payload.client_source || payload.client || "agent", 18),
+      pid: sanitizePlainText(payload.project_id || "", 24),
+      changes: 0,
+      detail: "",
+      rawName: name
+    };
   }
   if (name === "watcher_synced") {
-    var ch = Number(payload.changes || 0);
-    return "Live: watcher synced" + (ch > 0 ? " (" + ch + ")" : "");
+    return {
+      kind: "watcher",
+      src: "",
+      pid: "",
+      changes: Math.max(0, Number(payload.changes || 0)),
+      detail: "",
+      rawName: name
+    };
   }
   if (name === "workflow_updated") {
-    return "Live: workflow " + sanitizePlainText(payload.action || payload.workflow_id || "updated", 28);
+    return {
+      kind: "workflow",
+      src: "",
+      pid: "",
+      changes: 0,
+      detail: sanitizePlainText(payload.action || payload.workflow_id || "updated", 28),
+      rawName: name
+    };
   }
   if (name === "project_updated") {
-    return "Live: project " + sanitizePlainText(payload.project_id || "updated", 28);
+    return {
+      kind: "project",
+      src: "",
+      pid: sanitizePlainText(payload.project_id || "updated", 28),
+      changes: 0,
+      detail: "",
+      rawName: name
+    };
   }
   if (name === "idea_created") {
-    return "Live: new idea captured";
+    return { kind: "idea", src: "", pid: "", changes: 0, detail: "", rawName: name };
   }
   if (name === "sync_completed") {
-    return "Live: client sync completed";
+    return { kind: "sync", src: "", pid: "", changes: 0, detail: "", rawName: name };
   }
   if (name === "theme_changed") {
-    return "Live: Omarchy theme " + sanitizePlainText(payload.theme_name || "updated", 20);
+    return {
+      kind: "theme",
+      src: "",
+      pid: "",
+      changes: 0,
+      detail: sanitizePlainText(payload.theme_name || "updated", 20),
+      rawName: name
+    };
   }
-  return "Live: " + name;
+  return { kind: "generic", src: "", pid: "", changes: 0, detail: "", rawName: name };
+}
+
+function formatSseEventLine(eventName, dataJson) {
+  var ev = parseSseEvent(eventName, dataJson);
+  if (ev.kind === "session") {
+    return "Live: " + ev.src + (ev.pid ? " · " + ev.pid : " · active session");
+  }
+  if (ev.kind === "watcher") {
+    return "Live: watcher synced" + (ev.changes > 0 ? " (" + ev.changes + ")" : "");
+  }
+  if (ev.kind === "workflow") {
+    return "Live: workflow " + ev.detail;
+  }
+  if (ev.kind === "project") {
+    return "Live: project " + ev.pid;
+  }
+  if (ev.kind === "idea") {
+    return "Live: new idea captured";
+  }
+  if (ev.kind === "sync") {
+    return "Live: client sync completed";
+  }
+  if (ev.kind === "theme") {
+    return "Live: Omarchy theme " + ev.detail;
+  }
+  return "Live: " + ev.rawName;
 }

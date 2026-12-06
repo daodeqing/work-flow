@@ -6,7 +6,7 @@ set -euo pipefail
 #   - ~/.local/bin/wp-hub & ~/.local/bin/wp-mcp
 #   - ~/.local/share/work-flow/web-dist
 #   - ~/.config/systemd/user/wp-hub.service
-#   - ~/.config/omarchy/hooks/theme-set managed live-theme notification block
+#   - ~/.config/omarchy/hooks/theme-set.d/work-flow-theme-set live-theme hook
 #   - ~/.local/share/applications/work-flow.desktop (Omarchy WebApp launcher)
 
 REPO="${WP_GITHUB_REPO:-daodeqing/work-flow}"
@@ -65,7 +65,10 @@ install_from_release() {
 
   local tar_url sums_url
   tar_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+WorkFlow-omarchy-linux-x64\.tar\.gz' | head -n1 || true)"
-  sums_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+SHA256SUMS[^"]*\.txt' | head -n1 || true)"
+  sums_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+SHA256SUMS-omarchy\.txt' | head -n1 || true)"
+  if [[ -z "$sums_url" ]]; then
+    sums_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+SHA256SUMS[^"]*\.txt' | head -n1 || true)"
+  fi
   [[ -n "$tar_url" ]] || return 1
 
   log "Downloading release archive: $tar_url"
@@ -132,23 +135,21 @@ if command -v systemctl >/dev/null 2>&1; then
   systemctl --user enable --now wp-hub.service
 fi
 
-# Install idempotent Omarchy theme-set hook
-HOOK_FILE="$HOOKS_DIR/theme-set"
-MARKER_START="# WORK_FLOW_OMARCHY_HOOK:START"
-MARKER_END="# WORK_FLOW_OMARCHY_HOOK:END"
-if [[ ! -f "$HOOK_FILE" ]]; then
-  printf '#!/usr/bin/env bash\n' > "$HOOK_FILE"
-  chmod +x "$HOOK_FILE"
-fi
-if ! grep -Fq "$MARKER_START" "$HOOK_FILE"; then
-  cat >> "$HOOK_FILE" <<EOF
+# Install Omarchy Quattro theme-set drop-in hook (clean up legacy block if present)
+THEME_SET_D="$HOOKS_DIR/theme-set.d"
+mkdir -p "$THEME_SET_D"
+install -m 0755 "$PLUGIN_DIR/hooks/theme-set" "$THEME_SET_D/work-flow-theme-set"
+log "Installed live theme-set hook at $THEME_SET_D/work-flow-theme-set"
 
-$MARKER_START
-"$PLUGIN_DIR/hooks/theme-set"
-$MARKER_END
-EOF
-  chmod +x "$HOOK_FILE" "$PLUGIN_DIR/hooks/theme-set"
-  log "Registered live theme-set hook in $HOOK_FILE"
+LEGACY_HOOK_FILE="$HOOKS_DIR/theme-set"
+if [[ -f "$LEGACY_HOOK_FILE" ]] && grep -Fq "# WORK_FLOW_OMARCHY_HOOK:START" "$LEGACY_HOOK_FILE"; then
+  awk '
+    /# WORK_FLOW_OMARCHY_HOOK:START/ { skip=1; next }
+    /# WORK_FLOW_OMARCHY_HOOK:END/   { skip=0; next }
+    !skip { print }
+  ' "$LEGACY_HOOK_FILE" > "${LEGACY_HOOK_FILE}.tmp"
+  mv "${LEGACY_HOOK_FILE}.tmp" "$LEGACY_HOOK_FILE"
+  chmod +x "$LEGACY_HOOK_FILE"
 fi
 
 # Install WebApp desktop entry
@@ -176,11 +177,12 @@ fi
 cat <<EOF
 
 Work Flow Omarchy backend installed!
-Optional Hyprland shortcuts — add this line to ~/.config/hypr/bindings.conf:
-  source = $PLUGIN_DIR/hypr/bindings.conf
+Optional Omarchy Quattro Hyprland shortcuts — add to ~/.config/hypr/bindings.lua:
+  dofile(os.getenv("HOME") .. "/.config/omarchy/plugins/daodeqing.work-flow/hypr/bindings.lua")
+(Or for legacy Hyprland configs, source $PLUGIN_DIR/hypr/bindings.conf in ~/.config/hypr/bindings.conf.)
 
 Shortcuts:
-  Super + Shift + I  -> Instant Idea Capture overlay
-  Super + Shift + W  -> Project Health Spotlight overlay
-  Super + Alt   + W  -> Theme-synced Work Flow WebApp
+  Super + Alt + I  -> Instant Idea Capture overlay
+  Super + Alt + P  -> Project Health Spotlight overlay
+  Super + Alt + W  -> Theme-synced Work Flow WebApp
 EOF
