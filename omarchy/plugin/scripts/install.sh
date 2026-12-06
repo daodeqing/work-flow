@@ -9,7 +9,11 @@ set -euo pipefail
 #   - ~/.config/omarchy/hooks/theme-set.d/work-flow-theme-set live-theme hook
 #   - ~/.local/share/applications/work-flow.desktop (Omarchy WebApp launcher)
 
-REPO="${WP_GITHUB_REPO:-daodeqing/work-flow}"
+readonly REPO="daodeqing/work-flow"
+readonly RELEASE_TAG="v0.3.0"
+readonly BACKEND_COMMIT="f7e1538ffa6ede39a0abbcea6cc74ec2e8d2062d"
+readonly ARCHIVE_NAME="WorkFlow-omarchy-linux-x64.tar.gz"
+readonly EXPECTED_ARCHIVE_SHA256="d1abf4c62470374e2a75a67f6c19549500d17300b248a0e855605b2002250fa3"
 PLUGIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN_DIR="${HOME}/.local/bin"
 SHARE_DIR="${HOME}/.local/share/work-flow"
@@ -45,81 +49,149 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 verify_and_extract_tarball() {
   local tarball="$1"
   local sums="$2"
-  if [[ -f "$sums" ]]; then
-    log "Verifying SHA-256 checksum..."
-    (cd "$(dirname "$tarball")" && sha256sum -c "$(basename "$sums")" --ignore-missing)
+  local archive_name
+  archive_name="$(basename "$tarball")"
+
+  if [[ "$archive_name" != "$ARCHIVE_NAME" ]]; then
+    warn "Unexpected archive name: $archive_name (expected $ARCHIVE_NAME)"
+    return 1
   fi
-  mkdir -p "$TMP_DIR/extracted"
-  tar -xzf "$tarball" -C "$TMP_DIR/extracted"
-  install -m 0755 "$TMP_DIR/extracted/bin/wp-hub" "$BIN_DIR/wp-hub"
-  install -m 0755 "$TMP_DIR/extracted/bin/wp-mcp" "$BIN_DIR/wp-mcp"
-  rm -rf "$SHARE_DIR/web-dist"
-  cp -R "$TMP_DIR/extracted/share/web-dist" "$SHARE_DIR/web-dist"
+  if [[ ! -f "$tarball" ]]; then
+    warn "Downloaded archive not found: $tarball"
+    return 1
+  fi
+  if [[ ! -f "$sums" ]]; then
+    warn "Required checksum file not found: $sums"
+    return 1
+  fi
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    warn "sha256sum is required to verify prebuilt archives"
+    return 1
+  fi
+
+  local expected_entry
+  expected_entry="$(awk -v name="$archive_name" '
+    { sub(/\r$/, "") }
+    NF == 2 {
+      digest = tolower($1)
+      file = $2
+      sub(/^\*/, "", file)
+      if (file == name && digest ~ /^[0-9a-f]{64}$/) {
+        print digest "  " name
+        count++
+      }
+    }
+    END { if (count != 1) exit 1 }
+  ' "$sums")" || {
+    warn "Checksum file $(basename "$sums") lacks a unique valid SHA-256 entry for $archive_name"
+    return 1
+  }
+
+  local file_digest="${expected_entry%% *}"
+  if [[ "$file_digest" != "$EXPECTED_ARCHIVE_SHA256" ]]; then
+    warn "Checksum digest ($file_digest) does not match pinned digest ($EXPECTED_ARCHIVE_SHA256) for $archive_name"
+    return 1
+  fi
+
+  log "Verifying SHA-256 checksum for $archive_name..."
+  if ! (cd "$(dirname "$tarball")" && printf '%s  %s\n' "$EXPECTED_ARCHIVE_SHA256" "$archive_name" | sha256sum -c --status -); then
+    warn "SHA-256 checksum verification failed for $archive_name"
+    return 1
+  fi
+
+  rm -rf "$TMP_DIR/extracted" || return 1
+  mkdir -p "$TMP_DIR/extracted" || return 1
+  tar -xzf "$tarball" -C "$TMP_DIR/extracted" || return 1
+  install -m 0755 "$TMP_DIR/extracted/bin/wp-hub" "$BIN_DIR/wp-hub" || return 1
+  install -m 0755 "$TMP_DIR/extracted/bin/wp-mcp" "$BIN_DIR/wp-mcp" || return 1
+  rm -rf "$SHARE_DIR/web-dist" || return 1
+  cp -R "$TMP_DIR/extracted/share/web-dist" "$SHARE_DIR/web-dist" || return 1
 }
 
 install_from_release() {
-  local api_url="https://api.github.com/repos/${REPO}/releases/latest"
-  local release_json
-  release_json="$(curl -fsSL "$api_url" 2>/dev/null || true)"
-  [[ -n "$release_json" ]] || return 1
+  local base_url="https://github.com/${REPO}/releases/download/${RELEASE_TAG}"
+  local tar_url="${base_url}/${ARCHIVE_NAME}"
+  local sums_url="${base_url}/SHA256SUMS-omarchy.txt"
+  local release_dir="$TMP_DIR/release"
+  local tar_path="${release_dir}/${ARCHIVE_NAME}"
+  local sums_path="${release_dir}/SHA256SUMS-omarchy.txt"
 
-  local tar_url sums_url
-  tar_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+WorkFlow-omarchy-linux-x64\.tar\.gz' | head -n1 || true)"
-  sums_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+SHA256SUMS-omarchy\.txt' | head -n1 || true)"
-  if [[ -z "$sums_url" ]]; then
-    sums_url="$(printf '%s' "$release_json" | grep -oE 'https://[^"]+SHA256SUMS[^"]*\.txt' | head -n1 || true)"
-  fi
-  [[ -n "$tar_url" ]] || return 1
+  rm -rf "$release_dir" || return 1
+  mkdir -p "$release_dir" || return 1
 
-  log "Downloading release archive: $tar_url"
-  curl -fsSL "$tar_url" -o "$TMP_DIR/WorkFlow-omarchy-linux-x64.tar.gz"
-  if [[ -n "$sums_url" ]]; then
-    curl -fsSL "$sums_url" -o "$TMP_DIR/SHA256SUMS-omarchy.txt" || true
+  log "Downloading release archive (${RELEASE_TAG}): $tar_url"
+  if ! curl -fsSL "$tar_url" -o "$tar_path"; then
+    warn "Failed to download release archive: $tar_url"
+    return 1
   fi
-  verify_and_extract_tarball "$TMP_DIR/WorkFlow-omarchy-linux-x64.tar.gz" "$TMP_DIR/SHA256SUMS-omarchy.txt"
+
+  log "Downloading release checksums (${RELEASE_TAG}): $sums_url"
+  if ! curl -fsSL "$sums_url" -o "$sums_path"; then
+    warn "Failed to download release checksums: $sums_url"
+    return 1
+  fi
+
+  verify_and_extract_tarball "$tar_path" "$sums_path" || return 1
 }
 
 install_from_actions() {
   command -v gh >/dev/null 2>&1 || return 1
   local run_id
-  run_id="$(gh run list -R "$REPO" --branch main --workflow "Hybrid Cloud Release Build" --status success --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
-  [[ -n "$run_id" && "$run_id" != "null" ]] || return 1
+  run_id="$(gh run list -R "$REPO" --branch "$RELEASE_TAG" --commit "$BACKEND_COMMIT" --workflow "Hybrid Cloud Release Build" --status completed --limit 1 --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
+  if [[ -z "$run_id" || "$run_id" == "null" ]]; then
+    warn "No completed Actions run found for ${RELEASE_TAG} (${BACKEND_COMMIT})"
+    return 1
+  fi
 
-  log "Downloading WorkFlow-omarchy-linux-x64 from Actions run #$run_id..."
-  gh run download "$run_id" -R "$REPO" -n "WorkFlow-omarchy-linux-x64" -D "$TMP_DIR"
-  verify_and_extract_tarball "$TMP_DIR/WorkFlow-omarchy-linux-x64.tar.gz" "$TMP_DIR/SHA256SUMS-omarchy.txt"
+  local actions_dir="$TMP_DIR/actions"
+  rm -rf "$actions_dir" || return 1
+  mkdir -p "$actions_dir" || return 1
+
+  log "Downloading ${ARCHIVE_NAME} from Actions run #$run_id (${RELEASE_TAG})..."
+  if ! gh run download "$run_id" -R "$REPO" -n "WorkFlow-omarchy-linux-x64" -D "$actions_dir"; then
+    warn "Failed to download Actions artifact from run #$run_id"
+    return 1
+  fi
+
+  verify_and_extract_tarball "$actions_dir/${ARCHIVE_NAME}" "$actions_dir/SHA256SUMS-omarchy.txt" || return 1
 }
 
 install_from_source() {
+  command -v git >/dev/null 2>&1 || { warn "git is required for --from-source"; return 1; }
   command -v cargo >/dev/null 2>&1 || { warn "cargo is required for --from-source"; return 1; }
   command -v pnpm >/dev/null 2>&1 || { warn "pnpm is required for --from-source"; return 1; }
-  log "Cloning ${REPO} at pinned commit 72cef65d35146310e622b07c6e4f15a86dac6753 and building from source..."
-  git clone --no-checkout "https://github.com/${REPO}.git" "$TMP_DIR/src" \
-    && git -C "$TMP_DIR/src" checkout --detach 72cef65d35146310e622b07c6e4f15a86dac6753 \
-    && pnpm --dir "$TMP_DIR/src/web" install --frozen-lockfile \
-    && pnpm --dir "$TMP_DIR/src/web" build \
-    && cargo build --manifest-path "$TMP_DIR/src/Cargo.toml" --release -p wp-hub -p wp-mcp \
-    && install -m 0755 "$TMP_DIR/src/target/release/wp-hub" "$BIN_DIR/wp-hub" \
-    && install -m 0755 "$TMP_DIR/src/target/release/wp-mcp" "$BIN_DIR/wp-mcp" \
+
+  local src_dir="$TMP_DIR/src"
+  rm -rf "$src_dir" || return 1
+
+  log "Cloning ${REPO} at pinned commit f7e1538ffa6ede39a0abbcea6cc74ec2e8d2062d and building from source..."
+  git clone --no-checkout "https://github.com/${REPO}.git" "$src_dir" \
+    && git -C "$src_dir" checkout --detach f7e1538ffa6ede39a0abbcea6cc74ec2e8d2062d \
+    && test "$(git -C "$src_dir" rev-parse HEAD)" = "f7e1538ffa6ede39a0abbcea6cc74ec2e8d2062d" \
+    && pnpm --dir "$src_dir/web" install --frozen-lockfile \
+    && pnpm --dir "$src_dir/web" build \
+    && cargo build --manifest-path "$src_dir/Cargo.toml" --release -p wp-hub -p wp-mcp \
+    && install -m 0755 "$src_dir/target/release/wp-hub" "$BIN_DIR/wp-hub" \
+    && install -m 0755 "$src_dir/target/release/wp-mcp" "$BIN_DIR/wp-mcp" \
     && rm -rf "$SHARE_DIR/web-dist" \
-    && cp -R "$TMP_DIR/src/web/dist" "$SHARE_DIR/web-dist"
+    && cp -R "$src_dir/web/dist" "$SHARE_DIR/web-dist"
 }
 
 installed=0
 if [[ "$MODE" == "release" ]]; then
-  install_from_release && installed=1
+  if install_from_release; then installed=1; fi
 elif [[ "$MODE" == "actions" ]]; then
-  install_from_actions && installed=1
+  if install_from_actions; then installed=1; fi
 elif [[ "$MODE" == "source" ]]; then
-  install_from_source && installed=1
+  if install_from_source; then installed=1; fi
 else
   if install_from_release; then
     installed=1
   elif install_from_actions; then
     installed=1
   else
-    warn "No prebuilt release/Actions artifact found; trying source build..."
-    install_from_source && installed=1
+    warn "No verified prebuilt release/Actions artifact found; trying pinned source build..."
+    if install_from_source; then installed=1; fi
   fi
 fi
 
