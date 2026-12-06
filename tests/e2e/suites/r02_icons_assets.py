@@ -295,7 +295,7 @@ def t1_r02_03(ctx: TestContext) -> None:
     rgba = (desk / "assets" / "icon_32.rgba").read_bytes()
     assert len(rgba) == 4096, f"Expected 4096 bytes for icon_32.rgba, got {len(rgba)}"
     rgba_pixels = [tuple(rgba[i : i + 4]) for i in range(0, 4096, 4)]
-    assert (37, 99, 235, 255) in rgba_pixels and (255, 255, 255, 255) in rgba_pixels
+    _assert_workflow_palette(rgba_pixels, "icon_32.rgba")
 
     for fname in ("32x32.png", "128x128.png", "128x128@2x.png", "icon.png"):
         fpath = desk / "icons" / fname

@@ -664,6 +664,16 @@ Panel {
         RowLayout {
           spacing: 6
           Layout.fillWidth: true
+          Image {
+            source: Qt.resolvedUrl("assets/icon.png")
+            sourceSize.width: 24
+            sourceSize.height: 24
+            width: 18
+            height: 18
+            smooth: true
+            mipmap: true
+            fillMode: Image.PreserveAspectFit
+          }
           Rectangle {
             width: 7; height: 7; radius: 4
             color: root.hubOnline ? (root.livePulseActive ? root.accent : "#10B981") : "#F87171"

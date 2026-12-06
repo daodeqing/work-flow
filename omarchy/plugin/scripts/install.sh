@@ -152,6 +152,20 @@ if [[ -f "$LEGACY_HOOK_FILE" ]] && grep -Fq "# WORK_FLOW_OMARCHY_HOOK:START" "$L
   chmod +x "$LEGACY_HOOK_FILE"
 fi
 
+# Install application icons
+ICONS_DIR="${HOME}/.local/share/icons/hicolor"
+if [[ -f "$PLUGIN_DIR/assets/icon.png" ]]; then
+  for sz in 512 256 128 64 48 32; do
+    mkdir -p "$ICONS_DIR/${sz}x${sz}/apps"
+    if [[ "$sz" == "512" ]]; then
+      install -m 0644 "$PLUGIN_DIR/assets/icon.png" "$ICONS_DIR/512x512/apps/work-flow.png"
+    elif command -v magick >/dev/null 2>&1; then
+      magick "$PLUGIN_DIR/assets/icon.png" -filter Lanczos -resize "${sz}x${sz}!" PNG32:"$ICONS_DIR/${sz}x${sz}/apps/work-flow.png"
+    fi
+  done
+  gtk-update-icon-cache -f -t "$ICONS_DIR" >/dev/null 2>&1 || true
+fi
+
 # Install WebApp desktop entry
 DESKTOP_FILE="$APPS_DIR/work-flow.desktop"
 cat > "$DESKTOP_FILE" <<EOF
@@ -159,6 +173,7 @@ cat > "$DESKTOP_FILE" <<EOF
 Version=1.0
 Name=Work Flow
 Comment=AI Workspace Control Plane for Omarchy
+Icon=work-flow
 Exec=bash -c 'if command -v omarchy-launch-or-focus-webapp >/dev/null 2>&1; then omarchy-launch-or-focus-webapp "Work Flow" "${HUB_URL}/?surface=omarchy"; else xdg-open "${HUB_URL}/?surface=omarchy"; fi'
 Terminal=false
 Type=Application
