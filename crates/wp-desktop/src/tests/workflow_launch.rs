@@ -101,6 +101,7 @@ fn dynamic_discovery_merges_custom_clients_and_models_without_hardcoded_walls() 
                     .into_owned(),
             ),
             mcp_config_format: Some("json_mcp_servers".into()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -422,6 +423,7 @@ fn resolves_workflow_launch_prompt_and_builds_per_client_launch_plans() {
         rule_format: Some("dedicated_file".into()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
 
@@ -663,6 +665,7 @@ async fn external_hub_http_fallback_resolves_registry_settings_and_launch_prompt
         rule_format: Some("dedicated_file".into()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
     core.create_custom_model(UpsertCustomModelRequest {
@@ -875,6 +878,9 @@ fn windows_command_line_budget_prevents_createprocess_overflow() {
         rule_format: "dedicated_file".into(),
         mcp_config_path: None,
         mcp_config_format: None,
+        skills_dir: String::new(),
+        sessions_dir: String::new(),
+        override_builtin_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -888,6 +894,9 @@ fn windows_command_line_budget_prevents_createprocess_overflow() {
         rule_format: "dedicated_file".into(),
         mcp_config_path: None,
         mcp_config_format: None,
+        skills_dir: String::new(),
+        sessions_dir: String::new(),
+        override_builtin_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     };
@@ -1080,6 +1089,7 @@ fn custom_client_id_collisions_and_imported_cli_custom_are_preserved_and_dedupli
         rule_format: None,
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
     let gemini_reserved_err = core.create_custom_client(UpsertCustomClientRequest {
@@ -1092,6 +1102,7 @@ fn custom_client_id_collisions_and_imported_cli_custom_are_preserved_and_dedupli
         rule_format: None,
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     });
     assert!(
         gemini_reserved_err.is_err(),
@@ -1107,6 +1118,7 @@ fn custom_client_id_collisions_and_imported_cli_custom_are_preserved_and_dedupli
         rule_format: Some("dedicated_file".into()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
 
@@ -1132,6 +1144,9 @@ fn custom_client_id_collisions_and_imported_cli_custom_are_preserved_and_dedupli
         rule_format: "markdown_managed".into(),
         mcp_config_path: None,
         mcp_config_format: None,
+        skills_dir: String::new(),
+        sessions_dir: String::new(),
+        override_builtin_id: None,
         created_at: String::new(),
         updated_at: String::new(),
     });

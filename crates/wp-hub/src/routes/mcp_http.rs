@@ -309,17 +309,20 @@ pub async fn exec_wf_skill(
                 .iter()
                 .map(|c| (c.slug.clone(), c.name.clone(), c.description.clone()))
                 .collect();
-            if let Ok(ranked) = state
+            let (ranked_res, rec_opt) = state
                 .decisions_client
-                .rank_skills(
+                .rank_skills_tracked(
                     &dec_url,
                     &dec_model,
                     api_key,
                     &sanitized_task,
                     &candidate_tuples,
                 )
-                .await
-            {
+                .await;
+            if let Some(rec) = rec_opt {
+                crate::decisions_client::record_usage(state, rec).await;
+            }
+            if let Ok(ranked) = ranked_res {
                 let ranked_items: Vec<(String, f64, Vec<String>)> = ranked
                     .into_iter()
                     .filter(|(_, prob, _)| *prob >= 0.25)
@@ -526,11 +529,14 @@ pub async fn exec_wf_workflow(
                 .await?;
 
             if let Some((url, model, api_key, san_task, workflows, wf_tuples, clients)) = prep {
-                if let Ok((Some(chosen_id), chosen_client_opt, prob)) = state
+                let (route_res, rec_opt) = state
                     .decisions_client
-                    .route_workflow(&url, &model, &api_key, &san_task, &wf_tuples, &clients)
-                    .await
-                {
+                    .route_workflow_tracked(&url, &model, &api_key, &san_task, &wf_tuples, &clients)
+                    .await;
+                if let Some(rec) = rec_opt {
+                    crate::decisions_client::record_usage(state, rec).await;
+                }
+                if let Ok((Some(chosen_id), chosen_client_opt, prob)) = route_res {
                     if let Some(wf) = workflows.into_iter().find(|w| w.id == chosen_id) {
                         let rec_client =
                             chosen_client_opt.unwrap_or_else(|| wf.planner.client_id.clone());

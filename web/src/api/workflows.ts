@@ -10,6 +10,7 @@ import type {
   SyncWorkflowRequest,
   SyncWorkflowResponse,
   UpdateWorkflowRequest,
+  UpsertCustomClientRequest,
   WorkflowConfig,
   WorkflowSyncCompletedEventData,
   WorkflowSyncRollbackResponse,
@@ -103,6 +104,20 @@ export const workflowsApi = {
   // Custom Client Registry
   listCustomClients: () =>
     requestJson<CustomClientEntry[]>('/api/v1/registry/clients'),
+  createCustomClient: (body: UpsertCustomClientRequest) =>
+    requestJson<CustomClientEntry>('/api/v1/registry/clients', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateCustomClient: (id: string, body: UpsertCustomClientRequest) =>
+    requestJson<CustomClientEntry>(`/api/v1/registry/clients/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteCustomClient: (id: string) =>
+    requestJson<void>(`/api/v1/registry/clients/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
 };
 
 export interface WorkflowSseHandlers {

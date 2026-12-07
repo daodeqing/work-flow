@@ -21,7 +21,7 @@ use crate::sync::managed_block::{
 use crate::sync::mcp::{
     render_json_mcp_config, render_toml_mcp_config, resolve_default_mcp_command,
 };
-use crate::workflows::{get_custom_client, get_workflow, list_workflows};
+use crate::workflows::{get_custom_client, get_workflow, list_custom_clients, list_workflows};
 use crate::workspace::{
     acquire_sync_file_lock, atomic_write_bytes, is_reparse_or_symlink, strip_verbatim_prefix,
 };
@@ -1428,6 +1428,71 @@ type ClientTargetSpecs = (
 );
 
 #[allow(clippy::too_many_arguments)]
+fn apply_custom_overrides_to_specs(
+    ov: &crate::dto::workflows::CustomClientEntry,
+    roots: &ResolvedClientRoots,
+    all_workflows: &[WorkflowConfig],
+    project_slug_map: &HashMap<String, String>,
+    register_mcp: bool,
+    rules: &mut Vec<RuleTargetSpec>,
+    mcp: &mut Option<McpTargetSpec>,
+    slash_specs: &mut Vec<SlashCommandTargetSpec>,
+) -> WpResult<()> {
+    if !ov.rule_file_path.trim().is_empty() {
+        let rule_path = resolve_custom_target_path(
+            &ov.rule_file_path,
+            roots.use_system_defaults,
+            "rule_file_path",
+        )?;
+        let format = if ov.rule_format == "dedicated_file" {
+            RuleSyncFormat::DedicatedFile
+        } else {
+            RuleSyncFormat::MarkdownManaged
+        };
+        *rules = vec![RuleTargetSpec {
+            target_path: rule_path,
+            format,
+        }];
+    }
+    if register_mcp {
+        if let Some(ref raw_mcp_path) = ov.mcp_config_path {
+            let mcp_path = resolve_custom_target_path(
+                raw_mcp_path,
+                roots.use_system_defaults,
+                "mcp_config_path",
+            )?;
+            let fmt = match ov.mcp_config_format.as_deref() {
+                Some("toml_mcp_servers") => WorkflowMcpFormat::Toml,
+                _ => WorkflowMcpFormat::Json,
+            };
+            *mcp = Some(McpTargetSpec {
+                target_path: mcp_path,
+                format: fmt,
+            });
+        }
+    }
+    if !ov.skills_dir.trim().is_empty() {
+        let sdir =
+            resolve_custom_target_path(&ov.skills_dir, roots.use_system_defaults, "skills_dir")?;
+        *slash_specs = build_skill_slash_specs(&sdir, all_workflows, project_slug_map);
+    }
+    Ok(())
+}
+
+fn find_builtin_override(
+    conn: &Connection,
+    builtin_id: &str,
+) -> Option<crate::dto::workflows::CustomClientEntry> {
+    let custom_list = list_custom_clients(conn).ok()?;
+    custom_list.into_iter().find(|entry| {
+        entry
+            .override_builtin_id
+            .as_deref()
+            .is_some_and(|id| crate::client_registry::normalize_builtin_alias(id) == builtin_id)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn resolve_client_targets(
     conn: &Connection,
     data_root: &Path,
@@ -1439,105 +1504,209 @@ fn resolve_client_targets(
     project_slug_map: &HashMap<String, String>,
     register_mcp: bool,
 ) -> WpResult<ClientTargetSpecs> {
-    let lower = client_id.trim().to_ascii_lowercase();
+    let lower = crate::client_registry::normalize_builtin_alias(client_id);
+    let builtin_ov = find_builtin_override(conn, &lower);
     match lower.as_str() {
         "antigravity" => {
-            let gemini_root = roots.gemini_root.as_ref().ok_or_else(|| {
-                WpError::Config("gemini_root is not configured for Antigravity".to_string())
-            })?;
-            let mut rules = vec![RuleTargetSpec {
-                target_path: gemini_root.join("GEMINI.md"),
-                format: RuleSyncFormat::MarkdownManaged,
-            }];
-            for (_, proj_dir) in bound_project_paths {
-                rules.push(RuleTargetSpec {
-                    target_path: proj_dir
-                        .join(".agent")
-                        .join("rules")
-                        .join("work-platform.md"),
+            if let Some(ref gemini_root) = roots.gemini_root {
+                let mut rules = vec![RuleTargetSpec {
+                    target_path: gemini_root.join("GEMINI.md"),
                     format: RuleSyncFormat::MarkdownManaged,
-                });
-            }
-            let mcp = if register_mcp {
-                Some(McpTargetSpec {
-                    target_path: gemini_root.join("config").join("mcp_config.json"),
-                    format: WorkflowMcpFormat::Json,
-                })
+                }];
+                for (_, proj_dir) in bound_project_paths {
+                    rules.push(RuleTargetSpec {
+                        target_path: proj_dir
+                            .join(".agent")
+                            .join("rules")
+                            .join("work-platform.md"),
+                        format: RuleSyncFormat::MarkdownManaged,
+                    });
+                }
+                let mut mcp = if register_mcp {
+                    Some(McpTargetSpec {
+                        target_path: gemini_root.join("config").join("mcp_config.json"),
+                        format: WorkflowMcpFormat::Json,
+                    })
+                } else {
+                    None
+                };
+                let mut slash_specs = build_skill_slash_specs(
+                    &gemini_root.join("config").join("skills"),
+                    all_workflows,
+                    project_slug_map,
+                );
+                let native_agents =
+                    build_antigravity_native_workflows(gemini_root, wf, project_slug_map);
+                if let Some(ref ov) = builtin_ov {
+                    apply_custom_overrides_to_specs(
+                        ov,
+                        roots,
+                        all_workflows,
+                        project_slug_map,
+                        register_mcp,
+                        &mut rules,
+                        &mut mcp,
+                        &mut slash_specs,
+                    )?;
+                }
+                Ok((rules, mcp, slash_specs, native_agents))
+            } else if let Some(ref ov) = builtin_ov {
+                let mut rules = Vec::new();
+                let mut mcp = None;
+                let mut slash_specs = Vec::new();
+                apply_custom_overrides_to_specs(
+                    ov,
+                    roots,
+                    all_workflows,
+                    project_slug_map,
+                    register_mcp,
+                    &mut rules,
+                    &mut mcp,
+                    &mut slash_specs,
+                )?;
+                Ok((rules, mcp, slash_specs, Vec::new()))
             } else {
-                None
-            };
-            let slash_specs = build_skill_slash_specs(
-                &gemini_root.join("config").join("skills"),
-                all_workflows,
-                project_slug_map,
-            );
-            let native_agents =
-                build_antigravity_native_workflows(gemini_root, wf, project_slug_map);
-            Ok((rules, mcp, slash_specs, native_agents))
+                Err(WpError::Config(
+                    "gemini_root is not configured for Antigravity".to_string(),
+                ))
+            }
         }
         "codex" => {
-            let codex_home = roots.codex_home.as_ref().ok_or_else(|| {
-                WpError::Config("codex_home is not configured for Codex".to_string())
-            })?;
-            let rules = vec![RuleTargetSpec {
-                target_path: codex_home.join("AGENTS.md"),
-                format: RuleSyncFormat::MarkdownManaged,
-            }];
-            let mcp = if register_mcp {
-                Some(McpTargetSpec {
-                    target_path: codex_home.join("config.toml"),
-                    format: WorkflowMcpFormat::Toml,
-                })
+            if let Some(ref codex_home) = roots.codex_home {
+                let mut rules = vec![RuleTargetSpec {
+                    target_path: codex_home.join("AGENTS.md"),
+                    format: RuleSyncFormat::MarkdownManaged,
+                }];
+                let mut mcp = if register_mcp {
+                    Some(McpTargetSpec {
+                        target_path: codex_home.join("config.toml"),
+                        format: WorkflowMcpFormat::Toml,
+                    })
+                } else {
+                    None
+                };
+                let mut slash_specs = build_skill_slash_specs(
+                    &codex_home.join("skills"),
+                    all_workflows,
+                    project_slug_map,
+                );
+                let native_agents = build_codex_native_agents(codex_home, wf);
+                if let Some(ref ov) = builtin_ov {
+                    apply_custom_overrides_to_specs(
+                        ov,
+                        roots,
+                        all_workflows,
+                        project_slug_map,
+                        register_mcp,
+                        &mut rules,
+                        &mut mcp,
+                        &mut slash_specs,
+                    )?;
+                }
+                Ok((rules, mcp, slash_specs, native_agents))
+            } else if let Some(ref ov) = builtin_ov {
+                let mut rules = Vec::new();
+                let mut mcp = None;
+                let mut slash_specs = Vec::new();
+                apply_custom_overrides_to_specs(
+                    ov,
+                    roots,
+                    all_workflows,
+                    project_slug_map,
+                    register_mcp,
+                    &mut rules,
+                    &mut mcp,
+                    &mut slash_specs,
+                )?;
+                Ok((rules, mcp, slash_specs, Vec::new()))
             } else {
-                None
-            };
-            let slash_specs = build_skill_slash_specs(
-                &codex_home.join("skills"),
-                all_workflows,
-                project_slug_map,
-            );
-            let native_agents = build_codex_native_agents(codex_home, wf);
-            Ok((rules, mcp, slash_specs, native_agents))
+                Err(WpError::Config(
+                    "codex_home is not configured for Codex".to_string(),
+                ))
+            }
         }
         "claude" => {
-            let claude_home = roots.claude_home.as_ref().ok_or_else(|| {
-                WpError::Config("claude_home is not configured for Claude Code".to_string())
-            })?;
-            let rules = vec![RuleTargetSpec {
-                target_path: claude_home.join("CLAUDE.md"),
-                format: RuleSyncFormat::MarkdownManaged,
-            }];
-            let mcp = if register_mcp {
-                let json_path = roots.claude_json_path.as_ref().ok_or_else(|| {
-                    WpError::Config(
-                        "claude_json_path is not configured for Claude Code MCP".to_string(),
-                    )
-                })?;
-                Some(McpTargetSpec {
-                    target_path: json_path.clone(),
-                    format: WorkflowMcpFormat::Json,
-                })
+            if let Some(ref claude_home) = roots.claude_home {
+                let mut rules = vec![RuleTargetSpec {
+                    target_path: claude_home.join("CLAUDE.md"),
+                    format: RuleSyncFormat::MarkdownManaged,
+                }];
+                let mut mcp = if register_mcp {
+                    let json_path = roots.claude_json_path.as_ref().ok_or_else(|| {
+                        WpError::Config(
+                            "claude_json_path is not configured for Claude Code MCP".to_string(),
+                        )
+                    })?;
+                    Some(McpTargetSpec {
+                        target_path: json_path.clone(),
+                        format: WorkflowMcpFormat::Json,
+                    })
+                } else {
+                    None
+                };
+                let mut slash_specs = build_claude_slash_specs(
+                    &claude_home.join("commands"),
+                    all_workflows,
+                    project_slug_map,
+                );
+                let native_agents = build_claude_native_agents(claude_home, wf);
+                if let Some(ref ov) = builtin_ov {
+                    apply_custom_overrides_to_specs(
+                        ov,
+                        roots,
+                        all_workflows,
+                        project_slug_map,
+                        register_mcp,
+                        &mut rules,
+                        &mut mcp,
+                        &mut slash_specs,
+                    )?;
+                }
+                Ok((rules, mcp, slash_specs, native_agents))
+            } else if let Some(ref ov) = builtin_ov {
+                let mut rules = Vec::new();
+                let mut mcp = None;
+                let mut slash_specs = Vec::new();
+                apply_custom_overrides_to_specs(
+                    ov,
+                    roots,
+                    all_workflows,
+                    project_slug_map,
+                    register_mcp,
+                    &mut rules,
+                    &mut mcp,
+                    &mut slash_specs,
+                )?;
+                Ok((rules, mcp, slash_specs, Vec::new()))
             } else {
-                None
-            };
-            let slash_specs = build_claude_slash_specs(
-                &claude_home.join("commands"),
-                all_workflows,
-                project_slug_map,
-            );
-            let native_agents = build_claude_native_agents(claude_home, wf);
-            Ok((rules, mcp, slash_specs, native_agents))
+                Err(WpError::Config(
+                    "claude_home is not configured for Claude Code".to_string(),
+                ))
+            }
         }
         "t3" => {
             let t3_root = effective_t3_root(data_root, roots);
-            let rules = vec![RuleTargetSpec {
+            let mut rules = vec![RuleTargetSpec {
                 target_path: t3_root.join("work-platform-rules.md"),
                 format: RuleSyncFormat::MarkdownManaged,
             }];
-            let slash_specs =
+            let mut mcp = None;
+            let mut slash_specs =
                 build_skill_slash_specs(&t3_root.join("skills"), all_workflows, project_slug_map);
             let native_agents = build_t3_native_workflows(&t3_root, roots.use_system_defaults, wf);
-            Ok((rules, None, slash_specs, native_agents))
+            if let Some(ref ov) = builtin_ov {
+                apply_custom_overrides_to_specs(
+                    ov,
+                    roots,
+                    all_workflows,
+                    project_slug_map,
+                    register_mcp,
+                    &mut rules,
+                    &mut mcp,
+                    &mut slash_specs,
+                )?;
+            }
+            Ok((rules, mcp, slash_specs, native_agents))
         }
         "cindy" => {
             let cindy_home = roots.cindy_home.as_ref().ok_or_else(|| {
@@ -1586,55 +1755,82 @@ fn resolve_client_targets(
             Ok((rules, mcp, slash_specs, Vec::new()))
         }
         _ => {
-            let custom = get_custom_client(conn, &lower)
-                .or_else(|_| get_custom_client(conn, client_id.trim()))?;
-            let mut rules = Vec::new();
-            if !custom.rule_file_path.trim().is_empty() {
-                let rule_path = resolve_custom_target_path(
-                    &custom.rule_file_path,
-                    roots.use_system_defaults,
-                    "rule_file_path",
+            if let Ok(custom) = get_custom_client(conn, &lower)
+                .or_else(|_| get_custom_client(conn, client_id.trim()))
+            {
+                let mut rules = Vec::new();
+                let mut mcp = None;
+                let mut slash_specs = Vec::new();
+                apply_custom_overrides_to_specs(
+                    &custom,
+                    roots,
+                    all_workflows,
+                    project_slug_map,
+                    register_mcp,
+                    &mut rules,
+                    &mut mcp,
+                    &mut slash_specs,
                 )?;
-                let format = if custom.rule_format == "dedicated_file" {
-                    RuleSyncFormat::DedicatedFile
-                } else {
-                    RuleSyncFormat::MarkdownManaged
-                };
-                rules.push(RuleTargetSpec {
-                    target_path: rule_path,
-                    format,
-                });
+                if rules.is_empty() && mcp.is_none() && slash_specs.is_empty() {
+                    return Err(WpError::Validation(format!(
+                        "custom client '{}' has neither rule_file_path, skills_dir, nor mcp_config_path configured",
+                        custom.id
+                    )));
+                }
+                return Ok((rules, mcp, slash_specs, Vec::new()));
             }
 
-            let mcp = if register_mcp {
-                if let Some(ref raw_mcp_path) = custom.mcp_config_path {
-                    let mcp_path = resolve_custom_target_path(
-                        raw_mcp_path,
-                        roots.use_system_defaults,
-                        "mcp_config_path",
-                    )?;
-                    let fmt = match custom.mcp_config_format.as_deref() {
-                        Some("toml_mcp_servers") => WorkflowMcpFormat::Toml,
-                        _ => WorkflowMcpFormat::Json,
+            let adapters =
+                crate::client_registry::resolve_all_client_adapters(Some(conn), data_root, roots);
+            if let Some(adapter) = adapters.into_iter().find(|a| a.id == lower) {
+                let mut rules = Vec::new();
+                if let Some(ref rpath) = adapter.rule_file_path {
+                    let format = if adapter.rule_format == "dedicated_file" {
+                        RuleSyncFormat::DedicatedFile
+                    } else {
+                        RuleSyncFormat::MarkdownManaged
                     };
-                    Some(McpTargetSpec {
-                        target_path: mcp_path,
-                        format: fmt,
+                    rules.push(RuleTargetSpec {
+                        target_path: rpath.clone(),
+                        format,
+                    });
+                }
+                let mcp = if register_mcp {
+                    adapter.mcp_config_path.map(|mpath| {
+                        let fmt = match adapter.mcp_config_format.as_deref() {
+                            Some("toml_mcp_servers") => WorkflowMcpFormat::Toml,
+                            _ => WorkflowMcpFormat::Json,
+                        };
+                        McpTargetSpec {
+                            target_path: mpath,
+                            format: fmt,
+                        }
                     })
                 } else {
                     None
+                };
+                let slash_specs = adapter
+                    .skills_dir
+                    .map(|sdir| build_skill_slash_specs(&sdir, all_workflows, project_slug_map))
+                    .unwrap_or_default();
+                if rules.is_empty() && mcp.is_none() && slash_specs.is_empty() {
+                    if !adapter.detected {
+                        return Err(WpError::NotFound(format!(
+                            "client '{}' is not detected or configured yet",
+                            adapter.id
+                        )));
+                    }
+                    return Err(WpError::Validation(format!(
+                        "client '{}' has no rule, skill, or MCP config path configured yet; click '配置路径' to set one",
+                        adapter.name
+                    )));
                 }
-            } else {
-                None
-            };
-
-            if rules.is_empty() && mcp.is_none() {
-                return Err(WpError::Validation(format!(
-                    "custom client '{}' has neither rule_file_path nor mcp_config_path configured",
-                    custom.id
-                )));
+                return Ok((rules, mcp, slash_specs, Vec::new()));
             }
-            Ok((rules, mcp, Vec::new(), Vec::new()))
+
+            Err(WpError::NotFound(format!(
+                "custom client '{lower}' not found"
+            )))
         }
     }
 }

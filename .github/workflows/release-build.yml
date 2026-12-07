@@ -238,9 +238,11 @@ jobs:
           mv SHA256SUMS-merged.txt SHA256SUMS.txt
           TAG="${GITHUB_REF_NAME}"
           gh release create "$TAG" \
+            --repo "${GITHUB_REPOSITORY}" \
             WorkPlatform-windows-x64.zip \
             SHA256SUMS.txt \
             $( [ -f wp-relay-linux-musl ] && echo wp-relay-linux-musl ) \
             $( [ -f WorkFlow-omarchy-linux-x64.tar.gz ] && echo WorkFlow-omarchy-linux-x64.tar.gz ) \
+            $( [ -f SHA256SUMS-omarchy.txt ] && echo SHA256SUMS-omarchy.txt ) \
             --title "Work Flow $TAG" \
             --generate-notes

@@ -228,11 +228,17 @@ pub struct CustomClientEntry {
     pub mcp_config_path: Option<String>,
     #[serde(default)]
     pub mcp_config_format: Option<String>,
+    #[serde(default)]
+    pub skills_dir: String,
+    #[serde(default)]
+    pub sessions_dir: String,
+    #[serde(default)]
+    pub override_builtin_id: Option<String>,
     pub created_at: String,
     pub updated_at: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UpsertCustomClientRequest {
     #[serde(default)]
     pub id: Option<String>,
@@ -251,6 +257,12 @@ pub struct UpsertCustomClientRequest {
     pub mcp_config_path: Option<String>,
     #[serde(default)]
     pub mcp_config_format: Option<String>,
+    #[serde(default)]
+    pub skills_dir: Option<String>,
+    #[serde(default)]
+    pub sessions_dir: Option<String>,
+    #[serde(default)]
+    pub override_builtin_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -289,6 +301,22 @@ pub struct WorkflowDiscoveredClientDto {
     pub mcp_sync_supported: bool,
     pub removable: bool,
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub override_builtin_id: Option<String>,
+    #[serde(default)]
+    pub is_custom: bool,
+    #[serde(default = "default_true_bool")]
+    pub supports_local_sessions: bool,
+    #[serde(default)]
+    pub path_exists: bool,
+}
+
+fn default_true_bool() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

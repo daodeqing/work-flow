@@ -128,6 +128,8 @@ pub struct AppSettingsDto {
     pub decisions_api_key_configured: bool,
     #[serde(default)]
     pub decisions_api_key_masked: Option<String>,
+    #[serde(default)]
+    pub decisions_daily_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -145,6 +147,8 @@ pub struct UpdateSettingsRequest {
     pub decisions_model: Option<String>,
     #[serde(default)]
     pub decisions_api_key: Option<String>,
+    #[serde(default)]
+    pub decisions_daily_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -166,5 +170,67 @@ pub struct TestDecisionsResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub noul_score: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_remaining: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_reset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct DecisionsCallRecordInput {
+    pub key_hash: String,
+    pub feature: String,
+    pub model: String,
+    pub endpoint: String,
+    pub status_code: u16,
+    pub ok: bool,
+    pub rate_limited: bool,
+    pub latency_ms: u64,
+    pub prompt_tokens: u64,
+    pub total_tokens: u64,
+    pub upstream_limit: Option<u64>,
+    pub upstream_remaining: Option<u64>,
+    pub upstream_reset: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DecisionsFeatureUsageDto {
+    pub feature: String,
+    pub requests: u64,
+    pub success_requests: u64,
+    pub tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DecisionsUsageSummaryDto {
+    pub key_configured: bool,
+    pub key_fingerprint: String,
+    pub daily_limit: Option<u64>,
+    pub today_requests: u64,
+    pub today_tokens: u64,
+    pub today_rate_limited: u64,
+    pub last_7d_requests: u64,
+    pub last_30d_requests: u64,
+    pub total_requests: u64,
+    pub total_tokens: u64,
+    pub estimated_remaining_today: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_limit: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_remaining: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream_reset: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_call_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_status_code: Option<u16>,
+    #[serde(default)]
+    pub by_feature: Vec<DecisionsFeatureUsageDto>,
 }

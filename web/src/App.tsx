@@ -98,8 +98,8 @@ const NAV_ITEMS: {
   {
     id: 'skills',
     testId: 'nav-skills',
-    zh: '技能体检',
-    en: 'Skill Audit',
+    zh: '技能与指令',
+    en: 'Skills & Instructions',
     compactZh: '技能',
     compactEn: 'Skills',
     shortcut: 'Alt+4',
@@ -170,6 +170,7 @@ export default function App() {
   const [quickIdeaMounted, setQuickIdeaMounted] = useState(false);
   const [discoveryOpen, setDiscoveryOpen] = useState(false);
   const [discoveryMounted, setDiscoveryMounted] = useState(false);
+  const [discoverySource, setDiscoverySource] = useState<'local' | 'github'>('local');
 
   const seqGuardRef = useRef(createSeqGuard());
   const sseTimerRef = useRef<number | null>(null);
@@ -210,7 +211,8 @@ export default function App() {
     setQuickIdeaOpen(true);
   }, []);
 
-  const openDiscovery = useCallback(() => {
+  const openDiscovery = useCallback((source: 'local' | 'github' = 'local') => {
+    setDiscoverySource(source);
     setDiscoveryMounted(true);
     setDiscoveryOpen(true);
   }, []);
@@ -661,7 +663,7 @@ export default function App() {
                   setBeaconPulseSeq((prev) => prev + 1);
                 }}
                 onFocus={() => void prefetchViewChunk('discovery', preloadProjectDiscoveryModal)}
-                onClick={openDiscovery}
+                onClick={() => openDiscovery('local')}
                 aria-label={tx('发现本地项目', 'Discover local projects')}
                 title={ambientTitle}
                 data-attention={unimportedCount > 0}
@@ -720,7 +722,7 @@ export default function App() {
                   setInitialIdeaProjectId(projectId ?? null);
                   activateTab('ideas');
                 }}
-                onOpenDiscovery={openDiscovery}
+                onOpenDiscovery={() => openDiscovery('local')}
                 onOpenConnections={() => activateTab('connections')}
                 selectedProjectId={selectedProjectId}
                 onClearSelectedProject={() => setSelectedProjectId(null)}
@@ -765,7 +767,7 @@ export default function App() {
                 fallback={
                   <ViewSkeleton
                     variant="skills"
-                    label={tx('正在加载技能体检…', 'Loading Skill Audit...')}
+                    label={tx('正在加载技能与指令…', 'Loading Skills & Instructions...')}
                   />
                 }
               >
@@ -789,6 +791,7 @@ export default function App() {
                 <SettingsView
                   projects={projects}
                   onRefreshProjects={() => void refreshProjects({ force: true })}
+                  onOpenGitHubImport={() => openDiscovery('github')}
                 />
               </Suspense>
             )}
@@ -844,8 +847,11 @@ export default function App() {
           <Suspense fallback={null}>
             <ProjectDiscoveryModal
               open={discoveryOpen}
+              initialSource={discoverySource}
+              trackedProjects={projects}
               watcherStatus={watcherStatus}
               onSyncNow={triggerManualSync}
+              onOpenConnections={() => activateTab('connections')}
               onClose={() => setDiscoveryOpen(false)}
               onImported={() => void refreshProjects({ force: true })}
               onNotice={showNotice}

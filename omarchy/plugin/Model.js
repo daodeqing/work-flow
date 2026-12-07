@@ -52,13 +52,15 @@ function computeProjectHealth(project, openPrs, openIssues, chats14d) {
   var prs = Math.max(0, Number(openPrs || 0));
   var issues = Math.max(0, Number(openIssues || 0));
   var chats = Math.max(0, Number(chats14d || 0));
+  var projStatus = (project && project.status) ? String(project.status) : "in_progress";
+  var isIdleRed = projStatus === "in_progress" && staleDays >= 10;
 
-  if (issues > 0 || staleDays >= 10) {
-    var severity = issues * 3 + Math.max(0, staleDays - 9);
+  if (issues > 0 || isIdleRed) {
+    var severity = issues * 3 + (isIdleRed ? Math.max(0, staleDays - 9) : 0);
     var rIdx = severity <= 2 ? 0 : severity <= 5 ? 1 : severity <= 10 ? 2 : severity <= 18 ? 3 : 4;
     var rParts = [];
     if (issues > 0) rParts.push("Issue " + issues);
-    if (staleDays >= 10) rParts.push(staleDays + "d idle");
+    if (isIdleRed) rParts.push(staleDays + "d idle");
     return {
       tone: "red",
       level: rIdx,
@@ -128,6 +130,7 @@ function buildProjectRows(projects, pulse) {
       status: p.status || "in_progress",
       localPath: p.local_path || "",
       githubRepo: p.github_repo || (sum && sum.github_repo) || "",
+      githubStars: Math.max(0, Number((sum && sum.github_stars) || 0)),
       nextAction: sanitizePlainText(p.next_action || p.latest_handoff_summary || "", 120),
       percent: (sum && sum.percent !== undefined && sum.percent !== null && isFinite(Number(sum.percent))) ? Math.round(Number(sum.percent)) : null,
       subtitle: sanitizePlainText((sum && sum.latest_achievement && sum.latest_achievement.title) || p.next_action || p.latest_handoff_summary || p.github_repo || "", 64),
@@ -165,14 +168,16 @@ function summarizeHealthCounts(rows) {
   return counts;
 }
 
-function filterProjectRows(rows, query, toneFilter) {
+function filterProjectRows(rows, query, toneFilter, statusFilter) {
   if (!rows || !rows.length) return [];
   var q = String(query || "").trim().toLowerCase();
   var tone = String(toneFilter || "all");
+  var st = String(statusFilter || "");
   var out = [];
   for (var i = 0; i < rows.length; i++) {
     var row = rows[i];
     if (tone !== "all" && row.health.tone !== tone) continue;
+    if (st !== "" && row.status !== st) continue;
     if (q !== "") {
       var hay = (row.name + " " + row.slug + " " + row.nextAction + " " + row.githubRepo).toLowerCase();
       if (hay.indexOf(q) === -1) continue;
@@ -240,11 +245,13 @@ function evalCubicBezier(p0, cp1, cp2, p3, t) {
   };
 }
 
-function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjects, toneFilter) {
+function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjects, toneFilter, statusFilter, showAllClients) {
   var limit = Math.max(1, Number(maxProjects || 5));
   var allRows = buildProjectRows(projects, pulse);
   var filterTone = String(toneFilter || "all");
-  var filteredRows = filterTone === "all" ? allRows : filterProjectRows(allRows, "", filterTone);
+  var filterStatus = String(statusFilter || "");
+  var hasActiveFilter = filterTone !== "all" || filterStatus !== "";
+  var filteredRows = !hasActiveFilter ? allRows : filterProjectRows(allRows, "", filterTone, filterStatus);
   var visProjects = filteredRows.slice(0, limit);
   var counts = summarizeHealthCounts(allRows);
 
@@ -327,28 +334,62 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
   }
 
   var clientList = [];
-  for (var key in clientIdSet) {
-    if (!Object.prototype.hasOwnProperty.call(clientIdSet, key)) continue;
-    if (key === "ecpa_kernel" || key.indexOf("ecpa_oauth:") === 0 || key.indexOf("local:") === 0) continue;
-    clientList.push({
-      id: key,
-      label: CLIENT_DISPLAY_NAMES[key] || sanitizePlainText(key, 16),
-      color: CLIENT_BRAND_COLORS[key] || "#7AA2F7",
-      sessions: sessionMap[key] || 0,
-      projectCount: projectCountByClient[key] || 0,
-      modelCount: modelCountMap[key] || 0,
-      detected: !!detectedMap[key],
-      _baseOrder: baselineRank[key] !== undefined ? baselineRank[key] : 99
-    });
+  var clientById = {};
+  var dynamicRows = (analytics && Array.isArray(analytics.dynamic_client_activity_14d))
+    ? analytics.dynamic_client_activity_14d
+    : [];
+
+  if (dynamicRows.length > 0) {
+    for (var di = 0; di < dynamicRows.length; di++) {
+      var dr = dynamicRows[di];
+      if (!dr || !dr.client_id) continue;
+      var dcid = normalizeClientId(dr.client_id);
+      if (!dcid || dcid === "cindy" || dcid === "manual" || clientById[dcid]) continue;
+      var dynSess = Number(dr.sessions || 0) > 0 ? Number(dr.sessions || 0) : Number(dr.total || 0);
+      var dynObj = {
+        id: dcid,
+        label: CLIENT_DISPLAY_NAMES[dcid] || sanitizePlainText(dr.display_name || dr.client_id, 16),
+        color: dr.color_hint || CLIENT_BRAND_COLORS[dcid] || "#7AA2F7",
+        sessions: Math.max(0, dynSess),
+        projectCount: Math.max(Number(dr.project_count || 0), projectCountByClient[dcid] || 0),
+        modelCount: modelCountMap[dcid] || 0,
+        detected: !!dr.detected || !!detectedMap[dcid],
+        isCustom: !!dr.is_custom,
+        _baseOrder: baselineRank[dcid] !== undefined ? baselineRank[dcid] : 99
+      };
+      clientById[dcid] = dynObj;
+      clientList.push(dynObj);
+    }
+  } else {
+    for (var key in clientIdSet) {
+      if (!Object.prototype.hasOwnProperty.call(clientIdSet, key)) continue;
+      if (key === "ecpa_kernel" || key.indexOf("ecpa_oauth:") === 0 || key.indexOf("local:") === 0) continue;
+      clientList.push({
+        id: key,
+        label: CLIENT_DISPLAY_NAMES[key] || sanitizePlainText(key, 16),
+        color: CLIENT_BRAND_COLORS[key] || "#7AA2F7",
+        sessions: sessionMap[key] || 0,
+        projectCount: projectCountByClient[key] || 0,
+        modelCount: modelCountMap[key] || 0,
+        detected: !!detectedMap[key],
+        isCustom: false,
+        _baseOrder: baselineRank[key] !== undefined ? baselineRank[key] : 99
+      });
+    }
   }
 
   clientList.sort(function(a, b) {
-    if (a._baseOrder !== b._baseOrder) return a._baseOrder - b._baseOrder;
+    var aAct = a.sessions > 0 ? 1 : 0;
+    var bAct = b.sessions > 0 ? 1 : 0;
+    if (bAct !== aAct) return bAct - aAct;
     if (b.sessions !== a.sessions) return b.sessions - a.sessions;
+    if (a._baseOrder !== b._baseOrder) return a._baseOrder - b._baseOrder;
+    if (b.detected !== a.detected) return (b.detected ? 1 : 0) - (a.detected ? 1 : 0);
     return b.modelCount - a.modelCount;
   });
+  var maxClientsToShow = showAllClients ? clientList.length : Math.min(6, clientList.length);
   var clients = [];
-  for (var cf = 0; cf < Math.min(5, clientList.length); cf++) {
+  for (var cf = 0; cf < maxClientsToShow; cf++) {
     var item = clientList[cf];
     clients.push({
       id: item.id,
@@ -357,9 +398,12 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
       sessions: item.sessions,
       projectCount: item.projectCount,
       modelCount: item.modelCount,
-      detected: item.detected
+      detected: item.detected,
+      isCustom: !!item.isCustom
     });
   }
+  var totalClientsCount = clientList.length;
+  var hiddenClientsCount = Math.max(0, clientList.length - 6);
   var activeClientIds = {};
   var topClientId = clients.length > 0 ? clients[0].id : "codex";
   var topSessions = -1;
@@ -501,15 +545,15 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
   } else {
     projectNodes.push({
       id: "__scan__",
-      name: filterTone === "all" ? "Scan local projects" : "No projects in filter",
-      subtitle: filterTone === "all" ? "Click to scan local AI workspace repos" : "Switch filter chips above to view others",
+      name: !hasActiveFilter ? "Scan local projects" : "No projects in filter",
+      subtitle: !hasActiveFilter ? "Click to scan local AI workspace repos" : "Switch filter chips above to view others",
       percent: null,
-      isPlaceholder: filterTone === "all",
-      placeholderKind: filterTone === "all" ? "scan" : "filter",
+      isPlaceholder: !hasActiveFilter,
+      placeholderKind: !hasActiveFilter ? "scan" : "filter",
       health: {
         tone: "yellow",
         color: "#7AA2F7",
-        reason: filterTone === "all" ? "Click Scan" : "Empty",
+        reason: !hasActiveFilter ? "Click Scan" : "Empty",
         openPrs: 0,
         openIssues: 0,
         chats14d: 0
@@ -544,6 +588,8 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
 
   return {
     clients: clients,
+    totalClientsCount: totalClientsCount,
+    hiddenClientsCount: hiddenClientsCount,
     projects: projectNodes,
     outputs: outputs,
     edges: edges,

@@ -444,7 +444,11 @@ async fn connect_tcp_for_endpoint(endpoint: &ParsedApiEndpoint) -> Result<TcpStr
     .map_err(|err| ApiError::internal(format!("GitHub connection failed: {err}")))
 }
 
-async fn execute_http1<S, B>(stream: S, req: Request<B>) -> Result<(StatusCode, Bytes), ApiError>
+async fn execute_http1_bounded<S, B>(
+    stream: S,
+    req: Request<B>,
+    max_bytes: usize,
+) -> Result<(StatusCode, Option<String>, Bytes), ApiError>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     B: hyper::body::Body<Data = Bytes> + Send + 'static,
@@ -465,12 +469,29 @@ where
         .map_err(|err| ApiError::internal(format!("GitHub HTTP request failed: {err}")))?;
 
     let status = resp.status();
-    let collected = Limited::new(resp.into_body(), MAX_RESPONSE_BYTES)
+    let location = resp
+        .headers()
+        .get(header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let collected = Limited::new(resp.into_body(), max_bytes)
         .collect()
         .await
-        .map_err(|err| ApiError::internal(format!("Failed reading GitHub response: {err}")))?;
+        .map_err(|err| ApiError::internal(format!("Failed reading HTTP response: {err}")))?;
 
-    Ok((status, collected.to_bytes()))
+    Ok((status, location, collected.to_bytes()))
+}
+
+async fn execute_http1<S, B>(stream: S, req: Request<B>) -> Result<(StatusCode, Bytes), ApiError>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    B: hyper::body::Body<Data = Bytes> + Send + 'static,
+    B::Error: std::error::Error + Send + Sync + 'static,
+{
+    let (status, _, body) = execute_http1_bounded(stream, req, MAX_RESPONSE_BYTES).await?;
+    Ok((status, body))
 }
 
 fn form_encode_component(raw: &str) -> String {
@@ -794,6 +815,93 @@ impl GitHubHttpClient {
             )),
             None => Ok(DeviceTokenPollOutcome::Pending),
         }
+    }
+
+    pub(crate) async fn search_api_json(
+        &self,
+        token: Option<&str>,
+        path_and_query: &str,
+    ) -> Result<(StatusCode, Bytes), ApiError> {
+        self.get_bytes_with_optional_token(token, path_and_query)
+            .await
+    }
+
+    pub(crate) async fn fetch_url_bytes(
+        &self,
+        initial_url: &str,
+        token: Option<&str>,
+        accept: &str,
+        max_bytes: usize,
+    ) -> Result<(StatusCode, Bytes), ApiError> {
+        let mut current = initial_url.trim().to_string();
+        for _hop in 0..6 {
+            let endpoint = parse_api_endpoint(&current)?;
+            let uri = if endpoint.base_path.is_empty() {
+                "/".to_string()
+            } else {
+                endpoint.base_path.clone()
+            };
+            let tcp = connect_tcp_for_endpoint(&endpoint).await?;
+            let mut builder = Request::builder()
+                .method(Method::GET)
+                .uri(&uri)
+                .header(header::HOST, &endpoint.host_header)
+                .header(header::ACCEPT, accept)
+                .header(header::USER_AGENT, USER_AGENT_VALUE)
+                .header(header::CONNECTION, "close");
+            if let Some(tok) = token.map(str::trim).filter(|s| !s.is_empty()) {
+                // Only send GitHub auth token back to github.com / api.github.com hosts
+                let lower_host = endpoint.host.to_ascii_lowercase();
+                if lower_host == "api.github.com" || lower_host == "github.com" {
+                    builder = builder.header(header::AUTHORIZATION, format!("Bearer {tok}"));
+                }
+            }
+            let req = builder
+                .body(Empty::new())
+                .map_err(|err| ApiError::internal(format!("Failed to build GET request: {err}")))?;
+
+            let fut = async {
+                if endpoint.use_tls {
+                    let native = NativeTlsConnector::new()
+                        .map_err(|err| ApiError::internal(format!("TLS init failed: {err}")))?;
+                    let connector = TlsConnector::from(native);
+                    let tls_stream = connector
+                        .connect(&endpoint.host, tcp)
+                        .await
+                        .map_err(|err| ApiError::internal(format!("TLS failed: {err}")))?;
+                    execute_http1_bounded(tls_stream, req, max_bytes).await
+                } else {
+                    execute_http1_bounded(tcp, req, max_bytes).await
+                }
+            };
+            let (status, location, body) = tokio::time::timeout(REQUEST_TIMEOUT, fut)
+                .await
+                .map_err(|_| ApiError::internal("HTTP download timed out"))??;
+
+            if matches!(
+                status,
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            ) {
+                if let Some(next_loc) = location {
+                    if next_loc.starts_with("https://") || next_loc.starts_with("http://") {
+                        current = next_loc;
+                        continue;
+                    }
+                    if next_loc.starts_with('/') {
+                        let scheme = if endpoint.use_tls { "https" } else { "http" };
+                        current = format!("{scheme}://{}{next_loc}", endpoint.host_header);
+                        continue;
+                    }
+                }
+            }
+            return Ok((status, body));
+        }
+        Err(ApiError::validation(
+            "too many HTTP redirects while fetching skill source",
+        ))
     }
 
     async fn get_json<T: serde::de::DeserializeOwned>(

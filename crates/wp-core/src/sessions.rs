@@ -42,7 +42,10 @@ pub struct SessionSourceRoots {
     pub codex_home: Option<PathBuf>,
     pub cindy_homes: Vec<PathBuf>,
     pub antigravity_root: Option<PathBuf>,
+    pub antigravity_extra_roots: Vec<PathBuf>,
     pub claude_root: Option<PathBuf>,
+    pub t3_userdata_dirs: Vec<PathBuf>,
+    pub custom_session_dirs: Vec<(String, PathBuf)>,
 }
 
 impl SessionSourceRoots {
@@ -64,24 +67,143 @@ impl SessionSourceRoots {
             codex_home: home.as_ref().map(|h| h.join(".codex")),
             cindy_homes,
             antigravity_root: home.as_ref().map(|h| h.join(".gemini").join("antigravity")),
+            antigravity_extra_roots: home
+                .as_ref()
+                .map(|h| vec![h.join(".gemini").join("antigravity-cli")])
+                .unwrap_or_default(),
             claude_root: home.as_ref().map(|h| h.join(".claude")),
+            t3_userdata_dirs: home
+                .as_ref()
+                .map(|h| vec![h.join(".t3").join("userdata")])
+                .unwrap_or_default(),
+            custom_session_dirs: Vec::new(),
         }
     }
 
     pub fn from_client_roots(client_roots: &ClientRootsConfig, app_config: &AppConfig) -> Self {
         let resolved = client_roots.resolve_with(app_config);
         let mut cindy_homes = Vec::new();
-        if let Some(p) = resolved.cindy_home {
+        if let Some(p) = resolved.cindy_home.clone() {
             cindy_homes.push(p);
         }
-        if let Some(p) = resolved.cindy_global_home {
+        if let Some(p) = resolved.cindy_global_home.clone() {
             cindy_homes.push(p);
         }
+        let t3_userdata_dirs =
+            crate::client_registry::resolve_t3_userdata_dirs(Path::new(""), &resolved, &[]);
+        let antigravity_extra_roots =
+            crate::client_registry::resolve_antigravity_extra_roots(&resolved, &[]);
         Self {
             codex_home: resolved.codex_home,
             cindy_homes,
             antigravity_root: resolved.antigravity_root,
+            antigravity_extra_roots,
             claude_root: resolved.claude_home,
+            t3_userdata_dirs,
+            custom_session_dirs: Vec::new(),
+        }
+    }
+
+    pub fn from_client_roots_with_conn(
+        conn: &Connection,
+        client_roots: &ClientRootsConfig,
+        app_config: &AppConfig,
+        data_root: &Path,
+    ) -> Self {
+        let resolved = client_roots.resolve_with(app_config);
+        let mut cindy_homes = Vec::new();
+        if let Some(p) = resolved.cindy_home.clone() {
+            cindy_homes.push(p);
+        }
+        if let Some(p) = resolved.cindy_global_home.clone() {
+            cindy_homes.push(p);
+        }
+
+        let adapters =
+            crate::client_registry::resolve_all_client_adapters(Some(conn), data_root, &resolved);
+        let custom_entries = crate::workflows::list_custom_clients(conn).unwrap_or_default();
+
+        let mut codex_home = resolved.codex_home.clone();
+        let mut antigravity_root = resolved.antigravity_root.clone();
+        let antigravity_extra_roots =
+            crate::client_registry::resolve_antigravity_extra_roots(&resolved, &custom_entries);
+        let mut claude_root = resolved.claude_home.clone();
+        let t3_userdata_dirs =
+            crate::client_registry::resolve_t3_userdata_dirs(data_root, &resolved, &custom_entries);
+        let mut custom_session_dirs: Vec<(String, PathBuf)> = Vec::new();
+
+        for adapter in adapters {
+            if !adapter.supports_local_sessions && !adapter.is_custom {
+                continue;
+            }
+            match adapter.id.as_str() {
+                "codex" => {
+                    if adapter.is_custom {
+                        if let Some(ref sdir) = adapter.sessions_dir {
+                            if sdir.file_name() == Some(std::ffi::OsStr::new("sessions")) {
+                                if let Some(parent) = sdir.parent() {
+                                    codex_home = Some(parent.to_path_buf());
+                                }
+                            } else if !sdir.join("sessions").is_dir() {
+                                custom_session_dirs.push(("codex".to_string(), sdir.clone()));
+                            } else {
+                                codex_home = Some(sdir.clone());
+                            }
+                        }
+                    }
+                }
+                "claude" => {
+                    if adapter.is_custom {
+                        if let Some(ref sdir) = adapter.sessions_dir {
+                            if sdir.file_name() == Some(std::ffi::OsStr::new("projects")) {
+                                if let Some(parent) = sdir.parent() {
+                                    claude_root = Some(parent.to_path_buf());
+                                }
+                            } else if !sdir.join("projects").is_dir() {
+                                custom_session_dirs.push(("claude".to_string(), sdir.clone()));
+                            } else {
+                                claude_root = Some(sdir.clone());
+                            }
+                        }
+                    }
+                }
+                "antigravity" => {
+                    if adapter.is_custom {
+                        if let Some(ref sdir) = adapter.sessions_dir {
+                            if sdir.join("conversation_summaries.db").is_file()
+                                || sdir.join("brain").is_dir()
+                            {
+                                antigravity_root = Some(sdir.clone());
+                            } else if sdir.exists() {
+                                custom_session_dirs.push(("antigravity".to_string(), sdir.clone()));
+                            }
+                        }
+                    }
+                }
+                "t3" | "cindy" => {}
+                other_id => {
+                    if let Some(sdir) = adapter.sessions_dir {
+                        if sdir.exists() {
+                            custom_session_dirs.push((other_id.to_string(), sdir));
+                        }
+                    }
+                    for extra in adapter.extra_session_dirs {
+                        if extra.exists() {
+                            custom_session_dirs.push((other_id.to_string(), extra));
+                        }
+                    }
+                }
+            }
+        }
+
+        Self {
+            codex_home,
+            cindy_homes,
+            antigravity_root,
+            antigravity_extra_roots,
+            claude_root,
+            t3_userdata_dirs,
+            custom_session_dirs,
         }
     }
 }
@@ -101,7 +223,7 @@ struct ExistingSessionMeta {
 
 #[derive(Debug, Clone)]
 struct PendingSessionRecord {
-    client: ClientSource,
+    client_id: String,
     external_session_id: String,
     title: String,
     workspace_path: Option<String>,
@@ -266,7 +388,7 @@ impl<'a> SessionFlushSink<'a> {
                 let persisted_id: String = stmt.query_row(
                     params![
                         id,
-                        rec.client.as_str(),
+                        rec.client_id,
                         rec.external_session_id,
                         rec.title,
                         rec.workspace_path,
@@ -295,7 +417,7 @@ impl<'a> SessionFlushSink<'a> {
                     let _ = ins_snip.execute(params![
                         sid,
                         persisted_id,
-                        rec.client.as_str(),
+                        rec.client_id,
                         rec.workspace_path,
                         lang,
                         kind,
@@ -415,14 +537,38 @@ pub fn index_sessions(
     }
 
     if should_scan(ClientSource::Antigravity) {
+        let mut seen_ag_db_ids = HashSet::new();
         if let Some(ref ag_root) = roots.antigravity_root {
-            collect_antigravity_sessions(ag_root, &existing_map, &mut sink)?;
+            collect_antigravity_sessions(ag_root, &existing_map, &mut sink, &mut seen_ag_db_ids)?;
+        }
+        for extra_ag in &roots.antigravity_extra_roots {
+            collect_antigravity_sessions(extra_ag, &existing_map, &mut sink, &mut seen_ag_db_ids)?;
         }
     }
 
     if should_scan(ClientSource::Claude) {
         if let Some(ref claude_root) = roots.claude_root {
             collect_claude_sessions(claude_root, &existing_map, &mut sink)?;
+        }
+    }
+
+    if should_scan(ClientSource::T3) {
+        let mut seen_t3_thread_ids = HashSet::new();
+        for t3_dir in &roots.t3_userdata_dirs {
+            collect_t3_sessions(t3_dir, &existing_map, &mut sink, &mut seen_t3_thread_ids)?;
+        }
+    }
+
+    if !roots.custom_session_dirs.is_empty() {
+        let scan_custom_all = client_filter.is_none();
+        for (client_id, dir) in &roots.custom_session_dirs {
+            let allowed = scan_custom_all
+                || ClientSource::from_db_str(client_id)
+                    .map(&should_scan)
+                    .unwrap_or_else(|| should_scan(ClientSource::Manual));
+            if allowed {
+                collect_custom_client_sessions(client_id, dir, &existing_map, &mut sink)?;
+            }
         }
     }
 
@@ -1852,7 +1998,7 @@ fn collect_codex_sessions(
         let active_hour = derive_active_hour(updated_at.as_deref(), mtime);
         let token_estimate = estimate_tokens_from_body(&body_text, state.token_total);
         sink.push(PendingSessionRecord {
-            client: ClientSource::Codex,
+            client_id: "codex".to_string(),
             external_session_id: ext_id,
             title,
             workspace_path: state.workspace_path,
@@ -1997,7 +2143,7 @@ fn collect_cindy_sessions(
         let active_hour = derive_active_hour(state.session_updated_at.as_deref(), mtime);
         let token_estimate = estimate_tokens_from_body(&body_text, state.token_total);
         sink.push(PendingSessionRecord {
-            client: ClientSource::Cindy,
+            client_id: "cindy".to_string(),
             external_session_id: ext_id,
             title,
             workspace_path: state.workspace_path,
@@ -2151,10 +2297,11 @@ fn collect_antigravity_sessions(
     ag_root: &Path,
     existing_map: &HashMap<String, ExistingSessionMeta>,
     sink: &mut SessionFlushSink<'_>,
+    seen_db_ext_ids: &mut HashSet<String>,
 ) -> WpResult<()> {
     let db_path = ag_root.join("conversation_summaries.db");
     if db_path.is_file() {
-        collect_antigravity_db(&db_path, existing_map, sink)?;
+        collect_antigravity_db(&db_path, existing_map, sink, seen_db_ext_ids)?;
     }
 
     let brain_dir = ag_root.join("brain");
@@ -2169,6 +2316,7 @@ fn collect_antigravity_db(
     db_path: &Path,
     existing_map: &HashMap<String, ExistingSessionMeta>,
     sink: &mut SessionFlushSink<'_>,
+    seen_db_ext_ids: &mut HashSet<String>,
 ) -> WpResult<()> {
     let now_secs = now_epoch_secs();
     let (eff_mtime, eff_size) = sqlite_db_effective_mtime_size(db_path)?;
@@ -2179,16 +2327,21 @@ fn collect_antigravity_db(
     // if every existing DB row is already at CURRENT_SESSION_PARSER_VERSION with matching
     // effective DB(+WAL) mtime+size and outside the 2s write window, skip with zero DB I/O.
     let mut existing_db_rows = 0usize;
+    let mut existing_db_ids: Vec<String> = Vec::new();
     let mut all_existing_fresh = true;
     for (src, meta) in existing_map {
         if src.starts_with(&source_prefix) {
             existing_db_rows += 1;
+            existing_db_ids.push(meta.external_session_id.clone());
             if !is_existing_session_meta_fresh(meta, eff_mtime, eff_size, now_secs) {
                 all_existing_fresh = false;
             }
         }
     }
     if existing_db_rows > 0 && all_existing_fresh {
+        for id in existing_db_ids {
+            seen_db_ext_ids.insert(id);
+        }
         sink.skipped_unchanged += existing_db_rows;
         return Ok(());
     }
@@ -2304,8 +2457,12 @@ fn collect_antigravity_db(
     // Filter out already-fresh rows and honor max_upgrade_files budget BEFORE querying FTS.
     let mut candidates: Vec<AgSummaryCandidate> = Vec::new();
     for item in summary_rows {
+        if seen_db_ext_ids.contains(&item.conv_id) {
+            continue;
+        }
         if let Some(ex) = existing_map.get(&item.source_path) {
             if is_existing_session_meta_fresh(ex, eff_mtime, eff_size, now_secs) {
+                seen_db_ext_ids.insert(item.conv_id);
                 sink.skipped_unchanged += 1;
                 continue;
             }
@@ -2317,6 +2474,7 @@ fn collect_antigravity_db(
                     || row_meta_unchanged)
                     && !sink.try_consume_upgrade_budget()
                 {
+                    seen_db_ext_ids.insert(item.conv_id);
                     sink.skipped_unchanged += 1;
                     continue;
                 }
@@ -2330,6 +2488,7 @@ fn collect_antigravity_db(
                     || Uuid::parse_str(trimmed_t).is_ok()
                     || truncate_chars(trimmed_t, MAX_TITLE_CHARS) == ex.title;
                 if title_matches {
+                    seen_db_ext_ids.insert(item.conv_id);
                     sink.skipped_unchanged += 1;
                     continue;
                 }
@@ -2440,6 +2599,10 @@ fn collect_antigravity_db(
             raw_uris,
         } = item;
 
+        if !seen_db_ext_ids.insert(conv_id.clone()) {
+            continue;
+        }
+
         let fts_extra = fts_map.remove(&conv_id);
         let workspace_path = decode_workspace_uris(&raw_uris).or_else(|| {
             fts_extra
@@ -2513,7 +2676,7 @@ fn collect_antigravity_db(
         let active_hour = derive_active_hour(updated_at.as_deref(), eff_mtime);
         let token_estimate = estimate_tokens_from_body(&body_text, 0);
         sink.push(PendingSessionRecord {
-            client: ClientSource::Antigravity,
+            client_id: "antigravity".to_string(),
             external_session_id: conv_id,
             title,
             workspace_path,
@@ -2678,7 +2841,7 @@ fn collect_antigravity_brain(
         let active_hour = derive_active_hour(updated_at.as_deref(), mtime);
         let token_estimate = estimate_tokens_from_body(&body_text, 0);
         sink.push(PendingSessionRecord {
-            client: ClientSource::Antigravity,
+            client_id: "antigravity".to_string(),
             external_session_id: conv_id,
             title,
             workspace_path: None,
@@ -2860,7 +3023,7 @@ fn collect_claude_sessions(
         let active_hour = derive_active_hour(normalized_updated_at.as_deref(), mtime);
         let token_estimate = estimate_tokens_from_body(&parsed.body_text, parsed.claude_tokens);
         sink.push(PendingSessionRecord {
-            client: ClientSource::Claude,
+            client_id: "claude".to_string(),
             external_session_id: ext_id,
             title,
             workspace_path: parsed.workspace_path,
@@ -3594,6 +3757,617 @@ fn load_antigravity_db_detail(
     Ok(())
 }
 
+fn parse_t3_sqlite_source_path(source_path: &str) -> Option<(&str, &str)> {
+    let lower = source_path.to_ascii_lowercase();
+    for ext in [".sqlite#", ".sqlite3#", ".db#"] {
+        if let Some(idx) = lower.find(ext) {
+            let cut = idx + ext.len() - 1;
+            let db_part = &source_path[..cut];
+            let thread_id = &source_path[cut + 1..];
+            if !db_part.is_empty() && !thread_id.trim().is_empty() {
+                return Some((db_part, thread_id));
+            }
+        }
+    }
+    None
+}
+
+fn collect_t3_sessions(
+    t3_dir: &Path,
+    existing_map: &HashMap<String, ExistingSessionMeta>,
+    sink: &mut SessionFlushSink<'_>,
+    seen_thread_ids: &mut HashSet<String>,
+) -> WpResult<()> {
+    let mut db_candidates = Vec::new();
+    if t3_dir.is_file() {
+        db_candidates.push(t3_dir.to_path_buf());
+    } else if t3_dir.is_dir() {
+        for name in ["statev2.sqlite", "state.sqlite"] {
+            let p = t3_dir.join(name);
+            if p.is_file() {
+                db_candidates.push(p);
+            }
+        }
+    }
+
+    for db_path in db_candidates {
+        let now_secs = now_epoch_secs();
+        let (eff_mtime, eff_size) = match sqlite_db_effective_mtime_size(&db_path) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let clean_db_path = strip_verbatim_prefix(&db_path);
+        let source_prefix = format!("{clean_db_path}#");
+
+        let mut existing_db_rows = 0usize;
+        let mut existing_db_ids: Vec<String> = Vec::new();
+        let mut all_existing_fresh = true;
+        for (src, meta) in existing_map {
+            if src.starts_with(&source_prefix) {
+                existing_db_rows += 1;
+                existing_db_ids.push(meta.external_session_id.clone());
+                if !is_existing_session_meta_fresh(meta, eff_mtime, eff_size, now_secs) {
+                    all_existing_fresh = false;
+                }
+            }
+        }
+        if existing_db_rows > 0 && all_existing_fresh {
+            for id in existing_db_ids {
+                seen_thread_ids.insert(id);
+            }
+            sink.skipped_unchanged += existing_db_rows;
+            continue;
+        }
+
+        let threads = match crate::client_registry::read_t3_threads_from_sqlite(&db_path, true) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        for th in threads {
+            if !seen_thread_ids.insert(th.thread_id.clone()) {
+                continue;
+            }
+            let source_path = format!("{clean_db_path}#{}", th.thread_id);
+            let mut body_text = String::new();
+            let mut first_user: Option<String> = None;
+            let mut first_any: Option<String> = None;
+            for msg in &th.messages {
+                let (_, clean) = split_injected_instructions(&msg.text);
+                if clean.trim().is_empty() {
+                    continue;
+                }
+                if first_any.is_none() {
+                    first_any = Some(clean.clone());
+                }
+                if first_user.is_none() && msg.role.eq_ignore_ascii_case("user") {
+                    first_user = Some(clean.clone());
+                }
+                append_bounded_body(&mut body_text, &clean);
+            }
+            if body_text.is_empty() {
+                append_bounded_body(&mut body_text, &th.title);
+            }
+
+            let preview_src = first_user
+                .as_deref()
+                .or(first_any.as_deref())
+                .unwrap_or(&th.title);
+            let preview = truncate_chars(&collapse_whitespace(preview_src), MAX_PREVIEW_CHARS);
+            let title = truncate_chars(&th.title, MAX_TITLE_CHARS);
+            let updated_at = crate::project_discovery::parse_flexible_timestamp(&th.updated_at)
+                .map(|dt| dt.to_rfc3339())
+                .or_else(|| {
+                    crate::project_discovery::parse_flexible_timestamp(&th.created_at)
+                        .map(|dt| dt.to_rfc3339())
+                });
+
+            let mut hasher = Sha256::new();
+            hasher.update(th.thread_id.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(title.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(th.workspace_path.as_deref().unwrap_or("").as_bytes());
+            hasher.update(b"\0");
+            hasher.update(th.message_count.to_string().as_bytes());
+            hasher.update(b"\0");
+            hasher.update(updated_at.as_deref().unwrap_or("").as_bytes());
+            hasher.update(b"\0");
+            hasher.update(body_text.as_bytes());
+            let row_sha = hex::encode(hasher.finalize());
+
+            if existing_map
+                .get(&source_path)
+                .is_some_and(|e| is_existing_session_fresh(e, &row_sha))
+            {
+                sink.skipped_unchanged += 1;
+                continue;
+            }
+
+            let mut skills_set = BTreeSet::new();
+            collect_skill_slugs_from_text(&body_text, &mut skills_set);
+            let mut models_map = BTreeMap::new();
+            if let Some(ref m) = th.model {
+                models_map.insert(m.clone(), th.message_count.max(1) as u64);
+            }
+            let active_hour = derive_active_hour(updated_at.as_deref(), eff_mtime);
+            let token_estimate = estimate_tokens_from_body(&body_text, 0);
+
+            sink.push(PendingSessionRecord {
+                client_id: "t3".to_string(),
+                external_session_id: th.thread_id,
+                title,
+                workspace_path: th.workspace_path,
+                source_path,
+                source_mtime: eff_mtime,
+                source_size: eff_size,
+                source_sha256: row_sha,
+                message_count: th.message_count.max(1),
+                preview,
+                body_text,
+                session_updated_at: updated_at,
+                primary_model: th.model,
+                models_map,
+                skills_used: skills_set.into_iter().collect(),
+                git_branch: th.branch,
+                active_hour,
+                token_estimate,
+            })?;
+        }
+    }
+
+    if t3_dir.is_dir() {
+        let mut jsonl_roots = Vec::new();
+        let sess_sub = t3_dir.join("sessions");
+        if sess_sub.is_dir() {
+            jsonl_roots.push(sess_sub);
+        } else {
+            jsonl_roots.push(t3_dir.to_path_buf());
+        }
+        for jr in jsonl_roots {
+            collect_custom_jsonl_dir("t3", &jr, existing_map, sink, Some(seen_thread_ids))?;
+        }
+    }
+    Ok(())
+}
+
+fn collect_custom_client_sessions(
+    client_id: &str,
+    root_path: &Path,
+    existing_map: &HashMap<String, ExistingSessionMeta>,
+    sink: &mut SessionFlushSink<'_>,
+) -> WpResult<()> {
+    if !root_path.exists() {
+        return Ok(());
+    }
+    if root_path.is_file() {
+        let ext = root_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "sqlite" | "sqlite3" | "db") {
+            let mut seen = HashSet::new();
+            if let Ok(threads) =
+                crate::client_registry::read_t3_threads_from_sqlite(root_path, true)
+            {
+                let clean_db_path = strip_verbatim_prefix(root_path);
+                let (eff_mtime, eff_size) =
+                    sqlite_db_effective_mtime_size(root_path).unwrap_or((0, 0));
+                for th in threads {
+                    if !seen.insert(th.thread_id.clone()) {
+                        continue;
+                    }
+                    let source_path = format!("{clean_db_path}#{}", th.thread_id);
+                    let mut body_text = String::new();
+                    for msg in &th.messages {
+                        append_bounded_body(&mut body_text, &msg.text);
+                    }
+                    if body_text.is_empty() {
+                        append_bounded_body(&mut body_text, &th.title);
+                    }
+                    let preview =
+                        truncate_chars(&collapse_whitespace(&body_text), MAX_PREVIEW_CHARS);
+                    let updated_at =
+                        crate::project_discovery::parse_flexible_timestamp(&th.updated_at)
+                            .map(|dt| dt.to_rfc3339());
+                    let mut hasher = Sha256::new();
+                    hasher.update(th.thread_id.as_bytes());
+                    hasher.update(body_text.as_bytes());
+                    let row_sha = hex::encode(hasher.finalize());
+                    if existing_map
+                        .get(&source_path)
+                        .is_some_and(|e| is_existing_session_fresh(e, &row_sha))
+                    {
+                        sink.skipped_unchanged += 1;
+                        continue;
+                    }
+                    let active_hour = derive_active_hour(updated_at.as_deref(), eff_mtime);
+                    let token_estimate = estimate_tokens_from_body(&body_text, 0);
+                    sink.push(PendingSessionRecord {
+                        client_id: client_id.to_string(),
+                        external_session_id: th.thread_id,
+                        title: truncate_chars(&th.title, MAX_TITLE_CHARS),
+                        workspace_path: th.workspace_path,
+                        source_path,
+                        source_mtime: eff_mtime,
+                        source_size: eff_size,
+                        source_sha256: row_sha,
+                        message_count: th.message_count.max(1),
+                        preview,
+                        body_text,
+                        session_updated_at: updated_at,
+                        primary_model: th.model,
+                        models_map: BTreeMap::new(),
+                        skills_used: Vec::new(),
+                        git_branch: th.branch,
+                        active_hour,
+                        token_estimate,
+                    })?;
+                }
+            }
+            return Ok(());
+        }
+        return collect_custom_single_file(client_id, root_path, existing_map, sink);
+    }
+
+    collect_custom_jsonl_dir(client_id, root_path, existing_map, sink, None)
+}
+
+fn collect_custom_jsonl_dir(
+    client_id: &str,
+    dir: &Path,
+    existing_map: &HashMap<String, ExistingSessionMeta>,
+    sink: &mut SessionFlushSink<'_>,
+    seen_ext_ids: Option<&mut HashSet<String>>,
+) -> WpResult<()> {
+    let mut candidates: Vec<CandidateFile> = Vec::new();
+    let walker = WalkDir::new(dir)
+        .max_depth(4)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !matches!(
+                name.as_ref(),
+                "node_modules"
+                    | ".git"
+                    | "Cache"
+                    | "cache"
+                    | "GPUCache"
+                    | "blob_storage"
+                    | "Code Cache"
+                    | "logs"
+            )
+        });
+    for entry in walker.flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let ext = entry
+            .path()
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "jsonl" | "json" | "md" | "markdown") {
+            continue;
+        }
+        if client_id == "t3" && ext != "jsonl" {
+            continue;
+        }
+        if let Ok((mtime, size)) = entry_mtime_and_size(&entry) {
+            if size > 0 && size <= MAX_DETAIL_FILE_BYTES as i64 {
+                candidates.push(CandidateFile {
+                    path: entry.path().to_path_buf(),
+                    mtime,
+                    size,
+                });
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.mtime.cmp(&a.mtime).then_with(|| a.path.cmp(&b.path)));
+    candidates.truncate(500);
+
+    let mut local_seen = HashSet::new();
+    let seen_ref = seen_ext_ids.unwrap_or(&mut local_seen);
+
+    for cand in candidates {
+        let Some(ext_id) = cand
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+        else {
+            continue;
+        };
+        if !seen_ref.insert(ext_id) {
+            continue;
+        }
+        collect_custom_single_file(client_id, &cand.path, existing_map, sink)?;
+    }
+    Ok(())
+}
+
+fn collect_custom_single_file(
+    client_id: &str,
+    path: &Path,
+    existing_map: &HashMap<String, ExistingSessionMeta>,
+    sink: &mut SessionFlushSink<'_>,
+) -> WpResult<()> {
+    let now_secs = now_epoch_secs();
+    let (mtime, size) = file_mtime_and_size(path)?;
+    if size <= 0 || size > MAX_DETAIL_FILE_BYTES as i64 {
+        return Ok(());
+    }
+    let source_path = strip_verbatim_prefix(path);
+    let existing = existing_map.get(&source_path);
+    if existing.is_some_and(|e| is_existing_session_meta_fresh(e, mtime, size, now_secs)) {
+        sink.skipped_unchanged += 1;
+        return Ok(());
+    }
+    if is_pure_version_upgrade(existing, mtime, size, false) && !sink.try_consume_upgrade_budget() {
+        sink.skipped_unchanged += 1;
+        return Ok(());
+    }
+    let sha256 = file_sha256(path)?;
+    if existing.is_some_and(|e| is_existing_session_fresh(e, &sha256)) {
+        sink.skipped_unchanged += 1;
+        return Ok(());
+    }
+
+    let file = File::open(path)?;
+    let mut limited = file.take((MAX_BODY_BYTES + 8192) as u64);
+    let mut bytes = Vec::new();
+    limited.read_to_end(&mut bytes)?;
+    let raw = String::from_utf8_lossy(&bytes);
+
+    let fallback_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("session")
+        .to_string();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let mut title: Option<String> = None;
+    let mut workspace_path: Option<String> = None;
+    let mut updated_at: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut first_user: Option<String> = None;
+    let mut msg_count: i64 = 0;
+    let mut body_text = String::new();
+
+    if ext == "jsonl" {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+                if workspace_path.is_none() {
+                    workspace_path = val
+                        .get("cwd")
+                        .or_else(|| val.get("workspace"))
+                        .or_else(|| val.get("workspacePath"))
+                        .or_else(|| val.get("projectPath"))
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                if title.is_none() {
+                    title = val
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                if updated_at.is_none() {
+                    if let Some(ts) = val
+                        .get("timestamp")
+                        .or_else(|| val.get("updatedAt"))
+                        .and_then(Value::as_str)
+                    {
+                        updated_at = crate::project_discovery::parse_flexible_timestamp(ts)
+                            .map(|dt| dt.to_rfc3339());
+                    }
+                }
+                if model.is_none() {
+                    model = val
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty());
+                }
+                let role = val.get("role").and_then(Value::as_str).unwrap_or("");
+                if let Some(txt) = extract_generic_json_text(&val) {
+                    msg_count += 1;
+                    if first_user.is_none()
+                        && (role.eq_ignore_ascii_case("user") || role.is_empty())
+                    {
+                        first_user = Some(txt.clone());
+                    }
+                    append_bounded_body(&mut body_text, &txt);
+                }
+            }
+        }
+    } else if ext == "json" {
+        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+            title = val
+                .get("title")
+                .or_else(|| val.get("name"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            workspace_path = val
+                .get("cwd")
+                .or_else(|| val.get("projectPath"))
+                .or_else(|| val.get("projectHash"))
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_string())
+                .filter(|s| s.starts_with('/') || s.contains(":\\"));
+            if let Some(ts) = val
+                .get("lastUpdated")
+                .or_else(|| val.get("updatedAt"))
+                .or_else(|| val.get("update_time"))
+                .and_then(Value::as_str)
+            {
+                updated_at = crate::project_discovery::parse_flexible_timestamp(ts)
+                    .map(|dt| dt.to_rfc3339());
+            }
+            if let Some(arr) = val
+                .get("messages")
+                .or_else(|| val.get("history"))
+                .and_then(Value::as_array)
+            {
+                for item in arr {
+                    let role = item
+                        .get("role")
+                        .or_else(|| item.get("type"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if let Some(txt) = extract_generic_json_text(item) {
+                        msg_count += 1;
+                        if first_user.is_none() && role.eq_ignore_ascii_case("user") {
+                            first_user = Some(txt.clone());
+                        }
+                        append_bounded_body(&mut body_text, &txt);
+                    }
+                }
+            } else if let Some(txt) = extract_generic_json_text(&val) {
+                msg_count = 1;
+                append_bounded_body(&mut body_text, &txt);
+            }
+        }
+    } else {
+        let (_, clean) = split_injected_instructions(&raw);
+        title = clean
+            .lines()
+            .map(str::trim)
+            .find(|l| l.starts_with('#'))
+            .map(|l| l.trim_start_matches('#').trim().to_string())
+            .filter(|s| !s.is_empty());
+        append_bounded_body(&mut body_text, &clean);
+        msg_count = 1;
+    }
+
+    if body_text.trim().is_empty() && title.is_none() {
+        return Ok(());
+    }
+    let resolved_updated = updated_at.or_else(|| {
+        (mtime > 0)
+            .then(|| Utc.timestamp_opt(mtime, 0).single())
+            .flatten()
+            .map(|dt| dt.to_rfc3339())
+    });
+    let resolved_title = title.unwrap_or_else(|| {
+        first_user
+            .as_deref()
+            .map(|s| derive_single_line_title(s, &fallback_id))
+            .unwrap_or_else(|| derive_single_line_title(&body_text, &fallback_id))
+    });
+    let preview = truncate_chars(
+        &collapse_whitespace(first_user.as_deref().unwrap_or(&body_text)),
+        MAX_PREVIEW_CHARS,
+    );
+    let mut skills_set = BTreeSet::new();
+    collect_skill_slugs_from_text(&body_text, &mut skills_set);
+    let mut models_map = BTreeMap::new();
+    if let Some(ref m) = model {
+        models_map.insert(m.clone(), msg_count.max(1) as u64);
+    }
+    let active_hour = derive_active_hour(resolved_updated.as_deref(), mtime);
+    let token_estimate = estimate_tokens_from_body(&body_text, 0);
+
+    sink.push(PendingSessionRecord {
+        client_id: client_id.to_string(),
+        external_session_id: fallback_id,
+        title: truncate_chars(&resolved_title, MAX_TITLE_CHARS),
+        workspace_path,
+        source_path,
+        source_mtime: mtime,
+        source_size: size,
+        source_sha256: sha256,
+        message_count: msg_count.max(1),
+        preview,
+        body_text,
+        session_updated_at: resolved_updated,
+        primary_model: model,
+        models_map,
+        skills_used: skills_set.into_iter().collect(),
+        git_branch: None,
+        active_hour,
+        token_estimate,
+    })?;
+    Ok(())
+}
+
+fn extract_generic_json_text(val: &Value) -> Option<String> {
+    for key in ["text", "content", "message", "summary", "body"] {
+        if let Some(v) = val.get(key) {
+            if let Some(s) = v.as_str() {
+                if !s.trim().is_empty() {
+                    return Some(s.trim().to_string());
+                }
+            } else if let Some(arr) = v.as_array() {
+                let mut joined = Vec::new();
+                for item in arr {
+                    if let Some(s) = item.as_str() {
+                        if !s.trim().is_empty() {
+                            joined.push(s.trim().to_string());
+                        }
+                    } else if let Some(s) = item.get("text").and_then(Value::as_str) {
+                        if !s.trim().is_empty() {
+                            joined.push(s.trim().to_string());
+                        }
+                    }
+                }
+                if !joined.is_empty() {
+                    return Some(joined.join("\n"));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn load_t3_db_detail(
+    db_path: &Path,
+    thread_id: &str,
+    messages: &mut Vec<SessionMessageDto>,
+) -> WpResult<bool> {
+    if !db_path.is_file() {
+        return Ok(false);
+    }
+    let threads = crate::client_registry::read_t3_threads_from_sqlite(db_path, true)?;
+    let Some(found) = threads.into_iter().find(|t| t.thread_id == thread_id) else {
+        return Ok(false);
+    };
+    for (idx, msg) in found.messages.into_iter().enumerate() {
+        let (_, clean) = split_injected_instructions(&msg.text);
+        if clean.trim().is_empty() {
+            continue;
+        }
+        messages.push(SessionMessageDto {
+            index: idx,
+            role: if msg.role.trim().is_empty() {
+                "assistant".to_string()
+            } else {
+                msg.role
+            },
+            content: clean,
+            timestamp: crate::project_discovery::parse_flexible_timestamp(&msg.created_at)
+                .map(|dt| dt.to_rfc3339())
+                .or(Some(msg.created_at)),
+        });
+    }
+    Ok(true)
+}
+
 fn fetch_session_body_text(conn: &Connection, id: &str) -> WpResult<String> {
     conn.query_row("SELECT body_text FROM sessions WHERE id = ?1", [id], |r| {
         r.get::<_, String>(0)
@@ -3668,7 +4442,24 @@ pub fn get_session_detail(conn: &Connection, id: &str) -> WpResult<SessionDetail
     let mut messages = Vec::new();
     let mut source_available = true;
 
-    if let Some((db_path_str, conv_id)) = parse_antigravity_db_source_path(&source_path) {
+    if let Some((db_path_str, thread_id)) = (client == ClientSource::T3
+        || client == ClientSource::Manual)
+        .then(|| parse_t3_sqlite_source_path(&source_path))
+        .flatten()
+    {
+        if load_t3_db_detail(Path::new(db_path_str), thread_id, &mut messages).unwrap_or(false) {
+            source_available = true;
+        } else {
+            source_available = Path::new(db_path_str).is_file();
+            let full_body = fetch_session_body_text(conn, &row_id)?;
+            push_fallback_body_detail(
+                &full_body,
+                session_updated_at.as_deref(),
+                &mut injected_instructions,
+                &mut messages,
+            );
+        }
+    } else if let Some((db_path_str, conv_id)) = parse_antigravity_db_source_path(&source_path) {
         let db_path = Path::new(db_path_str);
         if db_path.is_file() {
             load_antigravity_db_detail(
@@ -4184,6 +4975,7 @@ mod tests {
             cindy_homes: vec![],
             antigravity_root: None,
             claude_root: None,
+            ..SessionSourceRoots::isolated_empty()
         };
 
         // Initial unlimited run commits across multiple 25-record chunks with exact SHA-256
@@ -4317,6 +5109,7 @@ mod tests {
             cindy_homes: vec![],
             antigravity_root: Some(ag_root),
             claude_root: None,
+            ..SessionSourceRoots::isolated_empty()
         };
         let ag1 = index_sessions(&conn, &ag_roots, IndexSessionsRequest::default()).unwrap();
         assert_eq!(ag1.indexed_files, 4);
@@ -4347,5 +5140,124 @@ mod tests {
         assert_eq!(ver_of("ag-3"), CURRENT_SESSION_PARSER_VERSION);
         assert_eq!(ver_of("ag-2"), 3);
         assert_eq!(ver_of("ag-1"), 3);
+    }
+
+    #[test]
+    fn indexes_t3_sqlite_and_deduplicates_antigravity_extra_roots() {
+        use crate::sessions::get_session_detail;
+        use rusqlite::params;
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let conn = open_connection(&data_root.join("hub.db")).unwrap();
+
+        let ag_primary = tmp.path().join("ag_primary");
+        let ag_cli = tmp.path().join("antigravity-cli");
+        for (dir, ids) in [
+            (&ag_primary, vec!["dup-1", "pri-2"]),
+            (&ag_cli, vec!["dup-1", "cli-3"]),
+        ] {
+            std::fs::create_dir_all(dir).unwrap();
+            let db = Connection::open(dir.join("conversation_summaries.db")).unwrap();
+            db.execute_batch(
+                "CREATE TABLE conversation_summaries (
+                    conversation_id TEXT PRIMARY KEY,
+                    title TEXT,
+                    preview TEXT,
+                    step_count INTEGER,
+                    last_modified_time TEXT,
+                    workspace_uris TEXT
+                );
+                CREATE TABLE conversations_fts (
+                    conversation_id TEXT,
+                    chunk_index INTEGER,
+                    workspace TEXT,
+                    user_body TEXT,
+                    agent_body TEXT
+                );",
+            )
+            .unwrap();
+            for id in ids {
+                db.execute(
+                    "INSERT INTO conversation_summaries VALUES (?1, ?2, ?3, 1, '2026-12-01T11:00:00Z', '[]')",
+                    params![id, format!("Title {id}"), format!("Preview {id}")],
+                )
+                .unwrap();
+                db.execute(
+                    "INSERT INTO conversations_fts VALUES (?1, 0, '', ?2, 'answer')",
+                    params![id, format!("User {id}")],
+                )
+                .unwrap();
+            }
+        }
+
+        let t3_dir = tmp.path().join("t3_userdata");
+        std::fs::create_dir_all(&t3_dir).unwrap();
+        {
+            let tc = Connection::open(t3_dir.join("statev2.sqlite")).unwrap();
+            tc.execute_batch(
+                "CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
+                 CREATE TABLE orchestration_v2_projection_threads (
+                    thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT,
+                    payload_json TEXT, created_at TEXT, updated_at TEXT, deleted_at TEXT
+                 );
+                 CREATE TABLE orchestration_v2_projection_messages (
+                    message_id TEXT PRIMARY KEY, thread_id TEXT, role TEXT, search_text TEXT,
+                    payload_json TEXT, created_at TEXT
+                 );",
+            )
+            .unwrap();
+            tc.execute(
+                "INSERT INTO projection_projects VALUES ('p1', 'demo', '/work/demo')",
+                [],
+            )
+            .unwrap();
+            tc.execute(
+                "INSERT INTO orchestration_v2_projection_threads VALUES
+                 ('t3-main', 'p1', 'Fix Sync', 'openai', '{\"branch\":\"main\"}', '2026-12-02T09:00:00Z', '2026-12-02T09:10:00Z', NULL)",
+                [],
+            )
+            .unwrap();
+            tc.execute(
+                "INSERT INTO orchestration_v2_projection_messages VALUES
+                 ('m1', 't3-main', 'user', 'Check multi-client sync', '{\"text\":\"Check multi-client sync\"}', '2026-12-02T09:01:00Z'),
+                 ('m2', 't3-main', 'assistant', 'Verified all targets', '{\"text\":\"Verified all targets\"}', '2026-12-02T09:02:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+
+        let roots = SessionSourceRoots {
+            antigravity_root: Some(ag_primary),
+            antigravity_extra_roots: vec![ag_cli],
+            t3_userdata_dirs: vec![t3_dir],
+            ..SessionSourceRoots::isolated_empty()
+        };
+        let res = index_sessions(&conn, &roots, IndexSessionsRequest::default()).unwrap();
+        assert_eq!(res.indexed_files, 4);
+
+        let ag_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE client = 'antigravity'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            ag_count, 3,
+            "duplicate external_session_id across AG roots must deduplicate"
+        );
+
+        let t3_id: String = conn
+            .query_row(
+                "SELECT id FROM sessions WHERE client = 't3' AND external_session_id = 't3-main'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let detail = get_session_detail(&conn, &t3_id).unwrap();
+        assert_eq!(detail.messages.len(), 2);
+        assert!(detail.messages[0]
+            .content
+            .contains("Check multi-client sync"));
     }
 }

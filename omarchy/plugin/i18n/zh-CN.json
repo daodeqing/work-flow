@@ -12,6 +12,8 @@
   "client.repos": {
     "other": "%1项"
   },
+  "client.expandExtra": "+ %1 个其他端",
+  "client.collapseExtra": "收起其余端",
   "badge.issue": "Issue %1",
   "badge.pr": "PR %1",
   "project.chats14d": {
@@ -98,5 +100,16 @@
   "overlay.ideaHint": "Tab 切换 · Enter 保存 · Esc 关闭",
   "overlay.searchPlaceholder": "搜索项目…（Enter 开终端，Ctrl+Enter 开控制台，Esc 关闭）",
   "overlay.offline": "wp-hub 未连接 (%1)",
-  "overlay.saveFailed": "保存失败 (HTTP %1)"
+  "overlay.saveFailed": "保存失败 (HTTP %1)",
+  "ideas.title": "待处理灵感 (%1)",
+  "ideas.backToFlow": "返回总览图",
+  "ideas.openInWeb": "控制台打开",
+  "ideas.loading": "正在加载灵感…",
+  "ideas.empty": "暂无待处理灵感，可在下方直接输入并按 Enter 快速记录。",
+  "ideas.unbound": "未绑定项目",
+  "ideas.incubate": "孵化",
+  "ideas.archive": "归档",
+  "ideas.incubated": "已将灵感孵化为项目",
+  "ideas.archived": "已归档该灵感",
+  "ideas.actionFailed": "操作失败 (%1)"
 }

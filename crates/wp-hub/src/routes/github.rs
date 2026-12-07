@@ -13,8 +13,8 @@ use wp_core::dto::common::HubEvent;
 use wp_core::dto::github::{
     DispatchWorkflowRequest, GitHubAccountStatusDto, GitHubActionsRunItemDto, GitHubAuthOptionsDto,
     GitHubAutoMatchResponse, GitHubOAuthFlowStatusDto, GitHubPrDetailDto, GitHubRepoItemDto,
-    GitHubRunnerTokenDto, GitHubWorkflowDispatchDto, SaveGitHubTokenRequest,
-    StartGitHubOAuthRequest,
+    GitHubRunnerTokenDto, GitHubWorkflowDispatchDto, ImportGitHubReposRequest,
+    ImportGitHubReposResponse, SaveGitHubTokenRequest, StartGitHubOAuthRequest,
 };
 use wp_core::dto::progress::ProjectProgressDetailDto;
 use wp_core::github::validate_github_repo_slug;
@@ -989,6 +989,60 @@ pub async fn auto_match(
             state.emit_event(HubEvent::ProjectUpdated {
                 project_id: proj.id,
                 slug: proj.slug,
+                status: proj.status,
+            });
+        }
+    }
+
+    Ok(Json(result))
+}
+
+pub async fn import_repos(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<ImportGitHubReposRequest>,
+) -> Result<Json<ImportGitHubReposResponse>, ApiError> {
+    let result = state
+        .run_core(move |core| core.import_github_repos(req))
+        .await?;
+
+    if !result.imported.is_empty() {
+        let token_opt = state
+            .run_core(|core| core.get_github_token_internal())
+            .await
+            .ok()
+            .flatten();
+
+        if let Some(token) = token_opt {
+            let sem = Arc::new(Semaphore::new(4));
+            let mut handles = Vec::new();
+            for proj in result.imported.iter().take(8) {
+                let Some(repo_slug) = proj.github_repo.clone() else {
+                    continue;
+                };
+                let cli = state.github_client.clone();
+                let st = state.clone();
+                let tok = token.clone();
+                let permit_sem = Arc::clone(&sem);
+                handles.push(tokio::spawn(async move {
+                    let Ok(_permit) = permit_sem.acquire().await else {
+                        return;
+                    };
+                    if let Ok(snap) = cli.fetch_repo_snapshot(&tok, &repo_slug).await {
+                        let _ = st
+                            .run_core(move |core| core.save_github_repo_snapshot(&snap))
+                            .await;
+                    }
+                }));
+            }
+            for h in handles {
+                let _ = h.await;
+            }
+        }
+
+        for proj in &result.imported {
+            state.emit_event(HubEvent::ProjectUpdated {
+                project_id: proj.id.clone(),
+                slug: proj.slug.clone(),
                 status: proj.status,
             });
         }

@@ -282,3 +282,95 @@ pub struct RestoreSkillBackupResponse {
     pub restored_paths: Vec<String>,
     pub pre_restore_backup_path: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectAgentFileDto {
+    pub project_id: String,
+    pub project_name: String,
+    pub project_slug: String,
+    pub relative_path: String,
+    pub file_path: String,
+    pub file_name: String,
+    pub kind: String,
+    pub exists: bool,
+    pub content: String,
+    pub char_count: usize,
+    pub line_count: usize,
+    pub byte_count: usize,
+    pub estimated_tokens: u64,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectAgentGroupDto {
+    pub project_id: String,
+    pub project_name: String,
+    pub project_slug: String,
+    pub local_path: Option<String>,
+    pub github_repo: Option<String>,
+    pub exists_on_disk: bool,
+    pub files: Vec<ProjectAgentFileDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProjectAgentsOverviewResponse {
+    pub projects: Vec<ProjectAgentGroupDto>,
+    pub total_files: usize,
+    pub total_tokens: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateProjectAgentFileRequest {
+    pub project_id: String,
+    pub relative_path: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeleteProjectAgentFileRequest {
+    pub project_id: String,
+    pub relative_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeleteProjectAgentFileResponse {
+    pub project_id: String,
+    pub relative_path: String,
+    pub deleted_path: String,
+    pub backup_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallSkillFileInput {
+    pub rel_path: String,
+    pub content: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct InstallSkillBundleRequest {
+    pub slug: String,
+    #[serde(default)]
+    pub source_label: String,
+    #[serde(default)]
+    pub source_repo: Option<String>,
+    #[serde(default)]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub target_clients: Vec<String>,
+    #[serde(default)]
+    pub target_project_ids: Vec<String>,
+    #[serde(default)]
+    pub files: Vec<InstallSkillFileInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct InstallSkillBundleResponse {
+    pub slug: String,
+    pub scope: String,
+    pub target_clients: Vec<String>,
+    pub target_project_ids: Vec<String>,
+    pub written_paths: Vec<String>,
+    pub backup_path: Option<String>,
+}

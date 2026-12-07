@@ -13,6 +13,8 @@ import {
   Radar,
   RefreshCw,
   Sparkles,
+  Star,
+  Trash2,
   X,
 } from '../assets/work-flow-action-icons';
 import { hubApi, openExternalUrl } from '../api/client';
@@ -36,6 +38,7 @@ import {
   WorkflowFlowMap,
   type DeliveryCategory,
 } from '../components/visuals/WorkflowFlowMap';
+import { RemoteGitHubReposSection } from '../components/RemoteGitHubReposSection';
 import { useI18n } from '../i18n';
 import { formatSyncAgo } from '../lib/uiPrefs';
 import { createSeqGuard, getSwr, setSwr } from '../lib/uxRuntime';
@@ -349,6 +352,48 @@ export function OverviewView({
     [tx],
   );
 
+  const handleDeleteProject = useCallback(
+    async (project: ProjectDto) => {
+      try {
+        await hubApi.deleteProject(project.id);
+        onProjectsMutated(projects.filter((item) => item.id !== project.id));
+        closeInspector();
+        toast.success(
+          tx(
+            `已移除项目追踪「${project.name}」（未删除本地或 GitHub 文件）`,
+            `Untracked "${project.name}" (local and GitHub files untouched)`,
+          ),
+        );
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : tx('移除项目追踪失败', 'Failed to untrack project'),
+        );
+      }
+    },
+    [closeInspector, onProjectsMutated, projects, tx],
+  );
+
+  const handleRemoteProjectImported = useCallback(
+    async (imported: ProjectDto[]) => {
+      if (imported.length > 0) {
+        const seenIds = new Set(projects.map((p) => p.id));
+        const merged = [...projects];
+        for (const item of imported) {
+          if (!seenIds.has(item.id)) {
+            merged.push(item);
+            seenIds.add(item.id);
+          }
+        }
+        onProjectsMutated(merged);
+      }
+      await Promise.all([
+        Promise.resolve(onRefresh({ force: true })).catch(() => null),
+        fetchOverviewExtras(true).catch(() => null),
+      ]);
+    },
+    [fetchOverviewExtras, onProjectsMutated, onRefresh, projects],
+  );
+
   if (loading && projects.length === 0) {
     return (
       <ViewSkeleton
@@ -444,6 +489,7 @@ export function OverviewView({
           stalledProjects={stalledProjects}
           stalledList={stalledList}
           clientItems={activeClientItems}
+          dynamicClientItems={analytics?.dynamic_client_activity_14d}
           clientRange={activeClientRange}
           shippedPulse={shippedPulse}
           openPrItems={openPrItems}
@@ -458,6 +504,12 @@ export function OverviewView({
           onOpenDiscovery={onOpenDiscovery}
         />
       )}
+
+      <RemoteGitHubReposSection
+        projects={projects}
+        forceRefreshKey={refreshPulseKey}
+        onProjectImported={handleRemoteProjectImported}
+      />
 
       <AnimatePresence>
         {(inspectedProject || inspectedDelivery) && (
@@ -476,6 +528,7 @@ export function OverviewView({
             onOpenFolder={handleOpenFolder}
             onCopyCapsule={handleCopyCapsule}
             onOpenIdeas={onOpenIdeas}
+            onDeleteProject={handleDeleteProject}
           />
         )}
       </AnimatePresence>
@@ -497,6 +550,7 @@ interface QuickInspectorDrawerProps {
   onOpenFolder: (project: ProjectDto) => Promise<void>;
   onCopyCapsule: (project: ProjectDto) => Promise<void>;
   onOpenIdeas: (projectId?: string) => void;
+  onDeleteProject: (project: ProjectDto) => Promise<void>;
 }
 
 function QuickInspectorDrawer({
@@ -513,10 +567,18 @@ function QuickInspectorDrawer({
   onOpenFolder,
   onCopyCapsule,
   onOpenIdeas,
+  onDeleteProject,
 }: QuickInspectorDrawerProps) {
   const { tx, statusLabel } = useI18n();
   const reduceMotion = useReducedMotion();
   const drawerRef = useRef<HTMLDivElement>(null);
+  const [confirmUntrack, setConfirmUntrack] = useState(false);
+  const [deletingProject, setDeletingProject] = useState(false);
+
+  useEffect(() => {
+    setConfirmUntrack(false);
+    setDeletingProject(false);
+  }, [project?.id]);
 
   useModalLayer('overview-quick-inspector', onClose, {
     dialogRef: drawerRef,
@@ -528,6 +590,9 @@ function QuickInspectorDrawer({
   );
   const projectSummary = project ? shippedPulse?.project_summaries?.[project.id] : undefined;
   const projectOpenIssues = projectSummary?.open_issues_count ?? 0;
+  const projectStars = Math.max(0, projectSummary?.github_stars ?? 0);
+  const projectStarTier = projectStars >= 50 ? 3 : projectStars >= 5 ? 2 : projectStars >= 1 ? 1 : 0;
+  const isRemoteOnly = Boolean(project && !project.local_path?.trim());
   const chats14d = project ? sumRecent14dChats(project) : 0;
   const githubRepoUrl = project?.github_repo
     ? project.github_repo.startsWith('http')
@@ -544,7 +609,8 @@ function QuickInspectorDrawer({
     for (const p of projects) {
       if (seen.has(p.id)) continue;
       const issues = shippedPulse?.project_summaries?.[p.id]?.open_issues_count ?? 0;
-      if (issues > 0 || (p.stale_days ?? 0) >= 10) {
+      const isIdleRed = p.status === 'in_progress' && (p.stale_days ?? 0) >= 10;
+      if (issues > 0 || isIdleRed) {
         seen.add(p.id);
         items.push(p);
       }
@@ -593,6 +659,17 @@ function QuickInspectorDrawer({
                   {project.name}
                 </h2>
                 <ProjectStatusBadge status={project.status} />
+                {isRemoteOnly && (
+                  <span className="rounded-full border border-[#CBD5E1] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-medium text-[#475569]">
+                    {tx('仅远程追踪', 'Remote only')}
+                  </span>
+                )}
+                {projectStarTier > 0 && (
+                  <span className={`wf-star-badge wf-star-badge--tier${projectStarTier}`}>
+                    <Star className="h-2.5 w-2.5 fill-current shrink-0" />
+                    <span>{projectStars}</span>
+                  </span>
+                )}
                 {project.stalled && <StalledBadge staleDays={project.stale_days} />}
               </div>
             ) : (
@@ -607,11 +684,15 @@ function QuickInspectorDrawer({
                 <span>{deliveryTitle}</span>
               </h2>
             )}
-            {project?.local_path && (
+            {project?.local_path ? (
               <p className="mt-1 truncate font-mono text-[11.5px] text-[#64748B]" title={project.local_path}>
                 {project.local_path}
               </p>
-            )}
+            ) : project?.github_repo ? (
+              <p className="mt-1 truncate font-mono text-[11.5px] text-[#64748B]" title={project.github_repo}>
+                github.com/{project.github_repo}
+              </p>
+            ) : null}
           </div>
           <IconButton
             onClick={onClose}
@@ -650,6 +731,12 @@ function QuickInspectorDrawer({
                     variant="secondary"
                     size="sm"
                     data-testid="inspector-open-folder"
+                    disabled={isRemoteOnly}
+                    title={
+                      isRemoteOnly
+                        ? tx('该项目为远程追踪，尚未克隆到本地', 'Remote-only project (not cloned locally)')
+                        : undefined
+                    }
                     leadingIcon={<FolderOpen size={15} />}
                     onClick={() => void onOpenFolder(project)}
                   >
@@ -761,6 +848,53 @@ function QuickInspectorDrawer({
                   </ul>
                 </section>
               )}
+
+              {/* Untrack / remove from Work Flow (never deletes disk or GitHub repo) */}
+              <section className="wf-inspector__section border-t border-[#E5E9F0] pt-3">
+                {!confirmUntrack ? (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    data-testid="inspector-untrack-btn"
+                    leadingIcon={<Trash2 size={13} />}
+                    className="text-[#BE123C]"
+                    onClick={() => setConfirmUntrack(true)}
+                  >
+                    {tx('取消追踪此项目', 'Untrack project')}
+                  </Button>
+                ) : (
+                  <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] p-3 space-y-2">
+                    <p className="text-[12px] text-[#9F1239]">
+                      {tx(
+                        `确认从 Work Flow 移除「${project.name}」的追踪记录吗？不会删除本地代码或 GitHub 仓库。`,
+                        `Remove "${project.name}" from Work Flow? Local files and GitHub repositories are never deleted.`,
+                      )}
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="danger"
+                        size="xs"
+                        data-testid="inspector-untrack-confirm-btn"
+                        loading={deletingProject}
+                        onClick={() => {
+                          setDeletingProject(true);
+                          void onDeleteProject(project).finally(() => setDeletingProject(false));
+                        }}
+                      >
+                        {tx('确认移除', 'Confirm remove')}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={deletingProject}
+                        onClick={() => setConfirmUntrack(false)}
+                      >
+                        {tx('取消', 'Cancel')}
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </section>
             </>
           ) : deliveryCategory === 'open_pr' ? (
             <section className="wf-inspector__section">
@@ -901,7 +1035,7 @@ function QuickInspectorDrawer({
                                 Issue {issues}
                               </span>
                             )}
-                            {(p.stalled || (p.stale_days ?? 0) >= 10) && (
+                            {(p.status === 'in_progress' && (p.stalled || (p.stale_days ?? 0) >= 10)) && (
                               <StalledBadge staleDays={p.stale_days} />
                             )}
                           </div>

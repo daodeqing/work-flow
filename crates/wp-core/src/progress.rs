@@ -21,7 +21,7 @@ use crate::dto::progress::{
 use crate::dto::projects::ProjectDto;
 use crate::error::{WpError, WpResult};
 use crate::git::configure_background_command;
-use crate::github::get_cached_github_repo_snapshot;
+use crate::github::{get_cached_github_repo_snapshot, list_cached_github_repos};
 use crate::handoffs::row_to_handoff_dto;
 use crate::projects::{list_projects, normalize_path_key, resolve_project, to_summary_ref};
 
@@ -1086,6 +1086,7 @@ fn build_project_progress_bundle(
     milestones: Vec<ProjectMilestoneDto>,
     handoffs: Vec<AchievementItemDto>,
     force_refresh: bool,
+    cached_stars: Option<&HashMap<String, u32>>,
 ) -> (
     ProjectProgressSummaryDto,
     Vec<ProjectMilestoneDto>,
@@ -1126,10 +1127,12 @@ fn build_project_progress_bundle(
     let mut gh_items: Vec<AchievementItemDto> = Vec::new();
     let mut open_prs_count = 0usize;
     let mut open_issues_count = 0usize;
+    let mut github_stars: Option<u32> = None;
     let mut ci_conclusion: Option<String> = None;
 
     if let Some(ref snap) = github_snapshot {
         git_meta.gh_status = "cached".to_string();
+        github_stars = Some(snap.repo.stargazers_count);
         if git_meta.latest_tag.is_none() {
             git_meta.latest_tag = snap.releases.first().map(|r| r.tag_name.clone());
         }
@@ -1147,6 +1150,20 @@ fn build_project_progress_bundle(
             .and_then(|r| r.conclusion.clone().or_else(|| Some(r.status.clone())));
     } else if effective_github_repo.is_some() {
         git_meta.gh_status = "linked".to_string();
+    }
+
+    if github_stars.is_none() {
+        if let Some(ref repo_slug) = effective_github_repo {
+            let key = repo_slug.trim().to_ascii_lowercase();
+            if let Some(map) = cached_stars {
+                github_stars = map.get(&key).copied();
+            } else if let Ok(repos) = list_cached_github_repos(conn) {
+                github_stars = repos
+                    .into_iter()
+                    .find(|r| r.full_name.eq_ignore_ascii_case(&key))
+                    .map(|r| r.stargazers_count);
+            }
+        }
     }
 
     let merged_pr_ids: HashSet<String> = local
@@ -1317,6 +1334,7 @@ fn build_project_progress_bundle(
         github_repo: effective_github_repo,
         open_prs_count,
         open_issues_count,
+        github_stars,
         ci_conclusion,
     };
 
@@ -1333,7 +1351,7 @@ pub fn get_project_progress(
     let milestones = list_project_milestones_by_id(conn, &project.id)?;
     let handoffs = list_recent_handoffs_for_progress(conn, &project.id, 12)?;
     let (summary, milestones, achievements, github_snapshot) =
-        build_project_progress_bundle(conn, &project, milestones, handoffs, force_refresh);
+        build_project_progress_bundle(conn, &project, milestones, handoffs, force_refresh, None);
 
     Ok(ProjectProgressDetailDto {
         project: to_summary_ref(&project),
@@ -1425,6 +1443,12 @@ pub fn get_global_shipped_pulse_with_refresh(
         }
     }
 
+    let cached_stars_by_repo: HashMap<String, u32> = list_cached_github_repos(conn)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|r| (r.full_name.trim().to_ascii_lowercase(), r.stargazers_count))
+        .collect();
+
     let mut project_summaries: HashMap<String, ProjectProgressSummaryDto> =
         HashMap::with_capacity(projects.len());
     let mut open_prs: Vec<GlobalAchievementItemDto> = Vec::new();
@@ -1439,8 +1463,14 @@ pub fn get_global_shipped_pulse_with_refresh(
             .remove(&project.id)
             .unwrap_or_default();
         let hs = handoffs_by_project.remove(&project.id).unwrap_or_default();
-        let (summary, _, achievements, _) =
-            build_project_progress_bundle(conn, project, ms, hs, force_refresh);
+        let (summary, _, achievements, _) = build_project_progress_bundle(
+            conn,
+            project,
+            ms,
+            hs,
+            force_refresh,
+            Some(&cached_stars_by_repo),
+        );
         stats.open_prs_count += summary.open_prs_count;
         stats.open_issues_count += summary.open_issues_count;
         if summary.percent.is_some()

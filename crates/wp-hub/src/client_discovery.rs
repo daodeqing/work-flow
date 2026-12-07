@@ -15,6 +15,7 @@ use wp_core::config::ResolvedClientRoots;
 use wp_core::dto::workflows::{
     CustomModelEntry, WorkflowDiscoveredClientDto, WorkflowDiscoveredModelDto,
 };
+use wp_core::workspace::strip_verbatim_prefix;
 
 use crate::cli::is_truthy_env;
 use crate::error::ApiError;
@@ -600,12 +601,24 @@ fn add_runtime_source(sources: &mut Vec<String>, src: &str) {
 pub async fn discover_workflow_clients(
     state: &AppState,
 ) -> Result<Vec<WorkflowDiscoveredClientDto>, ApiError> {
-    let (data_root, roots, custom_clients, custom_models) = state
+    let (data_root, roots, custom_clients, custom_models, adapters) = state
         .run_core(|core| {
             let roots = core.resolved_client_roots()?;
             let clients = core.list_custom_clients()?;
             let models = core.list_custom_models(None)?;
-            Ok((core.data_root().to_path_buf(), roots, clients, models))
+            let conn = core.conn()?;
+            let adapters = wp_core::client_registry::resolve_all_client_adapters(
+                Some(&conn),
+                core.data_root(),
+                &roots,
+            );
+            Ok((
+                core.data_root().to_path_buf(),
+                roots,
+                clients,
+                models,
+                adapters,
+            ))
         })
         .await?;
 
@@ -1141,18 +1154,36 @@ pub async fn discover_workflow_clients(
         .filter_map(|id| claude_by_id.get(id).cloned())
         .collect();
 
+    let adapter_by_id: BTreeMap<String, wp_core::client_registry::ResolvedClientAdapter> =
+        adapters.into_iter().map(|a| (a.id.clone(), a)).collect();
+
+    let ag_adapter = adapter_by_id.get("antigravity");
+    let codex_adapter = adapter_by_id.get("codex");
+    let claude_adapter = adapter_by_id.get("claude");
+    let t3_adapter = adapter_by_id.get("t3");
+
+    let opt_dir = |p: Option<&PathBuf>| p.map(|pb| strip_verbatim_prefix(pb));
+
     let mut results = vec![
         WorkflowDiscoveredClientDto {
             client_id: "antigravity".to_string(),
-            name: "Antigravity".to_string(),
+            name: ag_adapter
+                .filter(|a| a.is_custom && !a.name.trim().is_empty())
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "Antigravity".to_string()),
             kind: "ide_and_cli".to_string(),
-            installed: ag_bin.is_some() || ag_dir_present,
-            detected: ag_detected,
-            binary_path: ag_bin,
-            config_path: roots
-                .gemini_root
-                .as_ref()
-                .map(|g| g.join("GEMINI.md").to_string_lossy().into_owned()),
+            installed: ag_bin.is_some() || ag_dir_present || ag_adapter.is_some_and(|a| a.detected),
+            detected: ag_detected || ag_adapter.is_some_and(|a| a.detected),
+            binary_path: ag_bin.or_else(|| ag_adapter.and_then(|a| a.binary_path.clone())),
+            config_path: ag_adapter
+                .and_then(|a| a.rule_file_path.as_ref())
+                .map(|p| strip_verbatim_prefix(p))
+                .or_else(|| {
+                    roots
+                        .gemini_root
+                        .as_ref()
+                        .map(|g| g.join("GEMINI.md").to_string_lossy().into_owned())
+                }),
             discovered_models: ag_models,
             model_details: ag_details,
             runtime_sources: ag_sources,
@@ -1166,18 +1197,33 @@ pub async fn discover_workflow_clients(
             mcp_sync_supported: true,
             removable: false,
             note: None,
+            skills_dir: ag_adapter.and_then(|a| opt_dir(a.skills_dir.as_ref())),
+            sessions_dir: ag_adapter.and_then(|a| opt_dir(a.sessions_dir.as_ref())),
+            override_builtin_id: ag_adapter.and_then(|a| a.override_builtin_id.clone()),
+            is_custom: ag_adapter.is_some_and(|a| a.is_custom),
+            supports_local_sessions: true,
+            path_exists: ag_adapter.is_some_and(|a| a.inspected_paths.iter().any(|p| p.exists())),
         },
         WorkflowDiscoveredClientDto {
             client_id: "codex".to_string(),
-            name: "Codex".to_string(),
+            name: codex_adapter
+                .filter(|a| a.is_custom && !a.name.trim().is_empty())
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "Codex".to_string()),
             kind: "cli".to_string(),
-            installed: codex_bin.is_some(),
-            detected: codex_detected,
-            binary_path: codex_bin,
-            config_path: roots
-                .codex_home
-                .as_ref()
-                .map(|c| c.join("config.toml").to_string_lossy().into_owned()),
+            installed: codex_bin.is_some() || codex_adapter.is_some_and(|a| a.detected),
+            detected: codex_detected || codex_adapter.is_some_and(|a| a.detected),
+            binary_path: codex_bin.or_else(|| codex_adapter.and_then(|a| a.binary_path.clone())),
+            config_path: codex_adapter
+                .filter(|a| a.is_custom)
+                .and_then(|a| a.rule_file_path.as_ref())
+                .map(|p| strip_verbatim_prefix(p))
+                .or_else(|| {
+                    roots
+                        .codex_home
+                        .as_ref()
+                        .map(|c| c.join("config.toml").to_string_lossy().into_owned())
+                }),
             discovered_models: codex_models,
             model_details: codex_details,
             runtime_sources: codex_sources,
@@ -1193,18 +1239,36 @@ pub async fn discover_workflow_clients(
             mcp_sync_supported: true,
             removable: false,
             note: None,
+            skills_dir: codex_adapter.and_then(|a| opt_dir(a.skills_dir.as_ref())),
+            sessions_dir: codex_adapter.and_then(|a| opt_dir(a.sessions_dir.as_ref())),
+            override_builtin_id: codex_adapter.and_then(|a| a.override_builtin_id.clone()),
+            is_custom: codex_adapter.is_some_and(|a| a.is_custom),
+            supports_local_sessions: true,
+            path_exists: codex_adapter
+                .is_some_and(|a| a.inspected_paths.iter().any(|p| p.exists())),
         },
         WorkflowDiscoveredClientDto {
             client_id: "claude".to_string(),
-            name: "Claude Code".to_string(),
+            name: claude_adapter
+                .filter(|a| a.is_custom && !a.name.trim().is_empty())
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "Claude Code".to_string()),
             kind: "cli".to_string(),
-            installed: claude_bin.is_some(),
-            detected: claude_detected || !claude_models.is_empty(),
-            binary_path: claude_bin,
-            config_path: roots
-                .claude_home
-                .as_ref()
-                .map(|c| c.join("settings.json").to_string_lossy().into_owned()),
+            installed: claude_bin.is_some() || claude_adapter.is_some_and(|a| a.detected),
+            detected: claude_detected
+                || !claude_models.is_empty()
+                || claude_adapter.is_some_and(|a| a.detected),
+            binary_path: claude_bin.or_else(|| claude_adapter.and_then(|a| a.binary_path.clone())),
+            config_path: claude_adapter
+                .filter(|a| a.is_custom)
+                .and_then(|a| a.rule_file_path.as_ref())
+                .map(|p| strip_verbatim_prefix(p))
+                .or_else(|| {
+                    roots
+                        .claude_home
+                        .as_ref()
+                        .map(|c| c.join("settings.json").to_string_lossy().into_owned())
+                }),
             discovered_models: claude_models,
             model_details: claude_details,
             runtime_sources: claude_sources,
@@ -1220,17 +1284,35 @@ pub async fn discover_workflow_clients(
             mcp_sync_supported: true,
             removable: false,
             note: None,
+            skills_dir: claude_adapter.and_then(|a| opt_dir(a.skills_dir.as_ref())),
+            sessions_dir: claude_adapter.and_then(|a| opt_dir(a.sessions_dir.as_ref())),
+            override_builtin_id: claude_adapter.and_then(|a| a.override_builtin_id.clone()),
+            is_custom: claude_adapter.is_some_and(|a| a.is_custom),
+            supports_local_sessions: true,
+            path_exists: claude_adapter
+                .is_some_and(|a| a.inspected_paths.iter().any(|p| p.exists())),
         },
         WorkflowDiscoveredClientDto {
             client_id: "t3".to_string(),
-            name: "T3".to_string(),
+            name: t3_adapter
+                .filter(|a| a.is_custom && !a.name.trim().is_empty())
+                .map(|a| a.name.clone())
+                .unwrap_or_else(|| "T3".to_string()),
             kind: "ide_and_cli".to_string(),
-            installed: t3_bin.is_some() || t3_userdata.is_some(),
-            detected: t3_detected,
-            binary_path: t3_bin,
-            config_path: t3_userdata
-                .as_ref()
-                .map(|u| u.join("settings.json").to_string_lossy().into_owned()),
+            installed: t3_bin.is_some()
+                || t3_userdata.is_some()
+                || t3_adapter.is_some_and(|a| a.detected),
+            detected: t3_detected || t3_adapter.is_some_and(|a| a.detected),
+            binary_path: t3_bin.or_else(|| t3_adapter.and_then(|a| a.binary_path.clone())),
+            config_path: t3_adapter
+                .filter(|a| a.is_custom)
+                .and_then(|a| a.rule_file_path.as_ref())
+                .map(|p| strip_verbatim_prefix(p))
+                .or_else(|| {
+                    t3_userdata
+                        .as_ref()
+                        .map(|u| u.join("settings.json").to_string_lossy().into_owned())
+                }),
             discovered_models: t3_models,
             model_details: t3_details,
             runtime_sources: t3_sources,
@@ -1243,25 +1325,97 @@ pub async fn discover_workflow_clients(
             mcp_sync_supported: false,
             removable: false,
             note: None,
+            skills_dir: t3_adapter.and_then(|a| opt_dir(a.skills_dir.as_ref())),
+            sessions_dir: t3_adapter.and_then(|a| opt_dir(a.sessions_dir.as_ref())),
+            override_builtin_id: t3_adapter.and_then(|a| a.override_builtin_id.clone()),
+            is_custom: t3_adapter.is_some_and(|a| a.is_custom),
+            supports_local_sessions: true,
+            path_exists: t3_adapter.is_some_and(|a| a.inspected_paths.iter().any(|p| p.exists())),
         },
     ];
 
-    let reserved: HashSet<&'static str> = [
-        "antigravity",
-        "codex",
-        "claude",
-        "gemini",
-        "t3",
-        "cindy",
-        "cindy_global",
-        "manual",
-    ]
-    .into_iter()
-    .collect();
+    // Extended built-in clients (ChatGPT, Cursor, Windsurf, OpenCode, Gemini CLI, Copilot, Zed, Cline, Aider, Goose)
+    for meta in wp_core::client_registry::BUILTIN_CLIENT_CATALOG {
+        if meta.is_primary {
+            continue;
+        }
+        let Some(adapter) = adapter_by_id.get(meta.id) else {
+            continue;
+        };
+        let mut c_by_id = BTreeMap::new();
+        let mut c_order = Vec::new();
+        push_custom_models(&mut c_by_id, &mut c_order, meta.id, &custom_models);
+        let c_details: Vec<WorkflowDiscoveredModelDto> = c_order
+            .iter()
+            .filter_map(|id| c_by_id.get(id).cloned())
+            .collect();
+        let has_rule = adapter.rule_file_path.is_some();
+        let has_skills = adapter.skills_dir.is_some();
+        let has_mcp = adapter.mcp_config_path.is_some();
+        let has_bin = adapter.binary_path.is_some();
+        let mut caps = vec!["prompt_copy".to_string()];
+        if has_bin || !adapter.cli_command.trim().is_empty() {
+            caps.push("cli".to_string());
+        }
+        if has_rule || has_skills {
+            caps.push("rule_sync".to_string());
+        }
+        if has_mcp {
+            caps.push("mcp_sync".to_string());
+        }
+        let path_exists = adapter.inspected_paths.iter().any(|p| p.exists());
+        results.push(WorkflowDiscoveredClientDto {
+            client_id: adapter.id.clone(),
+            name: adapter.name.clone(),
+            kind: "extended".to_string(),
+            installed: has_bin || path_exists,
+            detected: adapter.detected,
+            binary_path: adapter.binary_path.clone(),
+            config_path: opt_dir(adapter.rule_file_path.as_ref())
+                .or_else(|| opt_dir(adapter.mcp_config_path.as_ref()))
+                .or_else(|| opt_dir(adapter.skills_dir.as_ref())),
+            discovered_models: c_order,
+            model_details: c_details,
+            runtime_sources: if adapter.is_custom {
+                vec!["Extended (Custom Path)".to_string()]
+            } else {
+                vec!["Extended Built-in".to_string()]
+            },
+            capabilities: caps,
+            rule_sync_supported: has_rule || has_skills || has_mcp,
+            mcp_sync_supported: has_mcp,
+            removable: false,
+            note: adapter
+                .explicit_custom_entry
+                .as_ref()
+                .and_then(|c| (!c.description.trim().is_empty()).then_some(c.description.clone())),
+            skills_dir: opt_dir(adapter.skills_dir.as_ref()),
+            sessions_dir: opt_dir(adapter.sessions_dir.as_ref()),
+            override_builtin_id: adapter.override_builtin_id.clone(),
+            is_custom: adapter.is_custom,
+            supports_local_sessions: adapter.supports_local_sessions,
+            path_exists,
+        });
+    }
+
+    let mut reserved: HashSet<String> = ["gemini", "cindy", "cindy_global", "manual"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    for meta in wp_core::client_registry::BUILTIN_CLIENT_CATALOG {
+        reserved.insert(meta.id.to_string());
+    }
 
     for custom in custom_clients {
+        if custom
+            .override_builtin_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            continue;
+        }
         let cid = custom.id.trim().to_string();
-        if cid.is_empty() || reserved.contains(cid.to_ascii_lowercase().as_str()) {
+        if cid.is_empty() || reserved.contains(&cid.to_ascii_lowercase()) {
             continue;
         }
         let mut c_by_id = BTreeMap::new();
@@ -1272,6 +1426,8 @@ pub async fn discover_workflow_clients(
             .filter_map(|id| c_by_id.get(id).cloned())
             .collect();
         let has_rule = !custom.rule_file_path.trim().is_empty();
+        let has_skills = !custom.skills_dir.trim().is_empty();
+        let has_sessions = !custom.sessions_dir.trim().is_empty();
         let has_mcp = custom
             .mcp_config_path
             .as_deref()
@@ -1282,12 +1438,28 @@ pub async fn discover_workflow_clients(
             caps.push("cli".to_string());
             caps.push("cli_launch".to_string());
         }
-        if has_rule {
+        if has_rule || has_skills {
             caps.push("rule_sync".to_string());
         }
         if has_mcp {
             caps.push("mcp_sync".to_string());
         }
+        let path_exists = wp_core::client_registry::expand_user_path(
+            &custom.sessions_dir,
+            roots.use_system_defaults,
+        )
+        .is_some_and(|p| p.exists())
+            || wp_core::client_registry::expand_user_path(
+                &custom.rule_file_path,
+                roots.use_system_defaults,
+            )
+            .is_some_and(|p| p.exists())
+            || wp_core::client_registry::expand_user_path(
+                &custom.skills_dir,
+                roots.use_system_defaults,
+            )
+            .is_some_and(|p| p.exists());
+
         results.push(WorkflowDiscoveredClientDto {
             client_id: cid.clone(),
             name: if custom.name.trim().is_empty() {
@@ -1296,20 +1468,27 @@ pub async fn discover_workflow_clients(
                 custom.name
             },
             kind: "custom".to_string(),
-            installed: false,
+            installed: path_exists || has_cli,
             detected: true,
             binary_path: (!custom.cli_command.trim().is_empty()).then_some(custom.cli_command),
             config_path: (!custom.rule_file_path.trim().is_empty())
                 .then_some(custom.rule_file_path)
-                .or(custom.mcp_config_path),
+                .or(custom.mcp_config_path)
+                .or_else(|| has_skills.then_some(custom.skills_dir.clone())),
             discovered_models: c_order,
             model_details: c_details,
             runtime_sources: vec!["Custom Client".to_string()],
             capabilities: caps,
-            rule_sync_supported: has_rule || has_mcp,
+            rule_sync_supported: has_rule || has_skills || has_mcp,
             mcp_sync_supported: has_mcp,
             removable: true,
             note: (!custom.description.trim().is_empty()).then_some(custom.description),
+            skills_dir: has_skills.then_some(custom.skills_dir),
+            sessions_dir: has_sessions.then_some(custom.sessions_dir),
+            override_builtin_id: None,
+            is_custom: true,
+            supports_local_sessions: has_sessions,
+            path_exists,
         });
     }
 

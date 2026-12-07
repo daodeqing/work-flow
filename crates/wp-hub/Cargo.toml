@@ -24,6 +24,7 @@ http-body-util.workspace = true
 tokio-native-tls.workspace = true
 native-tls.workspace = true
 notify-debouncer-mini.workspace = true
+zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true
@@ -32,5 +33,4 @@ windows-sys.workspace = true
 tempfile.workspace = true
 tower.workspace = true
 http-body-util.workspace = true
-zip.workspace = true
 rusqlite.workspace = true

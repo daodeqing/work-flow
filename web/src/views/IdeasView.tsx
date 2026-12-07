@@ -13,7 +13,6 @@ import {
   ArchiveRestore,
   ChevronDown,
   ChevronUp,
-  ClipboardCopy,
   Copy,
   FolderKanban,
   Lightbulb,
@@ -351,21 +350,6 @@ export function IdeasView({
     if (!body || body === title) return title || body;
     if (title && body.startsWith(title)) return body;
     return title ? `${title}\n\n${body}` : body;
-  };
-
-  const contextIdeaCopyText = (idea: IdeaDto, linkedProject: ProjectSummary | null): string => {
-    const raw = rawIdeaCopyText(idea);
-    const lines: string[] = [];
-    const projName = linkedProject?.name || idea.project_name;
-    if (projName) lines.push(`${tx('项目', 'Project')}: ${projName}`);
-    if (linkedProject?.local_path) lines.push(`${tx('目录', 'Dir')}: ${linkedProject.local_path}`);
-    if (linkedProject?.next_action) {
-      lines.push(`${tx('验收 / 下一步', 'Next / Criteria')}: ${linkedProject.next_action}`);
-    }
-    if (idea.tags.length > 0) {
-      lines.push(`${tx('标签', 'Tags')}: ${idea.tags.map((t) => `#${t}`).join(' ')}`);
-    }
-    return lines.length > 0 ? `${lines.join('\n')}\n---\n${raw}` : raw;
   };
 
   const handleCopyIdea = async (text: string, notice: string) => {
@@ -1063,20 +1047,6 @@ export function IdeasView({
                         }
                       >
                         {tx('复制', 'Copy')}
-                      </Button>
-                      <Button
-                        size="xs"
-                        variant="subtle"
-                        leadingIcon={<ClipboardCopy />}
-                        data-testid={`idea-copy-context-${idea.id}`}
-                        onClick={() =>
-                          void handleCopyIdea(
-                            contextIdeaCopyText(idea, linkedProject),
-                            tx('已带背景复制', 'Copied with context'),
-                          )
-                        }
-                      >
-                        {tx('带背景复制', 'Copy + Context')}
                       </Button>
                       {isExpandable && (
                         <Button

@@ -418,6 +418,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub decisions_api_key: Option<String>,
     #[serde(default)]
+    pub decisions_daily_limit: Option<u64>,
+    #[serde(default)]
     pub client_roots: ClientRootsConfig,
 }
 
@@ -447,6 +449,7 @@ impl Default for AppConfig {
             decisions_api_url: None,
             decisions_model: None,
             decisions_api_key: None,
+            decisions_daily_limit: None,
             client_roots: ClientRootsConfig::default(),
         }
     }
@@ -573,6 +576,7 @@ impl AppConfig {
             decisions_model: Some(eff_dec_model),
             decisions_api_key_configured: eff_dec_key.is_some(),
             decisions_api_key_masked: eff_dec_key.as_deref().map(mask_secret_key),
+            decisions_daily_limit: Some(self.decisions_daily_limit.unwrap_or(10_000)),
         }
     }
 
@@ -699,6 +703,9 @@ impl AppConfig {
                 }
                 self.decisions_api_key = Some(trimmed);
             }
+        }
+        if let Some(daily_limit) = req.decisions_daily_limit {
+            self.decisions_daily_limit = Some(daily_limit);
         }
         Ok(())
     }

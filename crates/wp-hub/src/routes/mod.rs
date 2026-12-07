@@ -71,6 +71,7 @@ pub fn api_v1_router() -> Router<AppState> {
         )
         .route("/github/repos", get(github::list_repos))
         .route("/github/auto-match", post(github::auto_match))
+        .route("/github/import", post(github::import_repos))
         .route(
             "/github/repos/{owner}/{repo}/pulls/{number}",
             get(github::get_pr_detail),
@@ -161,6 +162,12 @@ pub fn api_v1_router() -> Router<AppState> {
         .route("/instructions", get(sync_skills::get_instructions))
         .route("/instructions/sync", post(sync_skills::sync_instructions))
         .route(
+            "/instructions/projects",
+            get(sync_skills::list_project_agent_files)
+                .put(sync_skills::update_project_agent_file)
+                .delete(sync_skills::delete_project_agent_file),
+        )
+        .route(
             "/instructions/{client}",
             axum::routing::put(sync_skills::update_instruction),
         )
@@ -169,6 +176,12 @@ pub fn api_v1_router() -> Router<AppState> {
             get(sync_skills::discover_skills_get).post(sync_skills::discover_skills),
         )
         .route("/skills/import", post(sync_skills::import_skills))
+        .route("/skills/search", get(sync_skills::search_skills))
+        .route(
+            "/skills/install/preview",
+            post(sync_skills::preview_skill_install),
+        )
+        .route("/skills/install", post(sync_skills::execute_skill_install))
         .route("/skills", get(sync_skills::list_skills))
         .route(
             "/prompts",
@@ -203,6 +216,19 @@ pub fn api_v1_router() -> Router<AppState> {
             get(settings::get_settings).put(settings::update_settings),
         )
         .route("/decisions/test", post(settings::test_decisions_connection))
+        .route("/decisions/usage", get(settings::get_decisions_usage))
+        .route(
+            "/decisions/usage/reset",
+            post(settings::reset_decisions_usage),
+        )
+        .route(
+            "/clients/diagnostics",
+            get(settings::get_client_diagnostics),
+        )
+        .route(
+            "/clients/diagnostics/dismiss",
+            post(settings::dismiss_client_diagnostic).delete(settings::restore_client_diagnostic),
+        )
         .route("/relay/sync-now", post(settings::relay_sync_now))
         // Read-Only Usage & Token Statistics (R3)
         .route("/usage/summary", get(usage::get_usage_summary))

@@ -426,3 +426,96 @@
   border-color: var(--border-strong) !important;
   color: var(--ink-primary) !important;
 }
+
+/* Dark Omarchy overrides for Star 3-Tier Golden Sparkle & Agents Workbench */
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-star-badge--tier1 {
+  border-color: color-mix(in srgb, #f59e0b 55%, var(--border-hairline));
+  background: color-mix(in srgb, #f59e0b 16%, var(--omarchy-surface));
+  color: #fde68a;
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-star-badge--tier2 {
+  border-color: #fbbf24;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, #f59e0b 32%, var(--omarchy-surface)) 0%,
+    color-mix(in srgb, #fbbf24 44%, var(--omarchy-surface)) 100%
+  );
+  color: #fef3c7;
+  box-shadow: 0 0 10px rgb(251 191 36 / 0.28);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-star-badge--tier3 {
+  border-color: #fde047;
+  background: linear-gradient(135deg, #f59e0b 0%, #eab308 55%, #ca8a04 100%);
+  color: #1c1917;
+  box-shadow: 0 0 14px rgb(250 204 21 / 0.45);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-agents-nav-item[data-active='true'] {
+  background: var(--wf-control-selected) !important;
+  border-color: var(--wf-control-selected-edge) !important;
+  color: var(--ink-primary) !important;
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-agents-textarea,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-agents-preview,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-agents-diff {
+  background: var(--omarchy-sunken) !important;
+  border-color: var(--border-hairline) !important;
+  color: var(--ink-primary) !important;
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-agents-diff .bg-\[\#DCFCE7\] {
+  background: color-mix(in srgb, var(--omarchy-green) 22%, var(--omarchy-sunken)) !important;
+  color: color-mix(in srgb, var(--omarchy-green) 88%, #ffffff) !important;
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-agents-diff .bg-\[\#FFE4E6\] {
+  background: color-mix(in srgb, var(--omarchy-red) 22%, var(--omarchy-sunken)) !important;
+  color: color-mix(in srgb, var(--omarchy-red) 88%, #ffffff) !important;
+}
+
+/* Remote GitHub Repos section under active Omarchy dark themes */
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos {
+  background: var(--bg-surface);
+  border-color: var(--border-hairline);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__tabs,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__card,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__empty {
+  background: var(--omarchy-sunken);
+  border-color: var(--border-hairline);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__card:hover {
+  background: color-mix(in srgb, var(--omarchy-surface) 88%, var(--omarchy-accent) 12%);
+  border-color: var(--border-strong);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__tab[aria-pressed='true'] {
+  background: var(--wf-control-selected);
+  border-color: var(--wf-control-selected-edge);
+  color: var(--ink-primary);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__count-pill {
+  border-color: color-mix(in srgb, var(--omarchy-accent) 45%, var(--border-hairline));
+  background: color-mix(in srgb, var(--omarchy-accent) 16%, var(--omarchy-surface));
+  color: var(--ink-primary);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__issue-pill {
+  border-color: color-mix(in srgb, var(--omarchy-red) 55%, var(--border-hairline));
+  background: color-mix(in srgb, var(--omarchy-red) 18%, var(--omarchy-surface));
+  color: color-mix(in srgb, var(--omarchy-red) 88%, #ffffff);
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__card[data-star-tier='2'] {
+  border-color: color-mix(in srgb, #f59e0b 52%, var(--border-hairline));
+}
+
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .wf-remote-repos__card[data-star-tier='3'] {
+  border-color: #f59e0b;
+}

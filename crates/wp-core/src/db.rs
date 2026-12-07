@@ -25,6 +25,8 @@ const MIGRATION_0016_SQL: &str =
 const MIGRATION_0017_SQL: &str =
     include_str!("../migrations/0017_clear_unmodified_builtin_workflow.sql");
 const MIGRATION_0018_SQL: &str = include_str!("../migrations/0018_skill_routing_policies.sql");
+const MIGRATION_0019_SQL: &str =
+    include_str!("../migrations/0019_custom_clients_and_decisions_usage.sql");
 
 pub fn open_connection(db_path: &Path) -> WpResult<Connection> {
     if let Some(parent) = db_path.parent() {
@@ -74,6 +76,28 @@ pub fn configure_pragmas(conn: &Connection) -> WpResult<()> {
 }
 
 pub fn run_migrations(conn: &Connection) -> WpResult<()> {
+    // Disable foreign_keys before BEGIN IMMEDIATE if migration 0019 needs to
+    // rebuild `sessions` without firing ON DELETE CASCADE on child tables.
+    let needs_fk_off = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        == 0
+        || conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 19",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            == 0;
+    if needs_fk_off {
+        let _ = conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = ON;");
+    }
+
     execute_batch_with_retry(conn, "BEGIN IMMEDIATE;")?;
     let res = (|| -> WpResult<()> {
         conn.execute_batch(
@@ -319,19 +343,33 @@ pub fn run_migrations(conn: &Connection) -> WpResult<()> {
                 [now],
             )?;
         }
+        let applied_m21: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 19",
+            [],
+            |row| row.get(0),
+        )?;
+        if applied_m21 == 0 {
+            conn.execute_batch(MIGRATION_0019_SQL)?;
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "INSERT INTO schema_migrations(version, name, applied_at) VALUES (19, '0019_custom_clients_and_decisions_usage', ?1)",
+                [now],
+            )?;
+        }
         Ok(())
     })();
 
-    match res {
-        Ok(()) => {
-            conn.execute_batch("COMMIT;")?;
-            Ok(())
-        }
+    let outcome = match res {
+        Ok(()) => conn.execute_batch("COMMIT;").map_err(Into::into),
         Err(err) => {
             let _ = conn.execute_batch("ROLLBACK;");
             Err(err)
         }
+    };
+    if needs_fk_off {
+        let _ = conn.execute_batch("PRAGMA legacy_alter_table = OFF; PRAGMA foreign_keys = ON;");
     }
+    outcome
 }
 
 /// Escapes `%`, `_`, and `\` for SQLite `LIKE ... ESCAPE '\'`.

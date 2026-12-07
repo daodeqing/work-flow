@@ -1,18 +1,22 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use chrono::{Duration, TimeZone, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
+use crate::client_registry::{
+    find_builtin_meta, resolve_all_client_adapters, BUILTIN_CLIENT_CATALOG,
+};
 use crate::config::ResolvedClientRoots;
 use crate::dto::analytics::{
-    ClientActivityCount, DailyActivityPoint, DailyClientChatPoint, EnrichedGlobalAnalyticsDto,
-    GlobalAnalyticsDto, ProjectAnalyticsDto, StatusCount,
+    ClientActivityCount, DailyActivityPoint, DailyClientChatPoint, DynamicClientActivityDto,
+    EnrichedGlobalAnalyticsDto, GlobalAnalyticsDto, ProjectAnalyticsDto, StatusCount,
 };
 use crate::dto::common::{ClientSource, ProjectStatus};
 use crate::dto::projects::ListProjectsQuery;
 use crate::error::WpResult;
 use crate::project_discovery::{
-    collect_live_14d_client_chats, last_n_day_keys, parse_flexible_timestamp,
+    collect_live_14d_client_chats_with_custom, last_n_day_keys, parse_flexible_timestamp,
 };
 use crate::projects::{
     list_projects_raw, normalize_path_key, path_starts_with_boundary, resolve_project,
@@ -223,7 +227,7 @@ pub fn global_analytics(
     stale_threshold_days: u32,
     window_days: Option<u32>,
 ) -> WpResult<GlobalAnalyticsDto> {
-    Ok(global_analytics_with_roots(conn, stale_threshold_days, window_days, None)?.base)
+    Ok(global_analytics_with_roots(conn, stale_threshold_days, window_days, None, None)?.base)
 }
 
 pub fn global_analytics_with_roots(
@@ -231,6 +235,7 @@ pub fn global_analytics_with_roots(
     stale_threshold_days: u32,
     window_days: Option<u32>,
     roots: Option<&ResolvedClientRoots>,
+    data_root: Option<&Path>,
 ) -> WpResult<EnrichedGlobalAnalyticsDto> {
     let w = clamp_window_days(window_days);
     let (start_date, mut buckets) = init_daily_buckets(w);
@@ -411,6 +416,8 @@ pub fn global_analytics_with_roots(
     let mut idx_daily_per_project: HashMap<String, HashMap<(String, ClientSource), i64>> =
         HashMap::new();
     let mut idx_daily_unmatched: HashMap<(String, ClientSource), i64> = HashMap::new();
+    let mut dynamic_14d_sessions: HashMap<String, u32> = HashMap::new();
+    let mut dynamic_14d_projects: HashMap<String, HashSet<String>> = HashMap::new();
     {
         let mut stmt_cs = conn.prepare(
             "SELECT client, workspace_path, session_updated_at, source_mtime, source_path
@@ -428,9 +435,6 @@ pub fn global_analytics_with_roots(
         })? {
             let (cs_str, ws_opt, ts_opt, source_mtime, source_path) = row?;
             any_db_sessions = true;
-            let Some(cs) = ClientSource::from_db_str(&cs_str) else {
-                continue;
-            };
             let matched_pid = ws_opt.and_then(|ws_raw| {
                 if let Some(cached) = ws_pid_cache.get(&ws_raw) {
                     return cached.clone();
@@ -454,7 +458,11 @@ pub fn global_analytics_with_roots(
                 .as_deref()
                 .and_then(parse_flexible_timestamp)
                 .or_else(|| {
-                    if source_mtime > 0 && !source_path.contains(".db#") {
+                    if source_mtime > 0
+                        && !source_path.contains(".db#")
+                        && !source_path.contains(".sqlite#")
+                        && !source_path.contains(".sqlite3#")
+                    {
                         Utc.timestamp_opt(source_mtime, 0).single()
                     } else {
                         None
@@ -462,6 +470,21 @@ pub fn global_analytics_with_roots(
                 })
                 .map(|dt| dt.format("%Y-%m-%d").to_string())
                 .filter(|d| day_14_set.contains(d));
+
+            let norm_client = cs_str.trim().to_ascii_lowercase();
+            if !norm_client.is_empty() && norm_client != "manual" && real_day.is_some() {
+                *dynamic_14d_sessions.entry(norm_client.clone()).or_insert(0) += 1;
+                if let Some(ref pid) = matched_pid {
+                    dynamic_14d_projects
+                        .entry(norm_client.clone())
+                        .or_default()
+                        .insert(pid.clone());
+                }
+            }
+
+            let Some(cs) = ClientSource::from_db_str(&cs_str) else {
+                continue;
+            };
 
             if let Some(pid) = matched_pid {
                 *indexed_per_project
@@ -527,8 +550,9 @@ pub fn global_analytics_with_roots(
     daily_pids.extend(idx_daily_per_project.keys().cloned());
     daily_pids.extend(disc_daily_per_project.keys().cloned());
 
+    let custom_clients = crate::workflows::list_custom_clients(conn).unwrap_or_default();
     let live_fallback = if !any_db_sessions {
-        roots.map(collect_live_14d_client_chats)
+        roots.map(|r| collect_live_14d_client_chats_with_custom(r, &custom_clients))
     } else {
         None
     };
@@ -616,7 +640,7 @@ pub fn global_analytics_with_roots(
         }
     }
 
-    let client_activity_14d = ClientSource::ALL
+    let client_activity_14d: Vec<ClientActivityCount> = ClientSource::ALL
         .iter()
         .map(|&cs| {
             let handoffs = handoffs_14d_map.get(&cs).copied().unwrap_or(0);
@@ -629,6 +653,144 @@ pub fn global_analytics_with_roots(
             }
         })
         .collect();
+
+    for (pid, daily_map) in &disc_daily_per_project {
+        for ((_, cs), &cnt) in daily_map {
+            if cnt > 0 {
+                dynamic_14d_projects
+                    .entry(cs.as_str().to_string())
+                    .or_default()
+                    .insert(pid.clone());
+            }
+        }
+    }
+
+    let mut handoffs_14d_by_id: HashMap<String, u32> = HashMap::new();
+    for (&cs, &cnt) in &handoffs_14d_map {
+        handoffs_14d_by_id.insert(cs.as_str().to_string(), cnt);
+    }
+
+    let mut seen_dynamic_ids: HashSet<String> = HashSet::new();
+    let mut dynamic_entries: Vec<(bool, DynamicClientActivityDto)> = Vec::new();
+
+    if let Some(resolved) = roots {
+        let adapters = resolve_all_client_adapters(
+            Some(conn),
+            data_root.unwrap_or_else(|| Path::new("")),
+            resolved,
+        );
+        for adapter in adapters {
+            let id_lower = adapter.id.to_ascii_lowercase();
+            seen_dynamic_ids.insert(id_lower.clone());
+            let sessions = if let Some(cs) = ClientSource::from_db_str(&id_lower) {
+                let primary_cnt = sessions_14d_map.get(&cs).copied().unwrap_or(0);
+                let raw_cnt = dynamic_14d_sessions.get(&id_lower).copied().unwrap_or(0);
+                primary_cnt.max(raw_cnt)
+            } else {
+                dynamic_14d_sessions.get(&id_lower).copied().unwrap_or(0)
+            };
+            let handoffs = handoffs_14d_by_id.get(&id_lower).copied().unwrap_or(0);
+            let total = sessions.saturating_add(handoffs);
+            if !(adapter.is_primary || adapter.detected || adapter.is_custom || total > 0) {
+                continue;
+            }
+            let project_count = dynamic_14d_projects
+                .get(&id_lower)
+                .map(|s| s.len() as u32)
+                .unwrap_or(0);
+            dynamic_entries.push((
+                adapter.is_primary,
+                DynamicClientActivityDto {
+                    client_id: adapter.id,
+                    display_name: adapter.name,
+                    sessions,
+                    handoffs,
+                    total,
+                    project_count,
+                    detected: adapter.detected,
+                    is_custom: adapter.is_custom,
+                    color_hint: adapter.color_hint,
+                },
+            ));
+        }
+    } else {
+        for meta in BUILTIN_CLIENT_CATALOG {
+            let id_lower = meta.id.to_string();
+            seen_dynamic_ids.insert(id_lower.clone());
+            let sessions = ClientSource::from_db_str(&id_lower)
+                .and_then(|cs| sessions_14d_map.get(&cs).copied())
+                .unwrap_or_else(|| dynamic_14d_sessions.get(&id_lower).copied().unwrap_or(0));
+            let handoffs = handoffs_14d_by_id.get(&id_lower).copied().unwrap_or(0);
+            let total = sessions.saturating_add(handoffs);
+            if !(meta.is_primary || total > 0) {
+                continue;
+            }
+            let project_count = dynamic_14d_projects
+                .get(&id_lower)
+                .map(|s| s.len() as u32)
+                .unwrap_or(0);
+            dynamic_entries.push((
+                meta.is_primary,
+                DynamicClientActivityDto {
+                    client_id: id_lower,
+                    display_name: meta.display_name.to_string(),
+                    sessions,
+                    handoffs,
+                    total,
+                    project_count,
+                    detected: total > 0,
+                    is_custom: false,
+                    color_hint: meta.color_hint.to_string(),
+                },
+            ));
+        }
+    }
+
+    for (cid, &sessions) in &dynamic_14d_sessions {
+        if cid == "manual" || seen_dynamic_ids.contains(cid) {
+            continue;
+        }
+        seen_dynamic_ids.insert(cid.clone());
+        let handoffs = handoffs_14d_by_id.get(cid).copied().unwrap_or(0);
+        let total = sessions.saturating_add(handoffs);
+        if total == 0 {
+            continue;
+        }
+        let meta = find_builtin_meta(cid);
+        let project_count = dynamic_14d_projects
+            .get(cid)
+            .map(|s| s.len() as u32)
+            .unwrap_or(0);
+        dynamic_entries.push((
+            meta.is_some_and(|m| m.is_primary),
+            DynamicClientActivityDto {
+                client_id: cid.clone(),
+                display_name: meta
+                    .map(|m| m.display_name.to_string())
+                    .unwrap_or_else(|| cid.clone()),
+                sessions,
+                handoffs,
+                total,
+                project_count,
+                detected: true,
+                is_custom: meta.is_none(),
+                color_hint: meta
+                    .map(|m| m.color_hint.to_string())
+                    .unwrap_or_else(|| "#64748B".to_string()),
+            },
+        ));
+    }
+
+    dynamic_entries.sort_by(|(pa, a), (pb, b)| {
+        (b.total > 0)
+            .cmp(&(a.total > 0))
+            .then_with(|| b.total.cmp(&a.total))
+            .then_with(|| pb.cmp(pa))
+            .then_with(|| b.detected.cmp(&a.detected))
+            .then_with(|| a.client_id.cmp(&b.client_id))
+    });
+    let dynamic_client_activity_14d: Vec<DynamicClientActivityDto> =
+        dynamic_entries.into_iter().map(|(_, d)| d).collect();
 
     Ok(EnrichedGlobalAnalyticsDto {
         base: GlobalAnalyticsDto {
@@ -644,6 +806,7 @@ pub fn global_analytics_with_roots(
         },
         daily_client_chats,
         client_activity_14d,
+        dynamic_client_activity_14d,
     })
 }
 

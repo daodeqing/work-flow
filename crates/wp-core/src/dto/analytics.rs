@@ -63,6 +63,19 @@ pub struct GlobalAnalyticsDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DynamicClientActivityDto {
+    pub client_id: String,
+    pub display_name: String,
+    pub sessions: u32,
+    pub handoffs: u32,
+    pub total: u32,
+    pub project_count: u32,
+    pub detected: bool,
+    pub is_custom: bool,
+    pub color_hint: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EnrichedGlobalAnalyticsDto {
     #[serde(flatten)]
     pub base: GlobalAnalyticsDto,
@@ -70,6 +83,8 @@ pub struct EnrichedGlobalAnalyticsDto {
     pub daily_client_chats: Vec<DailyClientChatPoint>,
     #[serde(default)]
     pub client_activity_14d: Vec<ClientActivityCount>,
+    #[serde(default)]
+    pub dynamic_client_activity_14d: Vec<DynamicClientActivityDto>,
 }
 
 impl std::ops::Deref for EnrichedGlobalAnalyticsDto {

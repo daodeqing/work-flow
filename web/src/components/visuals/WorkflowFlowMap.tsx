@@ -16,10 +16,12 @@ import {
   Lightbulb,
   Radar,
   Sparkles,
+  Star,
 } from '../../assets/work-flow-action-icons';
 import { useI18n } from '../../i18n';
 import type {
   ClientActivityCount,
+  DynamicClientActivityDto,
   GlobalAchievementItemDto,
   GlobalShippedPulseDto,
   PrimaryClient,
@@ -88,6 +90,7 @@ export interface WorkflowFlowMapProps {
   stalledProjects: number;
   stalledList: ProjectDto[];
   clientItems: ClientActivityCount[];
+  dynamicClientItems?: DynamicClientActivityDto[];
   clientRange: '14d' | 'all';
   shippedPulse?: GlobalShippedPulseDto | null;
   openPrItems: GlobalAchievementItemDto[];
@@ -133,9 +136,9 @@ const GREEN_TIERS = [
 
 /**
  * Computes project flow health with strict priority: Red > Yellow > Green.
- * - Red: open GitHub issues > 0 OR stale_days >= 10 (deeper with more issues / longer stagnation).
+ * - Red: open GitHub issues > 0 OR (status === 'in_progress' && stale_days >= 10).
  * - Yellow: open PRs > 0 (deeper with more open PRs / recent 14d sessions).
- * - Green: no open PR & no open issue & stale_days < 10 (deeper with more 14d sessions).
+ * - Green: no open PR & no open issue & not idle-red (deeper with more 14d sessions).
  */
 function computeProjectHealth(
   project: ProjectDto,
@@ -144,9 +147,10 @@ function computeProjectHealth(
   chats14d: number,
 ): ProjectHealthVisual {
   const staleDays = Math.max(0, project.stale_days ?? 0);
+  const isIdleRed = project.status === 'in_progress' && staleDays >= 10;
 
-  if (openIssues > 0 || staleDays >= 10) {
-    const severity = openIssues * 3 + Math.max(0, staleDays - 9);
+  if (openIssues > 0 || isIdleRed) {
+    const severity = openIssues * 3 + (isIdleRed ? Math.max(0, staleDays - 9) : 0);
     const level =
       severity <= 2 ? 0 : severity <= 5 ? 1 : severity <= 10 ? 2 : severity <= 18 ? 3 : 4;
     const tier = RED_TIERS[level];
@@ -214,6 +218,7 @@ export function WorkflowFlowMap({
   stalledProjects,
   stalledList,
   clientItems,
+  dynamicClientItems,
   clientRange,
   shippedPulse,
   openPrItems,
@@ -236,6 +241,7 @@ export function WorkflowFlowMap({
 
   const [projectScope, setProjectScope] = useState<'focus' | 'all'>('focus');
   const [statusFilter, setStatusFilter] = useState<'all' | ProjectStatus>('all');
+  const [showAllClients, setShowAllClients] = useState(false);
   const [hoveredNode, setHoveredNode] = useState<ActiveFlowNode | null>(null);
   const [pinnedNode, setPinnedNode] = useState<ActiveFlowNode | null>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
@@ -424,7 +430,8 @@ export function WorkflowFlowMap({
 
       if (hasOpenPr) targets.push('open_pr');
       if (hasShipped) targets.push('shipped');
-      if (p.stalled || (p.stale_days ?? 0) >= 10 || hasOpenIssues || targets.length === 0) {
+      const isIdleAlert = p.status === 'in_progress' && (p.stalled || (p.stale_days ?? 0) >= 10);
+      if (isIdleAlert || hasOpenIssues || targets.length === 0) {
         targets.push('attention');
       }
       map.set(p.id, targets);
@@ -628,11 +635,48 @@ export function WorkflowFlowMap({
     setStageSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }));
   }, []);
 
+  const mergedClientEntries = useMemo(() => {
+    if (dynamicClientItems && dynamicClientItems.length > 0 && clientRange === '14d') {
+      return dynamicClientItems.map((d) => ({
+        id: d.client_id,
+        label: isPrimaryClient(d.client_id as PrimaryClient)
+          ? clientLabel(d.client_id as PrimaryClient)
+          : d.display_name,
+        sessions: d.sessions > 0 ? d.sessions : d.total,
+        projectCount: d.project_count,
+        colorHex:
+          (isPrimaryClient(d.client_id as PrimaryClient)
+            ? CLIENT_BRAND_THEMES[d.client_id as PrimaryClient].hex
+            : d.color_hint) || '#64748B',
+        dotCls: isPrimaryClient(d.client_id as PrimaryClient)
+          ? CLIENT_BRAND_THEMES[d.client_id as PrimaryClient].dotCls
+          : null,
+        isPrimary: isPrimaryClient(d.client_id as PrimaryClient),
+      }));
+    }
+    return PRIMARY_CLIENT_IDS.map((cid) => ({
+      id: cid,
+      label: clientLabel(cid),
+      sessions: clientCountMap.get(cid) ?? 0,
+      projectCount: clientLinkedCounts.get(cid) ?? 0,
+      colorHex: CLIENT_BRAND_THEMES[cid].hex,
+      dotCls: CLIENT_BRAND_THEMES[cid].dotCls,
+      isPrimary: true,
+    }));
+  }, [clientCountMap, clientLabel, clientLinkedCounts, clientRange, dynamicClientItems]);
+
+  const visibleClientEntries = useMemo(
+    () => (showAllClients ? mergedClientEntries : mergedClientEntries.slice(0, 6)),
+    [mergedClientEntries, showAllClients],
+  );
+  const hiddenClientCount = Math.max(0, mergedClientEntries.length - 6);
+
   useIsomorphicMeasure(
     measurePorts,
     stageRef,
     visibleProjects,
     clientItems,
+    visibleClientEntries.length,
     openPrCount,
     stalledProjects,
   );
@@ -849,7 +893,7 @@ export function WorkflowFlowMap({
           if (health.openIssues > 0) {
             reasons.push(tx(`${health.openIssues} 个未关闭 Issue`, `${health.openIssues} open issues`));
           }
-          if (health.staleDays >= 10) {
+          if (p.status === 'in_progress' && health.staleDays >= 10) {
             reasons.push(tx(`停滞 ${health.staleDays} 天`, `idle ${health.staleDays}d`));
           }
           parts.push(tx(`红线（${reasons.join(' · ')}）`, `Red (${reasons.join(' · ')})`));
@@ -1003,32 +1047,51 @@ export function WorkflowFlowMap({
             </div>
 
             <div className="grid grid-cols-2 gap-1.5 lg:my-auto lg:grid-cols-1">
-              {PRIMARY_CLIENT_IDS.map((clientId) => {
-                const cTheme = CLIENT_BRAND_THEMES[clientId];
-                const sessions = clientCountMap.get(clientId) ?? 0;
-                const linkedCount = clientLinkedCounts.get(clientId) ?? 0;
-                const isPinned = pinnedNode?.kind === 'client' && pinnedNode.id === clientId;
+              {visibleClientEntries.map((entry) => {
+                const primaryId = entry.isPrimary ? (entry.id as PrimaryClient) : null;
+                const sessions = entry.isPrimary
+                  ? Math.max(entry.sessions, clientCountMap.get(entry.id as PrimaryClient) ?? 0)
+                  : entry.sessions;
+                const linkedCount = entry.isPrimary
+                  ? (clientLinkedCounts.get(entry.id as PrimaryClient) ?? entry.projectCount)
+                  : entry.projectCount;
+                const isPinned =
+                  primaryId !== null && pinnedNode?.kind === 'client' && pinnedNode.id === primaryId;
                 const isHighlighted =
-                  !highlightSets.filtering || highlightSets.activeClients.has(clientId);
+                  !highlightSets.filtering ||
+                  (primaryId !== null && highlightSets.activeClients.has(primaryId));
 
                 return (
                   <button
-                    key={clientId}
+                    key={entry.id}
                     type="button"
                     data-stagger-node=""
-                    data-testid={`workflow-client-${clientId}`}
-                    onMouseEnter={() => scheduleHoverNode({ kind: 'client', id: clientId })}
-                    onFocus={() => scheduleHoverNode({ kind: 'client', id: clientId })}
+                    data-testid={`workflow-client-${entry.id}`}
+                    onMouseEnter={() => {
+                      if (primaryId) scheduleHoverNode({ kind: 'client', id: primaryId });
+                    }}
+                    onFocus={() => {
+                      if (primaryId) scheduleHoverNode({ kind: 'client', id: primaryId });
+                    }}
                     onBlur={() => scheduleHoverNode(null)}
-                    onClick={() => togglePin({ kind: 'client', id: clientId })}
-                    aria-pressed={isPinned}
+                    onClick={() => {
+                      if (primaryId) togglePin({ kind: 'client', id: primaryId });
+                    }}
+                    aria-pressed={primaryId ? isPinned : undefined}
                     className="wf-flow-map__node wf-flow-map__node--client"
                     data-muted={!isHighlighted || undefined}
                   >
                     <span className="flex items-center gap-2 min-w-0">
-                      <span className={`h-2 w-2 rounded-full shrink-0 ${cTheme.dotCls}`} />
+                      {entry.dotCls ? (
+                        <span className={`h-2 w-2 rounded-full shrink-0 ${entry.dotCls}`} />
+                      ) : (
+                        <span
+                          className="h-2 w-2 rounded-full shrink-0"
+                          style={{ backgroundColor: entry.colorHex }}
+                        />
+                      )}
                       <span className="text-[12.5px] font-semibold text-[#0F172A] truncate">
-                        {clientLabel(clientId)}
+                        {entry.label}
                       </span>
                     </span>
                     <span className="flex items-center gap-1.5 shrink-0 text-[11.5px] tabular-nums">
@@ -1043,14 +1106,27 @@ export function WorkflowFlowMap({
                       </span>
                     </span>
                     <span
-                      data-flow-port={`client-out:${clientId}`}
+                      data-flow-port={`client-out:${entry.id}`}
                       aria-hidden="true"
                       className="hidden lg:block pointer-events-none absolute -right-[5px] top-1/2 -translate-y-1/2 h-2.5 w-2.5 rounded-full border-2 border-white shadow-sm"
-                      style={{ backgroundColor: cTheme.hex }}
+                      style={{ backgroundColor: entry.colorHex }}
                     />
                   </button>
                 );
               })}
+
+              {hiddenClientCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllClients((v) => !v)}
+                  data-testid="workflow-clients-expand-btn"
+                  className="col-span-2 lg:col-span-1 cursor-pointer rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFD] px-2.5 py-1 text-[11px] font-medium text-[#475569] hover:border-[#2563EB] hover:text-[#2563EB] text-center"
+                >
+                  {showAllClients
+                    ? tx('收起其余端', 'Collapse extra clients')
+                    : tx(`+ ${hiddenClientCount} 个其他端`, `+ ${hiddenClientCount} more`)}
+                </button>
+              )}
             </div>
           </div>
 
@@ -1135,6 +1211,10 @@ export function WorkflowFlowMap({
                   const summary = shippedPulse?.project_summaries?.[p.id];
                   const projOpenPrs = openPrByProject.get(p.id) ?? 0;
                   const projOpenIssues = openIssuesByProject.get(p.id) ?? 0;
+                  const projStars = Math.max(0, summary?.github_stars ?? 0);
+                  const starTier = projStars >= 50 ? 3 : projStars >= 5 ? 2 : projStars >= 1 ? 1 : 0;
+                  const isRemoteOnly = !p.local_path?.trim();
+                  const isProjectIdleRed = p.status === 'in_progress' && (p.stalled || (p.stale_days ?? 0) >= 10);
                   const chats14d = sumRecent14dChats(p);
                   const health =
                     projectHealthMap.get(p.id) ??
@@ -1145,9 +1225,12 @@ export function WorkflowFlowMap({
                     p.next_action?.trim() ||
                     summary?.latest_achievement?.title ||
                     p.latest_handoff_summary?.trim() ||
+                    p.description?.trim() ||
                     (summary?.git?.branch
                       ? tx(`分支 ${summary.git.branch}`, `Branch ${summary.git.branch}`)
-                      : tx('点击展开快捷详情', 'Click to inspect'));
+                      : isRemoteOnly
+                        ? tx('GitHub 远程追踪项目', 'Remote GitHub repository')
+                        : tx('点击展开快捷详情', 'Click to inspect'));
 
                   const isHighlighted =
                     !highlightSets.filtering || highlightSets.activeProjects.has(p.id);
@@ -1164,6 +1247,7 @@ export function WorkflowFlowMap({
                       data-testid={`workflow-focus-project-${p.slug}`}
                       data-health={health.tone}
                       data-health-level={health.level}
+                      data-star-tier={starTier > 0 ? String(starTier) : undefined}
                       aria-label={`${tx('查看项目', 'Inspect project')} ${p.name}`}
                       aria-pressed={isSelected}
                       onMouseEnter={() => {
@@ -1196,6 +1280,14 @@ export function WorkflowFlowMap({
                           <span className="text-[13px] font-semibold text-[#0F172A] truncate">
                             {p.name}
                           </span>
+                          {isRemoteOnly && (
+                            <span
+                              data-testid={`project-remote-badge-${p.slug}`}
+                              className="shrink-0 rounded-md border border-[#CBD5E1] bg-[#F8FAFC] px-1.5 py-0.25 text-[10px] font-medium text-[#64748B]"
+                            >
+                              {tx('仅远程', 'Remote')}
+                            </span>
+                          )}
                           {subtitleHint && (
                             <span className="hidden xl:inline-block font-mono text-[10.5px] text-[#64748B] truncate max-w-[120px]">
                               {subtitleHint}
@@ -1204,6 +1296,16 @@ export function WorkflowFlowMap({
                         </span>
 
                         <span className="flex items-center gap-1 shrink-0 tabular-nums">
+                          {starTier > 0 && (
+                            <span
+                              data-testid={`project-star-badge-${p.slug}`}
+                              title={tx(`${projStars} GitHub Stars`, `${projStars} GitHub Stars`)}
+                              className={`wf-star-badge wf-star-badge--tier${starTier}`}
+                            >
+                              <Star className="h-2.5 w-2.5 fill-current shrink-0" />
+                              <span>{projStars >= 1000 ? `${(projStars / 1000).toFixed(1)}k` : projStars}</span>
+                            </span>
+                          )}
                           {projOpenIssues > 0 && (
                             <span
                               data-testid={`project-issue-badge-${p.slug}`}
@@ -1218,7 +1320,7 @@ export function WorkflowFlowMap({
                               <span>PR {projOpenPrs}</span>
                             </span>
                           )}
-                          {p.stalled || (p.stale_days ?? 0) >= 10 ? (
+                          {isProjectIdleRed ? (
                             <span className="inline-flex items-center rounded-lg border border-[#FECDD3] bg-[#FFF1F2] px-1.5 py-0.5 text-[10.5px] font-semibold text-[#BE123C]">
                               {tx(`停滞 ${p.stale_days}d`, `Stalled ${p.stale_days}d`)}
                             </span>
@@ -1446,6 +1548,7 @@ function useIsomorphicMeasure(
   stageRef: RefObject<HTMLDivElement | null>,
   visibleProjects: ProjectDto[],
   clientItems: ClientActivityCount[],
+  visibleClientsCount: number,
   openPrCount: number,
   stalledProjects: number,
 ) {
@@ -1457,7 +1560,7 @@ function useIsomorphicMeasure(
     return () => {
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, [measure, visibleProjects, clientItems, openPrCount, stalledProjects]);
+  }, [measure, visibleProjects, clientItems, visibleClientsCount, openPrCount, stalledProjects]);
 
   useEffect(() => {
     const el = stageRef.current;

@@ -148,6 +148,8 @@ pub struct ProjectProgressSummaryDto {
     #[serde(default)]
     pub open_issues_count: usize,
     #[serde(default)]
+    pub github_stars: Option<u32>,
+    #[serde(default)]
     pub ci_conclusion: Option<String>,
 }
 

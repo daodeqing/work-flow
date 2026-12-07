@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+use super::common::ProjectStatus;
+use super::projects::ProjectDto;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GitHubAccountStatusDto {
     pub connected: bool,
@@ -256,4 +259,34 @@ pub struct GitHubWorkflowDispatchDto {
     pub workflow_file: String,
     pub git_ref: String,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportGitHubRepoItem {
+    pub full_name: String,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub status: Option<ProjectStatus>,
+    #[serde(default)]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct ImportGitHubReposRequest {
+    #[serde(default)]
+    pub items: Vec<ImportGitHubRepoItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportGitHubRepoErrorDto {
+    pub full_name: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ImportGitHubReposResponse {
+    pub imported: Vec<ProjectDto>,
+    pub skipped: Vec<String>,
+    pub errors: Vec<ImportGitHubRepoErrorDto>,
 }

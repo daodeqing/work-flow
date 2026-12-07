@@ -1,6 +1,6 @@
 [package]
 name = "wp-desktop"
-version = "0.3.120"
+version = "0.4.0"
 description = "Work Flow unified desktop shell with built-in EasyCLIProxyAPI"
 edition.workspace = true
 license.workspace = true

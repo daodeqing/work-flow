@@ -352,7 +352,8 @@ pub fn start_auto_sync_watcher(state: AppState) -> RunningWatcher {
         }
     };
 
-    let targets = collect_watch_targets(&roots);
+    let custom_clients = state.core.list_custom_clients().unwrap_or_default();
+    let targets = collect_watch_targets(&roots, state.core.data_root(), &custom_clients);
     let debounce_ms = std::env::var("WP_AUTO_SYNC_DEBOUNCE_MS")
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
@@ -502,7 +503,11 @@ pub fn start_auto_sync_watcher(state: AppState) -> RunningWatcher {
     }
 }
 
-fn collect_watch_targets(roots: &ResolvedClientRoots) -> Vec<WatchTarget> {
+fn collect_watch_targets(
+    roots: &ResolvedClientRoots,
+    data_root: &Path,
+    custom_clients: &[wp_core::dto::workflows::CustomClientEntry],
+) -> Vec<WatchTarget> {
     let mut out = Vec::new();
     let mut seen: HashSet<(String, bool)> = HashSet::new();
 
@@ -567,6 +572,48 @@ fn collect_watch_targets(roots: &ResolvedClientRoots) -> Vec<WatchTarget> {
             ClientSource::Antigravity,
             RecursiveMode::NonRecursive,
         );
+    }
+
+    for extra_ag in wp_core::client_registry::resolve_antigravity_extra_roots(roots, custom_clients)
+    {
+        push_dir(
+            extra_ag.join("brain"),
+            ClientSource::Antigravity,
+            RecursiveMode::Recursive,
+        );
+        push_dir(
+            extra_ag,
+            ClientSource::Antigravity,
+            RecursiveMode::NonRecursive,
+        );
+    }
+
+    for ud in wp_core::client_registry::resolve_t3_userdata_dirs(data_root, roots, custom_clients) {
+        push_dir(
+            ud.join("sessions"),
+            ClientSource::T3,
+            RecursiveMode::Recursive,
+        );
+        push_dir(ud, ClientSource::T3, RecursiveMode::NonRecursive);
+    }
+
+    for c in custom_clients {
+        if let Some(sdir) =
+            wp_core::client_registry::expand_user_path(&c.sessions_dir, roots.use_system_defaults)
+        {
+            let target_dir = if sdir.is_file() {
+                sdir.parent().map(Path::to_path_buf).unwrap_or(sdir)
+            } else {
+                sdir
+            };
+            let cs = c
+                .override_builtin_id
+                .as_deref()
+                .and_then(ClientSource::from_db_str)
+                .or_else(|| ClientSource::from_db_str(&c.id))
+                .unwrap_or(ClientSource::Manual);
+            push_dir(target_dir, cs, RecursiveMode::Recursive);
+        }
     }
 
     if !roots.use_system_defaults {
@@ -740,7 +787,7 @@ mod tests {
             antigravity_root: Some(ag_root.clone()),
             ..Default::default()
         };
-        let targets = collect_watch_targets(&roots);
+        let targets = collect_watch_targets(&roots, tmp.path(), &[]);
         assert!(targets
             .iter()
             .any(|t| t.path == ag_root.join("brain")

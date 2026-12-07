@@ -1188,6 +1188,14 @@ pub fn delete_custom_model(conn: &Connection, id: &str) -> WpResult<()> {
 // --- Custom Clients Registry ---
 
 fn row_to_custom_client(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomClientEntry> {
+    let skills_dir: String = r.get(9)?;
+    let sessions_dir: String = r.get(10)?;
+    let raw_override: String = r.get(11)?;
+    let override_builtin_id = if raw_override.trim().is_empty() {
+        None
+    } else {
+        Some(raw_override.trim().to_string())
+    };
     Ok(CustomClientEntry {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -1198,8 +1206,11 @@ fn row_to_custom_client(r: &rusqlite::Row<'_>) -> rusqlite::Result<CustomClientE
         rule_format: r.get(6)?,
         mcp_config_path: r.get(7)?,
         mcp_config_format: r.get(8)?,
-        created_at: r.get(9)?,
-        updated_at: r.get(10)?,
+        skills_dir,
+        sessions_dir,
+        override_builtin_id,
+        created_at: r.get(12)?,
+        updated_at: r.get(13)?,
     })
 }
 
@@ -1207,6 +1218,7 @@ pub fn list_custom_clients(conn: &Connection) -> WpResult<Vec<CustomClientEntry>
     let mut stmt = conn.prepare(
         "SELECT id, name, description, cli_command, launch_args_template,
                 rule_file_path, rule_format, mcp_config_path, mcp_config_format,
+                skills_dir, sessions_dir, override_builtin_id,
                 created_at, updated_at
          FROM custom_clients
          ORDER BY updated_at DESC, name ASC",
@@ -1225,6 +1237,7 @@ pub fn get_custom_client(conn: &Connection, id: &str) -> WpResult<CustomClientEn
     conn.query_row(
         "SELECT id, name, description, cli_command, launch_args_template,
                 rule_file_path, rule_format, mcp_config_path, mcp_config_format,
+                skills_dir, sessions_dir, override_builtin_id,
                 created_at, updated_at
          FROM custom_clients
          WHERE id = ?1",
@@ -1309,6 +1322,9 @@ struct ValidatedCustomClient {
     rule_format: String,
     mcp_config_path: Option<String>,
     mcp_config_format: Option<String>,
+    skills_dir: String,
+    sessions_dir: String,
+    override_builtin_id: Option<String>,
 }
 
 fn validate_custom_client_fields(
@@ -1375,6 +1391,26 @@ fn validate_custom_client_fields(
         (None, fmt) => fmt,
     };
 
+    let skills_dir =
+        validate_optional_file_path(req.skills_dir.as_deref(), "skills_dir")?.unwrap_or_default();
+    let sessions_dir = validate_optional_file_path(req.sessions_dir.as_deref(), "sessions_dir")?
+        .unwrap_or_default();
+    let override_builtin_id = req
+        .override_builtin_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|raw| {
+            let norm = crate::client_registry::normalize_builtin_alias(raw);
+            if crate::client_registry::find_builtin_meta(&norm).is_none() {
+                return Err(WpError::Validation(format!(
+                    "unknown override_builtin_id '{raw}'"
+                )));
+            }
+            Ok(norm)
+        })
+        .transpose()?;
+
     Ok(ValidatedCustomClient {
         name,
         description,
@@ -1384,6 +1420,9 @@ fn validate_custom_client_fields(
         rule_format,
         mcp_config_path,
         mcp_config_format: effective_mcp_format,
+        skills_dir,
+        sessions_dir,
+        override_builtin_id,
     })
 }
 
@@ -1395,12 +1434,16 @@ pub fn create_custom_client(
     let id = match req.id.as_deref() {
         Some(raw) => validate_custom_client_id(raw)?,
         None => {
-            let short = &Uuid::new_v4().to_string()[..8];
-            let mut base = slugify(&validated.name, short);
-            if RESERVED_BUILTIN_CLIENT_IDS.contains(&base.as_str()) {
-                base = format!("custom-{base}");
+            if let Some(ref ov) = validated.override_builtin_id {
+                format!("override-{ov}")
+            } else {
+                let short = &Uuid::new_v4().to_string()[..8];
+                let mut base = slugify(&validated.name, short);
+                if RESERVED_BUILTIN_CLIENT_IDS.contains(&base.as_str()) {
+                    base = format!("custom-{base}");
+                }
+                validate_custom_client_id(&base)?
             }
-            validate_custom_client_id(&base)?
         }
     };
 
@@ -1415,13 +1458,27 @@ pub fn create_custom_client(
         )));
     }
 
+    if let Some(ref ov) = validated.override_builtin_id {
+        let ov_exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM custom_clients WHERE override_builtin_id = ?1",
+            [ov],
+            |r| r.get(0),
+        )?;
+        if ov_exists > 0 {
+            return Err(WpError::Conflict(format!(
+                "an override for built-in client '{ov}' already exists"
+            )));
+        }
+    }
+
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "INSERT INTO custom_clients (
             id, name, description, cli_command, launch_args_template,
             rule_file_path, rule_format, mcp_config_path, mcp_config_format,
+            skills_dir, sessions_dir, override_builtin_id,
             created_at, updated_at
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)",
         params![
             id,
             validated.name,
@@ -1432,6 +1489,9 @@ pub fn create_custom_client(
             validated.rule_format,
             validated.mcp_config_path,
             validated.mcp_config_format,
+            validated.skills_dir,
+            validated.sessions_dir,
+            validated.override_builtin_id.as_deref().unwrap_or(""),
             now,
         ],
     )?;
@@ -1445,6 +1505,18 @@ pub fn update_custom_client(
 ) -> WpResult<CustomClientEntry> {
     let existing = get_custom_client(conn, id)?;
     let validated = validate_custom_client_fields(&req)?;
+    if let Some(ref ov) = validated.override_builtin_id {
+        let ov_exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM custom_clients WHERE override_builtin_id = ?1 AND id != ?2",
+            params![ov, existing.id],
+            |r| r.get(0),
+        )?;
+        if ov_exists > 0 {
+            return Err(WpError::Conflict(format!(
+                "another override for built-in client '{ov}' already exists"
+            )));
+        }
+    }
     let now = Utc::now().to_rfc3339();
     conn.execute(
         "UPDATE custom_clients
@@ -1456,8 +1528,11 @@ pub fn update_custom_client(
              rule_format = ?6,
              mcp_config_path = ?7,
              mcp_config_format = ?8,
-             updated_at = ?9
-         WHERE id = ?10",
+             skills_dir = ?9,
+             sessions_dir = ?10,
+             override_builtin_id = ?11,
+             updated_at = ?12
+         WHERE id = ?13",
         params![
             validated.name,
             validated.description,
@@ -1467,6 +1542,9 @@ pub fn update_custom_client(
             validated.rule_format,
             validated.mcp_config_path,
             validated.mcp_config_format,
+            validated.skills_dir,
+            validated.sessions_dir,
+            validated.override_builtin_id.as_deref().unwrap_or(""),
             now,
             existing.id,
         ],

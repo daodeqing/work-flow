@@ -370,17 +370,20 @@ pub async fn simulate_skill_trigger(
             .iter()
             .map(|c| (c.slug.clone(), c.name.clone(), c.description.clone()))
             .collect();
-        if let Ok(ranked) = state
+        let (ranked_res, rec_opt) = state
             .decisions_client
-            .rank_skills(
+            .rank_skills_tracked(
                 &dec_url,
                 &dec_model,
                 api_key,
                 &sanitized_prompt,
                 &candidate_tuples,
             )
-            .await
-        {
+            .await;
+        if let Some(rec) = rec_opt {
+            crate::decisions_client::record_usage(&state, rec).await;
+        }
+        if let Ok(ranked) = ranked_res {
             let cand_map: std::collections::HashMap<String, _> = candidates
                 .into_iter()
                 .map(|c| (c.slug.clone(), c))

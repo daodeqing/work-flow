@@ -1,18 +1,25 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 use rusqlite::Connection;
 use uuid::Uuid;
+use walkdir::WalkDir;
 
 use crate::config::{path_or_ancestor_is_non_dir, ResolvedClientRoots};
-use crate::dto::common::ClientSource;
+use crate::dto::common::{ClientSource, ProjectStatus};
+use crate::dto::projects::ProjectDto;
 use crate::dto::workbench::{
-    ClientInstructionDto, InstructionSyncStrategy, InstructionWriteMode,
-    InstructionsOverviewResponse, SyncInstructionsRequest, SyncInstructionsResponse,
-    UpdateClientInstructionRequest,
+    ClientInstructionDto, DeleteProjectAgentFileRequest, DeleteProjectAgentFileResponse,
+    InstructionSyncStrategy, InstructionWriteMode, InstructionsOverviewResponse,
+    ProjectAgentFileDto, ProjectAgentGroupDto, ProjectAgentsOverviewResponse,
+    SyncInstructionsRequest, SyncInstructionsResponse, UpdateClientInstructionRequest,
+    UpdateProjectAgentFileRequest,
 };
 use crate::error::{WpError, WpResult};
+use crate::instruction_audit::contains_secret_like_token;
+use crate::projects::{list_projects, resolve_project};
 use crate::prompts::list_prompt_presets;
 use crate::skill_workbench::{effective_t3_root, validate_primary_client, PRIMARY_CLIENTS};
 use crate::sync::backup::{create_backup_batch, rollback_partial_batch, BackupTargetSpec};
@@ -490,4 +497,743 @@ fn create_instruction_snapshot_files(
         saved.push(strip_verbatim_prefix(&bak_path));
     }
     Ok(saved)
+}
+
+// --- Project-Level Agent Instruction Files (AGENTS.md / CLAUDE.md / GEMINI.md) ---
+
+const ALLOWED_PROJECT_AGENT_FILENAMES: [&str; 4] =
+    ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "GEMINI.md"];
+const MAX_PROJECT_AGENT_SCAN_DEPTH: usize = 4;
+const MAX_PROJECT_AGENT_READ_BYTES: u64 = 256 * 1024;
+const MAX_PROJECT_AGENT_WRITE_BYTES: usize = 512 * 1024;
+const PROJECT_AGENT_IGNORED_DIRS: [&str; 20] = [
+    ".git",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".next",
+    ".cache",
+    "vendor",
+    ".worktrees",
+    ".turbo",
+    ".idea",
+    ".vscode",
+    "stage",
+    "staging",
+    "out",
+    "artifacts",
+    "release",
+];
+
+#[derive(Default)]
+struct GitignoreDirRules {
+    ignored_names: Vec<String>,
+    ignored_prefixes: Vec<String>,
+    unignored_names: Vec<String>,
+    unignored_prefixes: Vec<String>,
+}
+
+fn load_gitignore_dir_rules(root: &Path) -> GitignoreDirRules {
+    let mut rules = GitignoreDirRules::default();
+    let gitignore_path = root.join(".gitignore");
+    let Ok(meta) = std::fs::metadata(&gitignore_path) else {
+        return rules;
+    };
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return rules;
+    }
+    let Ok(raw) = std::fs::read_to_string(&gitignore_path) else {
+        return rules;
+    };
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (negated, pat_raw) = if let Some(rest) = trimmed.strip_prefix('!') {
+            (true, rest.trim())
+        } else {
+            (false, trimmed)
+        };
+        let normalized = pat_raw
+            .trim_start_matches("./")
+            .trim_matches('/')
+            .replace('\\', "/");
+        if normalized.is_empty() {
+            continue;
+        }
+        let anchored_or_nested = pat_raw.starts_with('/') || normalized.contains('/');
+        if negated {
+            if anchored_or_nested {
+                rules.unignored_prefixes.push(normalized);
+            } else {
+                rules.unignored_names.push(normalized);
+            }
+        } else if anchored_or_nested {
+            rules.ignored_prefixes.push(normalized);
+        } else {
+            rules.ignored_names.push(normalized);
+        }
+    }
+    rules
+}
+
+fn matches_simple_pattern(value: &str, pattern: &str) -> bool {
+    if value.eq_ignore_ascii_case(pattern) {
+        return true;
+    }
+    if let Some((prefix, suffix)) = pattern.split_once('*') {
+        if !suffix.contains('*') {
+            let v_low = value.to_ascii_lowercase();
+            let p_low = prefix.to_ascii_lowercase();
+            let s_low = suffix.to_ascii_lowercase();
+            return v_low.starts_with(&p_low)
+                && v_low.ends_with(&s_low)
+                && v_low.len() >= p_low.len() + s_low.len();
+        }
+    }
+    false
+}
+
+fn is_dir_ignored_by_gitignore(root: &Path, dir_path: &Path, rules: &GitignoreDirRules) -> bool {
+    let Ok(rel) = dir_path.strip_prefix(root) else {
+        return false;
+    };
+    let rel_norm = rel.to_string_lossy().replace('\\', "/");
+    let basename = dir_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if rules
+        .unignored_prefixes
+        .iter()
+        .any(|p| matches_simple_pattern(&rel_norm, p))
+        || rules
+            .unignored_names
+            .iter()
+            .any(|p| matches_simple_pattern(basename, p))
+    {
+        return false;
+    }
+    rules
+        .ignored_prefixes
+        .iter()
+        .any(|p| matches_simple_pattern(&rel_norm, p))
+        || rules
+            .ignored_names
+            .iter()
+            .any(|p| matches_simple_pattern(basename, p))
+}
+
+fn classify_agent_file_kind(file_name: &str) -> &'static str {
+    let lower = file_name.to_ascii_lowercase();
+    if lower.starts_with("claude") {
+        "claude"
+    } else if lower.starts_with("gemini") {
+        "gemini"
+    } else {
+        "agents"
+    }
+}
+
+fn is_allowed_agent_filename(file_name: &str) -> bool {
+    ALLOWED_PROJECT_AGENT_FILENAMES
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(file_name))
+}
+
+fn resolve_safe_project_agent_path(
+    project_root: &Path,
+    raw_relative: &str,
+) -> WpResult<(String, PathBuf, String)> {
+    let normalized = raw_relative
+        .trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .trim_matches('/')
+        .to_string();
+    if normalized.is_empty() {
+        return Err(WpError::Validation(
+            "relative_path cannot be empty".to_string(),
+        ));
+    }
+
+    let mut clean_parts: Vec<String> = Vec::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_string_lossy().to_string();
+                if s.is_empty() {
+                    return Err(WpError::PathSafety(
+                        "relative_path contains empty segment".to_string(),
+                    ));
+                }
+                clean_parts.push(s);
+            }
+            _ => {
+                return Err(WpError::PathSafety(format!(
+                    "relative_path '{raw_relative}' cannot contain parent traversal or root components"
+                )));
+            }
+        }
+    }
+
+    let Some(file_name) = clean_parts.last().cloned() else {
+        return Err(WpError::Validation(
+            "relative_path must specify a filename".to_string(),
+        ));
+    };
+    if !is_allowed_agent_filename(&file_name) {
+        return Err(WpError::Validation(format!(
+            "unsupported agent filename '{file_name}' (allowed: AGENTS.md, AGENTS.override.md, CLAUDE.md, GEMINI.md)"
+        )));
+    }
+    if clean_parts.len() > MAX_PROJECT_AGENT_SCAN_DEPTH {
+        return Err(WpError::Validation(format!(
+            "relative_path nesting depth exceeds maximum of {MAX_PROJECT_AGENT_SCAN_DEPTH}"
+        )));
+    }
+
+    let canon_root = std::fs::canonicalize(project_root).map_err(|err| {
+        WpError::NotFound(format!(
+            "project local_path '{}' is not accessible: {err}",
+            project_root.display()
+        ))
+    })?;
+    if !canon_root.is_dir() {
+        return Err(WpError::Validation(format!(
+            "project local_path '{}' is not a directory",
+            project_root.display()
+        )));
+    }
+
+    let mut target = canon_root.clone();
+    for seg in &clean_parts {
+        target.push(seg);
+    }
+
+    // Verify nearest existing parent stays strictly inside canon_root (prevents symlink escape).
+    if let Some(parent) = target.parent() {
+        if path_or_ancestor_is_non_dir(parent) {
+            return Err(WpError::Validation(format!(
+                "target parent '{}' points to a non-directory path",
+                parent.display()
+            )));
+        }
+        let mut cursor = parent;
+        while !cursor.exists() {
+            let Some(next) = cursor.parent() else {
+                break;
+            };
+            cursor = next;
+        }
+        let canon_ancestor = std::fs::canonicalize(cursor).map_err(|err| {
+            WpError::PathSafety(format!("failed to verify parent path safety: {err}"))
+        })?;
+        if !canon_ancestor.starts_with(&canon_root) {
+            return Err(WpError::PathSafety(format!(
+                "target path '{raw_relative}' escapes project root"
+            )));
+        }
+    }
+
+    if let Ok(smeta) = std::fs::symlink_metadata(&target) {
+        if smeta.is_dir() {
+            return Err(WpError::Validation(format!(
+                "target '{}' exists and is a directory",
+                target.display()
+            )));
+        }
+        if smeta.file_type().is_symlink() {
+            let canon_target = std::fs::canonicalize(&target).map_err(|err| {
+                WpError::PathSafety(format!("symlink target cannot be resolved: {err}"))
+            })?;
+            if !canon_target.starts_with(&canon_root) {
+                return Err(WpError::PathSafety(format!(
+                    "symlink '{}' escapes project root",
+                    target.display()
+                )));
+            }
+        }
+    }
+
+    Ok((clean_parts.join("/"), target, file_name))
+}
+
+fn read_project_agent_file_dto(
+    project: &ProjectDto,
+    relative_path: String,
+    target_path: &Path,
+    file_name: String,
+) -> WpResult<ProjectAgentFileDto> {
+    let file_path = strip_verbatim_prefix(target_path);
+    let kind = classify_agent_file_kind(&file_name).to_string();
+
+    if !target_path.is_file() {
+        return Ok(ProjectAgentFileDto {
+            project_id: project.id.clone(),
+            project_name: project.name.clone(),
+            project_slug: project.slug.clone(),
+            relative_path,
+            file_path,
+            file_name,
+            kind,
+            exists: false,
+            content: String::new(),
+            char_count: 0,
+            line_count: 0,
+            byte_count: 0,
+            estimated_tokens: 0,
+            warnings: Vec::new(),
+            updated_at: None,
+        });
+    }
+
+    let meta = std::fs::metadata(target_path)?;
+    let byte_count = meta.len() as usize;
+    let file = std::fs::File::open(target_path)?;
+    let mut raw_bytes = Vec::with_capacity(byte_count.min(MAX_PROJECT_AGENT_READ_BYTES as usize));
+    file.take(MAX_PROJECT_AGENT_READ_BYTES)
+        .read_to_end(&mut raw_bytes)?;
+    let raw_lossy = String::from_utf8_lossy(&raw_bytes).into_owned();
+    let content = raw_lossy
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&raw_lossy)
+        .to_string();
+
+    let char_count = content.chars().count();
+    let line_count = if content.is_empty() {
+        0
+    } else {
+        content.lines().count()
+    };
+    let estimated_tokens = (byte_count as u64).div_ceil(4);
+
+    let mut warnings = Vec::new();
+    if content.trim().is_empty() {
+        warnings.push("File is empty".to_string());
+    }
+    if byte_count > crate::sync::managed_block::ANTIGRAVITY_MAX_RULE_BYTES && kind == "gemini" {
+        warnings.push(format!("GEMINI.md ({byte_count} bytes) exceeds 24KB cap"));
+    } else if byte_count > 18_000 {
+        warnings.push(format!(
+            "Large instruction file ({byte_count} bytes); consider splitting or slimming"
+        ));
+    }
+    if contains_secret_like_token(&content) {
+        warnings.push("Possible credential or token literal detected".to_string());
+    }
+
+    let updated_at = meta
+        .modified()
+        .ok()
+        .map(|t| DateTime::<Utc>::from(t).to_rfc3339());
+
+    Ok(ProjectAgentFileDto {
+        project_id: project.id.clone(),
+        project_name: project.name.clone(),
+        project_slug: project.slug.clone(),
+        relative_path,
+        file_path,
+        file_name,
+        kind,
+        exists: true,
+        content,
+        char_count,
+        line_count,
+        byte_count,
+        estimated_tokens,
+        warnings,
+        updated_at,
+    })
+}
+
+fn create_project_agent_backup_file(
+    data_root: &Path,
+    op: &str,
+    project_slug: &str,
+    relative_path: &str,
+    target_path: &Path,
+) -> WpResult<Option<String>> {
+    if !target_path.is_file() {
+        return Ok(None);
+    }
+    let stamp = Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
+    let short_id = &Uuid::new_v4().to_string()[..8];
+    let safe_rel = relative_path.replace(['/', '\\'], "__");
+    let dir = data_root
+        .join("backups")
+        .join("project_agents")
+        .join(format!("{stamp}_{op}_{project_slug}_{short_id}"));
+    std::fs::create_dir_all(&dir)?;
+    let bak_path = dir.join(format!("{safe_rel}.bak"));
+    let bytes = std::fs::read(target_path)?;
+    atomic_write_bytes(&bak_path, &bytes)?;
+    Ok(Some(strip_verbatim_prefix(&bak_path)))
+}
+
+pub fn list_project_agent_files(
+    conn: &Connection,
+    stale_threshold_days: u32,
+) -> WpResult<ProjectAgentsOverviewResponse> {
+    let projects = list_projects(conn, stale_threshold_days, Default::default())?;
+    let mut groups: Vec<ProjectAgentGroupDto> = Vec::new();
+    let mut total_files = 0usize;
+    let mut total_tokens = 0u64;
+
+    for project in projects {
+        if project.status == ProjectStatus::Archived {
+            continue;
+        }
+        let local_root = project
+            .local_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let exists_on_disk = local_root.as_ref().is_some_and(|p| p.is_dir());
+
+        let mut files: Vec<ProjectAgentFileDto> = Vec::new();
+        if let Some(ref root) = local_root {
+            if exists_on_disk {
+                let gitignore_rules = load_gitignore_dir_rules(root);
+                let walker = WalkDir::new(root)
+                    .max_depth(MAX_PROJECT_AGENT_SCAN_DEPTH)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_entry(|entry| {
+                        if entry.depth() == 0 {
+                            return true;
+                        }
+                        if entry.file_type().is_dir() {
+                            let name = entry.file_name().to_string_lossy();
+                            if PROJECT_AGENT_IGNORED_DIRS
+                                .iter()
+                                .any(|ignored| ignored.eq_ignore_ascii_case(&name))
+                            {
+                                return false;
+                            }
+                            return !is_dir_ignored_by_gitignore(
+                                root,
+                                entry.path(),
+                                &gitignore_rules,
+                            );
+                        }
+                        true
+                    });
+
+                for entry in walker.flatten() {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    if !is_allowed_agent_filename(&fname) {
+                        continue;
+                    }
+                    let Ok(rel) = entry.path().strip_prefix(root) else {
+                        continue;
+                    };
+                    let rel_str = rel
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .trim_start_matches('/')
+                        .to_string();
+                    if let Ok(dto) =
+                        read_project_agent_file_dto(&project, rel_str, entry.path(), fname)
+                    {
+                        total_tokens += dto.estimated_tokens;
+                        files.push(dto);
+                    }
+                }
+
+                // Sort root-level files first, then alphabetically by relative_path
+                files.sort_by(|a, b| {
+                    let da = a.relative_path.matches('/').count();
+                    let db = b.relative_path.matches('/').count();
+                    da.cmp(&db)
+                        .then_with(|| a.relative_path.cmp(&b.relative_path))
+                });
+            }
+        }
+
+        total_files += files.len();
+        groups.push(ProjectAgentGroupDto {
+            project_id: project.id,
+            project_name: project.name,
+            project_slug: project.slug,
+            local_path: project.local_path,
+            github_repo: project.github_repo,
+            exists_on_disk,
+            files,
+        });
+    }
+
+    // Projects with existing files first, then local projects, then remote-only, alphabetically
+    groups.sort_by(|a, b| {
+        b.files
+            .len()
+            .cmp(&a.files.len())
+            .then_with(|| b.exists_on_disk.cmp(&a.exists_on_disk))
+            .then_with(|| {
+                a.project_name
+                    .to_lowercase()
+                    .cmp(&b.project_name.to_lowercase())
+            })
+    });
+
+    Ok(ProjectAgentsOverviewResponse {
+        projects: groups,
+        total_files,
+        total_tokens,
+    })
+}
+
+pub fn update_project_agent_file(
+    conn: &Connection,
+    data_root: &Path,
+    stale_threshold_days: u32,
+    req: UpdateProjectAgentFileRequest,
+) -> WpResult<ProjectAgentFileDto> {
+    let project = resolve_project(conn, stale_threshold_days, &req.project_id)?;
+    let Some(ref lp) = project.local_path else {
+        return Err(WpError::Validation(format!(
+            "project '{}' is remote-only and has no local_path",
+            project.name
+        )));
+    };
+    let root = Path::new(lp.trim());
+    let (clean_rel, target_path, file_name) =
+        resolve_safe_project_agent_path(root, &req.relative_path)?;
+
+    let desired = normalize_trailing_newline(&req.content);
+    if desired.len() > MAX_PROJECT_AGENT_WRITE_BYTES {
+        return Err(WpError::Validation(format!(
+            "agent instruction file exceeds maximum size of {}KB",
+            MAX_PROJECT_AGENT_WRITE_BYTES / 1024
+        )));
+    }
+
+    if let Some(parent) = target_path.parent() {
+        if !parent.exists() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+
+    let _ = create_project_agent_backup_file(
+        data_root,
+        "write",
+        &project.slug,
+        &clean_rel,
+        &target_path,
+    )?;
+    let batch_id = create_backup_batch(
+        conn,
+        data_root,
+        "project_agent_write",
+        &[BackupTargetSpec {
+            client: format!("project:{}", project.slug),
+            target_path: target_path.clone(),
+        }],
+    )?;
+
+    if let Err(err) = atomic_write_bytes(&target_path, desired.as_bytes()) {
+        let _ = rollback_partial_batch(conn, &batch_id, 0);
+        return Err(err);
+    }
+
+    read_project_agent_file_dto(&project, clean_rel, &target_path, file_name)
+}
+
+pub fn delete_project_agent_file(
+    conn: &Connection,
+    data_root: &Path,
+    stale_threshold_days: u32,
+    req: DeleteProjectAgentFileRequest,
+) -> WpResult<DeleteProjectAgentFileResponse> {
+    let project = resolve_project(conn, stale_threshold_days, &req.project_id)?;
+    let Some(ref lp) = project.local_path else {
+        return Err(WpError::Validation(format!(
+            "project '{}' is remote-only and has no local_path",
+            project.name
+        )));
+    };
+    let root = Path::new(lp.trim());
+    let (clean_rel, target_path, _) = resolve_safe_project_agent_path(root, &req.relative_path)?;
+
+    if !target_path.is_file() {
+        return Err(WpError::NotFound(format!(
+            "project agent file '{}' does not exist",
+            clean_rel
+        )));
+    }
+
+    let backup_path = create_project_agent_backup_file(
+        data_root,
+        "delete",
+        &project.slug,
+        &clean_rel,
+        &target_path,
+    )?;
+    let _ = create_backup_batch(
+        conn,
+        data_root,
+        "project_agent_delete",
+        &[BackupTargetSpec {
+            client: format!("project:{}", project.slug),
+            target_path: target_path.clone(),
+        }],
+    )?;
+
+    std::fs::remove_file(&target_path)?;
+
+    Ok(DeleteProjectAgentFileResponse {
+        project_id: project.id,
+        relative_path: clean_rel,
+        deleted_path: strip_verbatim_prefix(&target_path),
+        backup_path,
+    })
+}
+
+#[cfg(test)]
+mod project_agent_tests {
+    use super::*;
+    use crate::db::open_connection;
+    use crate::dto::projects::CreateProjectRequest;
+    use crate::projects::create_project;
+    use tempfile::TempDir;
+
+    #[test]
+    fn scans_writes_backs_up_and_deletes_project_agent_files_safely() {
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let repo_root = tmp.path().join("my-repo");
+        std::fs::create_dir_all(repo_root.join("engine")).unwrap();
+        std::fs::create_dir_all(repo_root.join("node_modules/pkg")).unwrap();
+        std::fs::write(repo_root.join("AGENTS.md"), "# Root Agent\nUse Rust.\n").unwrap();
+        std::fs::write(repo_root.join("engine/AGENTS.md"), "# Engine Agent\n").unwrap();
+        // Should be ignored inside node_modules
+        std::fs::write(repo_root.join("node_modules/pkg/AGENTS.md"), "ignored").unwrap();
+
+        let conn = open_connection(&data_root.join("hub.db")).unwrap();
+        let proj = create_project(
+            &conn,
+            &data_root,
+            7,
+            CreateProjectRequest {
+                name: "my-repo".to_string(),
+                slug: None,
+                description: None,
+                status: Some(ProjectStatus::InProgress),
+                next_action: None,
+                local_path: Some(repo_root.to_string_lossy().into_owned()),
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+
+        let overview = list_project_agent_files(&conn, 7).unwrap();
+        assert_eq!(overview.total_files, 2);
+        assert_eq!(overview.projects.len(), 1);
+        assert_eq!(overview.projects[0].files[0].relative_path, "AGENTS.md");
+        assert_eq!(
+            overview.projects[0].files[1].relative_path,
+            "engine/AGENTS.md"
+        );
+
+        // Create new nested CLAUDE.md
+        let created = update_project_agent_file(
+            &conn,
+            &data_root,
+            7,
+            UpdateProjectAgentFileRequest {
+                project_id: proj.id.clone(),
+                relative_path: "ui/CLAUDE.md".to_string(),
+                content: "# UI Rules\nKeep components pure.".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(created.relative_path, "ui/CLAUDE.md");
+        assert_eq!(created.kind, "claude");
+        assert!(repo_root.join("ui/CLAUDE.md").is_file());
+
+        // Path traversal & non-whitelist filename must be rejected
+        assert!(update_project_agent_file(
+            &conn,
+            &data_root,
+            7,
+            UpdateProjectAgentFileRequest {
+                project_id: proj.id.clone(),
+                relative_path: "../AGENTS.md".to_string(),
+                content: "bad".to_string(),
+            },
+        )
+        .is_err());
+        assert!(update_project_agent_file(
+            &conn,
+            &data_root,
+            7,
+            UpdateProjectAgentFileRequest {
+                project_id: proj.id.clone(),
+                relative_path: "README.md".to_string(),
+                content: "bad".to_string(),
+            },
+        )
+        .is_err());
+
+        // Safe delete with automatic backup
+        let deleted = delete_project_agent_file(
+            &conn,
+            &data_root,
+            7,
+            DeleteProjectAgentFileRequest {
+                project_id: proj.id.clone(),
+                relative_path: "ui/CLAUDE.md".to_string(),
+            },
+        )
+        .unwrap();
+        assert!(!repo_root.join("ui/CLAUDE.md").exists());
+        let bak = deleted.backup_path.expect("backup path must be created");
+        assert!(Path::new(&bak).is_file());
+    }
+
+    #[test]
+    fn list_project_agent_files_skips_stage_and_gitignore_dirs() {
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let repo_root = tmp.path().join("repo-ignore");
+        std::fs::create_dir_all(repo_root.join("src")).unwrap();
+        std::fs::create_dir_all(repo_root.join("stage/release-0.8.20")).unwrap();
+        std::fs::create_dir_all(repo_root.join("vendor_gen/sub")).unwrap();
+        std::fs::write(repo_root.join(".gitignore"), "vendor_gen/\n").unwrap();
+        std::fs::write(repo_root.join("AGENTS.md"), "# Root").unwrap();
+        std::fs::write(repo_root.join("src/AGENTS.md"), "# Src").unwrap();
+        std::fs::write(repo_root.join("stage/release-0.8.20/AGENTS.md"), "# Staged").unwrap();
+        std::fs::write(repo_root.join("vendor_gen/sub/AGENTS.md"), "# Ignored").unwrap();
+
+        let conn = open_connection(&data_root.join("hub.db")).unwrap();
+        create_project(
+            &conn,
+            &data_root,
+            7,
+            CreateProjectRequest {
+                name: "repo-ignore".to_string(),
+                slug: None,
+                description: None,
+                status: Some(ProjectStatus::InProgress),
+                next_action: None,
+                local_path: Some(repo_root.to_string_lossy().into_owned()),
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+
+        let overview = list_project_agent_files(&conn, 7).unwrap();
+        let rels: Vec<&str> = overview.projects[0]
+            .files
+            .iter()
+            .map(|f| f.relative_path.as_str())
+            .collect();
+        assert_eq!(rels, vec!["AGENTS.md", "src/AGENTS.md"]);
+    }
 }

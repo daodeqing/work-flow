@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
@@ -15,7 +15,8 @@ use crate::db::execute_batch_with_retry;
 use crate::dto::common::ClientSource;
 use crate::dto::workbench::{
     BatchDeleteSkillFailure, BatchDeleteSkillsRequest, BatchDeleteSkillsResponse,
-    DeleteWorkbenchSkillQuery, ExtraSkillFileInput, ManagedSkillDetailDto, ManagedSkillItemDto,
+    DeleteWorkbenchSkillQuery, ExtraSkillFileInput, InstallSkillBundleRequest,
+    InstallSkillBundleResponse, ManagedSkillDetailDto, ManagedSkillItemDto,
     RestoreSkillBackupRequest, RestoreSkillBackupResponse, SkillBackupClientEntry,
     SkillBackupDiffResponse, SkillBackupItemDto, SkillBackupManifestDto, SkillLocationDto,
     SkillScopeKind, SkillSubfileDto, SkillWorkbenchDetailQuery, SkillWorkbenchListQuery,
@@ -247,11 +248,29 @@ pub fn list_workbench_skills(
     roots: &ResolvedClientRoots,
     query: SkillWorkbenchListQuery,
 ) -> WpResult<SkillWorkbenchListResponse> {
+    list_workbench_skills_internal(None, data_root, roots, query)
+}
+
+pub fn list_workbench_skills_with_conn(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    query: SkillWorkbenchListQuery,
+) -> WpResult<SkillWorkbenchListResponse> {
+    list_workbench_skills_internal(Some(conn), data_root, roots, query)
+}
+
+fn list_workbench_skills_internal(
+    conn: Option<&Connection>,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    query: SkillWorkbenchListQuery,
+) -> WpResult<SkillWorkbenchListResponse> {
     if let Some(c) = query.client {
         validate_primary_client(c)?;
     }
 
-    let all_items = collect_workbench_items(data_root, roots);
+    let all_items = collect_workbench_items_internal(conn, data_root, roots);
     let mut client_counts: BTreeMap<String, usize> = BTreeMap::new();
     for cs in PRIMARY_CLIENTS {
         client_counts.insert(cs.as_str().to_string(), 0);
@@ -978,6 +997,14 @@ pub(crate) fn collect_workbench_items(
     data_root: &Path,
     roots: &ResolvedClientRoots,
 ) -> Vec<WorkbenchSkillInternal> {
+    collect_workbench_items_internal(None, data_root, roots)
+}
+
+pub(crate) fn collect_workbench_items_internal(
+    conn: Option<&Connection>,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+) -> Vec<WorkbenchSkillInternal> {
     let mut raw_locations: Vec<DiscoveredLocation> = Vec::new();
     let isolated_base = data_root.join("isolated_clients");
 
@@ -1096,6 +1123,78 @@ pub(crate) fn collect_workbench_items(
         );
     }
 
+    // 4b. Custom/overridden client global skills_dir & tracked project .agents/skills
+    if let Some(c) = conn {
+        let adapters =
+            crate::client_registry::resolve_all_client_adapters(Some(c), data_root, roots);
+        let mut custom_visited = HashSet::new();
+        for adapter in adapters {
+            if !adapter.is_custom && adapter.is_primary {
+                continue;
+            }
+            if let Some(ref sdir) = adapter.skills_dir {
+                if sdir.is_dir() {
+                    let mapped =
+                        ClientSource::from_db_str(&adapter.id).unwrap_or(ClientSource::Manual);
+                    scan_client_skill_tree(
+                        sdir,
+                        mapped,
+                        false,
+                        SkillScopeKind::User,
+                        0,
+                        &mut custom_visited,
+                        &mut raw_locations,
+                    );
+                }
+            }
+        }
+        if let Ok(mut stmt) = c.prepare(
+            "SELECT local_path FROM projects
+             WHERE status != 'archived' AND local_path IS NOT NULL AND TRIM(local_path) != ''",
+        ) {
+            if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                let mut proj_visited = HashSet::new();
+                for lp in rows.flatten() {
+                    let root = PathBuf::from(lp.trim());
+                    if !root.is_dir() {
+                        continue;
+                    }
+                    let shared_proj = root.join(".agents").join("skills");
+                    if shared_proj.is_dir() {
+                        scan_client_skill_tree(
+                            &shared_proj,
+                            ClientSource::Manual,
+                            false,
+                            SkillScopeKind::SharedAgents,
+                            0,
+                            &mut proj_visited,
+                            &mut raw_locations,
+                        );
+                    }
+                    for (cid, subrel) in [
+                        (ClientSource::Codex, ".codex/skills"),
+                        (ClientSource::Antigravity, ".gemini/skills"),
+                        (ClientSource::Claude, ".claude/skills"),
+                        (ClientSource::T3, ".t3/skills"),
+                    ] {
+                        let pdir = root.join(subrel);
+                        if pdir.is_dir() {
+                            scan_client_skill_tree(
+                                &pdir,
+                                cid,
+                                false,
+                                SkillScopeKind::SharedAgents,
+                                0,
+                                &mut proj_visited,
+                                &mut raw_locations,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 5. SSOT fallback for skills promoted to SSOT but not yet pushed to any client
     let ssot_skills = data_root.join("ssot").join("skills");
     if ssot_skills.is_dir() {
@@ -1148,7 +1247,7 @@ pub(crate) fn collect_workbench_items(
 
         let visible_locs: Vec<&DiscoveredLocation> = if has_primary {
             locs.iter()
-                .filter(|l| is_primary_client(l.client))
+                .filter(|l| is_primary_client(l.client) || l.scope != SkillScopeKind::Ssot)
                 .collect()
         } else {
             locs.iter().collect()
@@ -2295,6 +2394,290 @@ fn validate_extra_rel_path(raw: &str) -> WpResult<PathBuf> {
     Ok(buf)
 }
 
+fn validate_bundle_rel_path(raw: &str) -> WpResult<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || trimmed.contains(':') {
+        return Err(WpError::PathSafety(format!(
+            "invalid skill file path '{raw}'"
+        )));
+    }
+    let slash = trimmed.replace('\\', "/");
+    if slash.starts_with('/') {
+        return Err(WpError::PathSafety(format!(
+            "skill file path '{raw}' must be relative"
+        )));
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for comp in Path::new(&slash).components() {
+        match comp {
+            Component::Normal(seg) => {
+                let s = seg.to_str().ok_or_else(|| {
+                    WpError::PathSafety(format!("invalid UTF-8 in skill path '{raw}'"))
+                })?;
+                if s.is_empty() || s == "." || s == ".." || s.eq_ignore_ascii_case(".git") {
+                    return Err(WpError::PathSafety(format!(
+                        "forbidden path segment '{s}' in '{raw}'"
+                    )));
+                }
+                let stem = s.split('.').next().unwrap_or(s);
+                if is_windows_reserved_device_name(stem) {
+                    return Err(WpError::Validation(format!(
+                        "Windows reserved device name in '{raw}'"
+                    )));
+                }
+                parts.push(s.to_string());
+            }
+            _ => {
+                return Err(WpError::PathSafety(format!(
+                    "forbidden path traversal in '{raw}'"
+                )));
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Err(WpError::PathSafety(format!(
+            "empty skill file path '{raw}'"
+        )));
+    }
+    let mut buf = PathBuf::new();
+    for p in parts {
+        buf.push(p);
+    }
+    Ok(buf)
+}
+
+pub fn install_skill_bundle(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    req: InstallSkillBundleRequest,
+) -> WpResult<InstallSkillBundleResponse> {
+    const MAX_BUNDLE_FILES: usize = 100;
+    const MAX_BUNDLE_BYTES: usize = 5 * 1024 * 1024;
+
+    let clean_slug = req.slug.trim().to_ascii_lowercase();
+    validate_slug(&clean_slug)?;
+    if is_windows_reserved_device_name(&clean_slug) {
+        return Err(WpError::Validation(format!(
+            "reserved skill slug '{}'",
+            clean_slug
+        )));
+    }
+    if req.files.is_empty() {
+        return Err(WpError::Validation(
+            "skill bundle must contain at least SKILL.md".to_string(),
+        ));
+    }
+    if req.files.len() > MAX_BUNDLE_FILES {
+        return Err(WpError::Validation(format!(
+            "skill bundle exceeds max file limit ({MAX_BUNDLE_FILES})"
+        )));
+    }
+
+    let mut total_bytes: usize = 0;
+    let mut validated_files: Vec<(PathBuf, &[u8])> = Vec::with_capacity(req.files.len());
+    let mut has_skill_md = false;
+    let mut seen_rel = HashSet::new();
+    for item in &req.files {
+        let rel = validate_bundle_rel_path(&item.rel_path)?;
+        let key = rel.to_string_lossy().to_ascii_lowercase();
+        if !seen_rel.insert(key.clone()) {
+            return Err(WpError::Validation(format!(
+                "duplicate file in skill bundle: '{}'",
+                item.rel_path
+            )));
+        }
+        if key == "skill.md" {
+            has_skill_md = true;
+        }
+        total_bytes = total_bytes.saturating_add(item.content.len());
+        if total_bytes > MAX_BUNDLE_BYTES {
+            return Err(WpError::Validation(
+                "skill bundle exceeds 5 MiB size limit".to_string(),
+            ));
+        }
+        validated_files.push((rel, item.content.as_slice()));
+    }
+    if !has_skill_md {
+        return Err(WpError::Validation(
+            "skill bundle is missing SKILL.md".to_string(),
+        ));
+    }
+
+    let normalized_clients: Vec<String> = req
+        .target_clients
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let normalized_projects: Vec<String> = req
+        .target_project_ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let adapters =
+        crate::client_registry::resolve_all_client_adapters(Some(conn), data_root, roots);
+
+    let mut targets: Vec<(ClientSource, PathBuf)> = Vec::new();
+    let mut seen_target_keys: HashSet<String> = HashSet::new();
+    let mut push_target = |cs: ClientSource, dir: PathBuf| {
+        let key = normalize_path_key(&strip_verbatim_prefix(&dir));
+        if seen_target_keys.insert(key) {
+            targets.push((cs, dir));
+        }
+    };
+
+    let scope = if normalized_projects.is_empty() {
+        "global".to_string()
+    } else {
+        "project".to_string()
+    };
+
+    if normalized_projects.is_empty() {
+        if normalized_clients.is_empty() {
+            // Default rule: shared ~/.agents/skills/<slug> + all detected global & custom clients with skills_dir
+            if let Some(ref agents_dir) = roots.agents_skills_dir {
+                push_target(ClientSource::Codex, agents_dir.join(&clean_slug));
+            } else if !roots.use_system_defaults {
+                push_target(
+                    ClientSource::Codex,
+                    data_root
+                        .join("isolated_clients")
+                        .join(".agents")
+                        .join("skills")
+                        .join(&clean_slug),
+                );
+            }
+            for adapter in &adapters {
+                if !adapter.detected && !adapter.is_custom {
+                    continue;
+                }
+                if let Some(ref sdir) = adapter.skills_dir {
+                    let cs = ClientSource::from_db_str(&adapter.id).unwrap_or(ClientSource::Manual);
+                    push_target(cs, sdir.join(&clean_slug));
+                }
+            }
+        } else {
+            for cid in &normalized_clients {
+                let cs = ClientSource::from_db_str(cid).unwrap_or(ClientSource::Manual);
+                if let Some(adapter) = adapters.iter().find(|a| a.id.eq_ignore_ascii_case(cid)) {
+                    if let Some(ref sdir) = adapter.skills_dir {
+                        push_target(cs, sdir.join(&clean_slug));
+                        continue;
+                    }
+                }
+                if is_primary_client(cs) {
+                    let dir = effective_client_user_skills_dir(data_root, roots, cs)?;
+                    push_target(cs, dir.join(&clean_slug));
+                } else {
+                    return Err(WpError::Validation(format!(
+                        "client '{cid}' has no skills_dir configured"
+                    )));
+                }
+            }
+        }
+    } else {
+        for pid in &normalized_projects {
+            let local_path_opt: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT local_path FROM projects WHERE id = ?1 OR slug = ?1",
+                    [pid],
+                    |r| r.get(0),
+                )
+                .ok();
+            let Some(Some(lp)) = local_path_opt else {
+                return Err(WpError::Validation(format!(
+                    "project '{pid}' has no local workspace path on disk"
+                )));
+            };
+            let proj_root = PathBuf::from(lp.trim());
+            if !proj_root.is_dir() {
+                return Err(WpError::Validation(format!(
+                    "project directory does not exist: '{}'",
+                    proj_root.display()
+                )));
+            }
+            push_target(
+                ClientSource::Manual,
+                proj_root.join(".agents").join("skills").join(&clean_slug),
+            );
+            for cid in &normalized_clients {
+                let cs = ClientSource::from_db_str(cid).unwrap_or(ClientSource::Manual);
+                let subrel = crate::client_registry::project_skills_subdir_for_client(cid);
+                push_target(cs, proj_root.join(subrel).join(&clean_slug));
+            }
+        }
+    }
+
+    if targets.is_empty() {
+        return Err(WpError::Validation(
+            "no valid target skill directories resolved".to_string(),
+        ));
+    }
+
+    // Security check: refuse writing through symlinks/reparse points
+    for (_, dir) in &targets {
+        if let Some(parent) = dir.parent() {
+            if std::fs::symlink_metadata(parent).is_ok_and(|m| is_reparse_or_symlink(&m)) {
+                return Err(WpError::PathSafety(format!(
+                    "target skills parent is a symlink: '{}'",
+                    parent.display()
+                )));
+            }
+        }
+        if std::fs::symlink_metadata(dir).is_ok_and(|m| is_reparse_or_symlink(&m)) {
+            return Err(WpError::PathSafety(format!(
+                "target skill directory is a symlink: '{}'",
+                dir.display()
+            )));
+        }
+    }
+
+    let backup_path = backup_skill_dirs(data_root, &clean_slug, "install", &targets)?;
+
+    let now = Utc::now().to_rfc3339();
+    let provenance = serde_json::json!({
+        "slug": clean_slug,
+        "source_label": req.source_label,
+        "source_repo": req.source_repo,
+        "source_url": req.source_url,
+        "installed_at": now,
+    });
+    let provenance_bytes = serde_json::to_vec_pretty(&provenance).unwrap_or_default();
+
+    let mut written_paths = Vec::with_capacity(targets.len());
+    for (_, dir) in &targets {
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        std::fs::create_dir_all(dir)?;
+        for (rel, content) in &validated_files {
+            let dst = dir.join(rel);
+            if let Some(parent) = dst.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&dst, content)?;
+        }
+        if !provenance_bytes.is_empty() {
+            let _ = std::fs::write(dir.join(".skill-source.json"), &provenance_bytes);
+        }
+        written_paths.push(strip_verbatim_prefix(dir));
+    }
+
+    Ok(InstallSkillBundleResponse {
+        slug: clean_slug,
+        scope,
+        target_clients: normalized_clients,
+        target_project_ids: normalized_projects,
+        written_paths,
+        backup_path,
+    })
+}
+
 fn resolve_upsert_target_dir(
     data_root: &Path,
     roots: &ResolvedClientRoots,
@@ -2917,6 +3300,7 @@ mod tests {
         std::fs::create_dir_all(&agents_skills).unwrap();
         std::fs::create_dir_all(codex_home.join("skills")).unwrap();
         std::fs::create_dir_all(claude_home.join("skills")).unwrap();
+        std::fs::write(claude_home.join("settings.json"), "{}").unwrap();
         std::fs::create_dir_all(gemini_root.join("config").join("skills")).unwrap();
 
         // 1. Lockfile-backed skill in ~/.agents/skills + ~/.agents/.skill-lock.json (schema v3)
@@ -3142,5 +3526,132 @@ mod tests {
 
         let backups_after = list_skill_backups(&data_root, "demo-restore").unwrap();
         assert_eq!(backups_after.len(), 2);
+    }
+
+    #[test]
+    fn install_skill_bundle_supports_default_global_project_targeting_security_and_backup() {
+        use crate::dto::workbench::InstallSkillFileInput;
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let clients = tmp.path().join("clients");
+        let agents_skills = clients.join(".agents").join("skills");
+        let codex_home = clients.join(".codex");
+        let claude_home = clients.join(".claude");
+        std::fs::create_dir_all(&agents_skills).unwrap();
+        std::fs::create_dir_all(codex_home.join("skills")).unwrap();
+        std::fs::create_dir_all(claude_home.join("skills")).unwrap();
+        std::fs::write(claude_home.join("settings.json"), "{}").unwrap();
+
+        let roots = ResolvedClientRoots {
+            use_system_defaults: false,
+            agents_skills_dir: Some(agents_skills.clone()),
+            codex_home: Some(codex_home.clone()),
+            claude_home: Some(claude_home.clone()),
+            ..Default::default()
+        };
+        let conn = crate::db::open_connection(&data_root.join("hub.db")).unwrap();
+
+        // 1. Path traversal must be rejected before touching disk
+        let bad = install_skill_bundle(
+            &conn,
+            &data_root,
+            &roots,
+            InstallSkillBundleRequest {
+                slug: "bad-skill".to_string(),
+                files: vec![InstallSkillFileInput {
+                    rel_path: "../SKILL.md".to_string(),
+                    content: b"bad".to_vec(),
+                }],
+                ..Default::default()
+            },
+        );
+        assert!(bad.is_err());
+
+        // 2. Empty clients & projects defaults to global shared + detected clients
+        let res_global = install_skill_bundle(
+            &conn,
+            &data_root,
+            &roots,
+            InstallSkillBundleRequest {
+                slug: "web-design-helper".to_string(),
+                source_label: "vercel-labs/agent-skills".to_string(),
+                files: vec![InstallSkillFileInput {
+                    rel_path: "SKILL.md".to_string(),
+                    content: b"---\nname: web-design-helper\ndescription: v1\n---\n# Body\n"
+                        .to_vec(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res_global.scope, "global");
+        assert!(agents_skills.join("web-design-helper/SKILL.md").is_file());
+        assert!(codex_home
+            .join("skills/web-design-helper/SKILL.md")
+            .is_file());
+        assert!(claude_home
+            .join("skills/web-design-helper/SKILL.md")
+            .is_file());
+
+        // 3. Re-installing creates a backup snapshot
+        let res_update = install_skill_bundle(
+            &conn,
+            &data_root,
+            &roots,
+            InstallSkillBundleRequest {
+                slug: "web-design-helper".to_string(),
+                target_clients: vec!["codex".to_string()],
+                files: vec![InstallSkillFileInput {
+                    rel_path: "SKILL.md".to_string(),
+                    content: b"---\nname: web-design-helper\ndescription: v2\n---\n# Updated\n"
+                        .to_vec(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(res_update.backup_path.is_some());
+
+        // 4. Targeting a project writes to project `.agents/skills` and client subdir
+        let proj_dir = tmp.path().join("my-project");
+        std::fs::create_dir_all(&proj_dir).unwrap();
+        let proj = crate::projects::create_project(
+            &conn,
+            &data_root,
+            7,
+            crate::dto::projects::CreateProjectRequest {
+                name: "my-project".to_string(),
+                slug: None,
+                description: None,
+                status: Some(crate::dto::common::ProjectStatus::InProgress),
+                next_action: None,
+                local_path: Some(proj_dir.to_string_lossy().into_owned()),
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+        let res_proj = install_skill_bundle(
+            &conn,
+            &data_root,
+            &roots,
+            InstallSkillBundleRequest {
+                slug: "web-design-helper".to_string(),
+                target_clients: vec!["claude".to_string()],
+                target_project_ids: vec![proj.id],
+                files: vec![InstallSkillFileInput {
+                    rel_path: "SKILL.md".to_string(),
+                    content: b"# Project Skill\n".to_vec(),
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(res_proj.scope, "project");
+        assert!(proj_dir
+            .join(".agents/skills/web-design-helper/SKILL.md")
+            .is_file());
+        assert!(proj_dir
+            .join(".claude/skills/web-design-helper/SKILL.md")
+            .is_file());
     }
 }

@@ -273,6 +273,24 @@ pub fn import_discovered_projects(
     let mut seen_in_req: HashSet<String> = HashSet::new();
     let now_rfc3339 = Utc::now().to_rfc3339();
 
+    // Load active remote-only projects (local_path IS NULL, github_repo IS NOT NULL) once.
+    // When empty, local discovery incurs zero extra git remote checks.
+    let mut remote_only_by_repo: HashMap<String, String> = HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, github_repo
+             FROM projects
+             WHERE local_path IS NULL
+               AND github_repo IS NOT NULL
+               AND TRIM(github_repo) != ''
+               AND status != 'archived'",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        for row in rows.flatten() {
+            remote_only_by_repo.insert(row.1.trim().to_ascii_lowercase(), row.0);
+        }
+    }
+
     for item in candidates {
         let cleaned_path = clean_display_path(&item.root_path);
         if cleaned_path.is_empty() {
@@ -309,6 +327,82 @@ pub fn import_discovered_projects(
         let final_path = discovered
             .map(|d| d.dto.root_path.clone())
             .unwrap_or_else(|| cleaned_path.clone());
+
+        // If a remote-only project already tracks this repo's GitHub origin, merge local_path onto it
+        // instead of creating a duplicate project.
+        let matched_remote_id = if !remote_only_by_repo.is_empty() {
+            crate::github::inspect_local_github_origin(&final_path)
+                .and_then(|slug| remote_only_by_repo.remove(&slug.to_ascii_lowercase()))
+        } else {
+            None
+        };
+
+        if let Some(existing_id) = matched_remote_id {
+            let _ = conn.execute(
+                "UPDATE projects
+                 SET local_path = ?1,
+                     canonical_path = ?2,
+                     updated_at = ?3
+                 WHERE id = ?4",
+                params![final_path, canon, now_rfc3339, existing_id],
+            );
+            if let Some(disc) = discovered {
+                let primary_client = disc.dto.sources.first().map(|c| c.as_str());
+                let last_activity = disc
+                    .dto
+                    .last_active_at
+                    .as_deref()
+                    .filter(|ts| DateTime::parse_from_rfc3339(ts).is_ok());
+                if primary_client.is_some() || last_activity.is_some() {
+                    let _ = conn.execute(
+                        "UPDATE projects
+                         SET latest_client_source = COALESCE(?1, latest_client_source),
+                             last_activity_at = COALESCE(?2, last_activity_at)
+                         WHERE id = ?3",
+                        params![primary_client, last_activity, existing_id],
+                    );
+                }
+                let clients_json =
+                    serde_json::to_string(&disc.dto.sources).unwrap_or_else(|_| "[]".into());
+                let daily_json =
+                    serde_json::to_string(&disc.daily_counts).unwrap_or_else(|_| "{}".into());
+                let daily_client_json = serde_json::to_string(&disc.daily_client_counts)
+                    .unwrap_or_else(|_| "{}".into());
+                let titles_json =
+                    serde_json::to_string(&disc.dto.recent_titles).unwrap_or_else(|_| "[]".into());
+                let client_counts_json = serde_json::to_string(&disc.client_session_counts)
+                    .unwrap_or_else(|_| "{}".into());
+                let _ = conn.execute(
+                    "INSERT INTO project_discovery_meta (
+                        project_id, session_count, client_sources_json,
+                        daily_sessions_json, recent_titles_json, updated_at,
+                        client_session_counts_json, daily_client_sessions_json
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT(project_id) DO UPDATE SET
+                        session_count = excluded.session_count,
+                        client_sources_json = excluded.client_sources_json,
+                        daily_sessions_json = excluded.daily_sessions_json,
+                        recent_titles_json = excluded.recent_titles_json,
+                        updated_at = excluded.updated_at,
+                        client_session_counts_json = excluded.client_session_counts_json,
+                        daily_client_sessions_json = excluded.daily_client_sessions_json",
+                    params![
+                        existing_id,
+                        disc.dto.session_count,
+                        clients_json,
+                        daily_json,
+                        titles_json,
+                        now_rfc3339,
+                        client_counts_json,
+                        daily_client_json,
+                    ],
+                );
+            }
+            if let Ok(merged) = get_project_by_id(conn, stale_threshold_days, &existing_id) {
+                imported.push(merged);
+            }
+            continue;
+        }
 
         let raw_name = item
             .name
@@ -481,8 +575,16 @@ impl Drop for ScopedDiscoveryPathCache {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn collect_live_14d_client_chats(
     roots: &ResolvedClientRoots,
+) -> BTreeMap<String, BTreeMap<ClientSource, i64>> {
+    collect_live_14d_client_chats_with_custom(roots, &[])
+}
+
+pub(crate) fn collect_live_14d_client_chats_with_custom(
+    roots: &ResolvedClientRoots,
+    custom_clients: &[crate::dto::workflows::CustomClientEntry],
 ) -> BTreeMap<String, BTreeMap<ClientSource, i64>> {
     let _cache_guard = ScopedDiscoveryPathCache::enter();
     let now = Utc::now();
@@ -490,10 +592,10 @@ pub(crate) fn collect_live_14d_client_chats(
     let filter_temp_subdirs = roots.use_system_defaults;
     let mut acc_map: HashMap<String, ProjectAccum> = HashMap::new();
 
-    let _ = scan_antigravity(roots, filter_temp_subdirs, &mut acc_map);
+    let _ = scan_antigravity(roots, custom_clients, filter_temp_subdirs, &mut acc_map);
     let _ = scan_codex(roots, filter_temp_subdirs, &mut acc_map);
     let _ = scan_claude(roots, filter_temp_subdirs, &mut acc_map);
-    let _ = scan_t3(roots, filter_temp_subdirs, &mut acc_map);
+    let _ = scan_t3(roots, custom_clients, filter_temp_subdirs, &mut acc_map);
 
     let mut totals: BTreeMap<String, BTreeMap<ClientSource, i64>> = BTreeMap::new();
     for acc in acc_map.into_values() {
@@ -531,7 +633,9 @@ fn discover_internal(
     let filter_temp_subdirs = roots.use_system_defaults;
     let mut acc_map: HashMap<String, ProjectAccum> = HashMap::new();
 
-    let ag_available = scan_antigravity(roots, filter_temp_subdirs, &mut acc_map);
+    let custom_clients = crate::workflows::list_custom_clients(conn).unwrap_or_default();
+
+    let ag_available = scan_antigravity(roots, &custom_clients, filter_temp_subdirs, &mut acc_map);
     let codex_available = scan_codex(roots, filter_temp_subdirs, &mut acc_map);
     let cindy_available = if include_legacy {
         scan_cindy_all(roots, filter_temp_subdirs, &mut acc_map)
@@ -539,7 +643,7 @@ fn discover_internal(
         false
     };
     let claude_available = scan_claude(roots, filter_temp_subdirs, &mut acc_map);
-    let t3_available = scan_t3(roots, filter_temp_subdirs, &mut acc_map);
+    let t3_available = scan_t3(roots, &custom_clients, filter_temp_subdirs, &mut acc_map);
 
     let tracked_map = load_tracked_projects(conn)?;
     let day_keys_7d = last_n_day_keys(now, 7);
@@ -869,6 +973,7 @@ fn record_session(
 
 fn scan_antigravity(
     roots: &ResolvedClientRoots,
+    custom_clients: &[crate::dto::workflows::CustomClientEntry],
     filter_temp_subdirs: bool,
     acc_map: &mut HashMap<String, ProjectAccum>,
 ) -> bool {
@@ -934,7 +1039,14 @@ fn scan_antigravity(
         }
     }
 
+    let mut ag_dirs: Vec<PathBuf> = Vec::new();
     if let Some(ref ag_root) = roots.antigravity_root {
+        ag_dirs.push(ag_root.clone());
+    }
+    for extra in crate::client_registry::resolve_antigravity_extra_roots(roots, custom_clients) {
+        ag_dirs.push(extra);
+    }
+    for ag_root in ag_dirs {
         if ag_root.is_dir() {
             available = true;
             let db_path = ag_root.join("conversation_summaries.db");
@@ -1972,51 +2084,92 @@ fn scan_claude(
 
 fn scan_t3(
     roots: &ResolvedClientRoots,
+    custom_clients: &[crate::dto::workflows::CustomClientEntry],
     filter_temp_subdirs: bool,
     acc_map: &mut HashMap<String, ProjectAccum>,
 ) -> bool {
-    let Some(ref t3_dir) = roots.t3_export_dir else {
-        return false;
-    };
-    if !t3_dir.is_dir() {
-        return false;
-    }
-    let sessions_dir = t3_dir.join("sessions");
-    if sessions_dir.is_dir() {
-        for entry in WalkDir::new(&sessions_dir)
-            .max_depth(3)
-            .follow_links(false)
-            .into_iter()
-            .flatten()
-        {
-            if !entry.file_type().is_file() {
+    let mut available = false;
+
+    // 1. Scan modern T3 Code SQLite stores (e.g. ~/.t3/userdata/statev2.sqlite)
+    let ud_candidates =
+        crate::client_registry::resolve_t3_userdata_dirs(Path::new(""), roots, custom_clients);
+    for ud in &ud_candidates {
+        if !ud.is_dir() {
+            continue;
+        }
+        for db_name in ["statev2.sqlite", "state.sqlite"] {
+            let db_path = ud.join(db_name);
+            if !db_path.is_file() {
                 continue;
             }
-            let path = entry.path();
-            let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if !fname.ends_with(".jsonl") {
-                continue;
-            }
-            if let Some(probe) = probe_codex_jsonl_file(path).or_else(|| probe_claude_jsonl(path)) {
-                let ts_dt = probe
-                    .timestamp
-                    .or_else(|| parse_rollout_filename_timestamp(fname))
-                    .or_else(|| file_mtime_utc(path));
-                record_session(
-                    acc_map,
-                    &probe.cwd,
-                    ClientSource::T3,
-                    &probe.session_id,
-                    probe.title.as_deref(),
-                    ts_dt,
-                    filter_temp_subdirs,
-                );
+            available = true;
+            if let Ok(threads) =
+                crate::client_registry::read_t3_threads_from_sqlite(&db_path, false)
+            {
+                for th in threads {
+                    if let Some(ref ws) = th.workspace_path {
+                        let ts_dt = parse_flexible_timestamp(&th.updated_at)
+                            .or_else(|| parse_flexible_timestamp(&th.created_at));
+                        record_session(
+                            acc_map,
+                            ws,
+                            ClientSource::T3,
+                            &th.thread_id,
+                            Some(&th.title),
+                            ts_dt,
+                            filter_temp_subdirs,
+                        );
+                    }
+                }
             }
         }
     }
-    true
+
+    // 2. Legacy / explicit t3_export_dir/sessions/*.jsonl support
+    if let Some(ref t3_dir) = roots.t3_export_dir {
+        if t3_dir.is_dir() {
+            available = true;
+            let sessions_dir = t3_dir.join("sessions");
+            if sessions_dir.is_dir() {
+                for entry in WalkDir::new(&sessions_dir)
+                    .max_depth(3)
+                    .follow_links(false)
+                    .into_iter()
+                    .flatten()
+                {
+                    if !entry.file_type().is_file() {
+                        continue;
+                    }
+                    let path = entry.path();
+                    let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if !fname.ends_with(".jsonl") {
+                        continue;
+                    }
+                    if let Some(probe) =
+                        probe_codex_jsonl_file(path).or_else(|| probe_claude_jsonl(path))
+                    {
+                        let ts_dt = probe
+                            .timestamp
+                            .or_else(|| parse_rollout_filename_timestamp(fname))
+                            .or_else(|| file_mtime_utc(path));
+                        record_session(
+                            acc_map,
+                            &probe.cwd,
+                            ClientSource::T3,
+                            &probe.session_id,
+                            probe.title.as_deref(),
+                            ts_dt,
+                            filter_temp_subdirs,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    available
 }
 
 fn probe_claude_jsonl(path: &Path) -> Option<SessionProbe> {

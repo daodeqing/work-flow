@@ -2373,6 +2373,7 @@ fn f17_readonly_session_indexer_all_clients_search_and_sha256_invariance() {
         cindy_homes: vec![cindy_home],
         antigravity_root: Some(ag_root),
         claude_root: Some(claude_root),
+        ..SessionSourceRoots::isolated_empty()
     };
 
     let idx1 = core
@@ -4897,6 +4898,7 @@ fn m2_sessions_migration_0008_stale_cache_refresh_and_antigravity_uuid_fallback(
         cindy_homes: vec![],
         antigravity_root: Some(ag_root),
         claude_root: None,
+        ..SessionSourceRoots::isolated_empty()
     };
 
     let idx1 = core
@@ -5117,6 +5119,7 @@ fn m2_sessions_full_detail_beyond_64kb_zst_and_zip_export() {
         cindy_homes: vec![],
         antigravity_root: Some(ag_root),
         claude_root: Some(claude_root),
+        ..SessionSourceRoots::isolated_empty()
     };
     let idx = core
         .index_sessions_with_roots(&roots, IndexSessionsRequest::default())
@@ -5304,6 +5307,7 @@ fn m2_r2_search_beyond_512kb_v2_reindex_and_rollout_event_msg_developer_zip_dots
         cindy_homes: vec![],
         antigravity_root: None,
         claude_root: None,
+        ..SessionSourceRoots::isolated_empty()
     };
 
     let idx1 = core
@@ -5615,6 +5619,7 @@ fn tier5_session_edge_cases_agents_prose_missing_source_count_and_cindy_search()
         cindy_homes: vec![cindy_home],
         antigravity_root: None,
         claude_root: None,
+        ..SessionSourceRoots::isolated_empty()
     };
     let idx = core
         .index_sessions_with_roots(&roots, IndexSessionsRequest::default())
@@ -5700,6 +5705,7 @@ fn work_flow_sessions_mtime_size_fast_path_and_modification_reindex() {
         cindy_homes: Vec::new(),
         antigravity_root: None,
         claude_root: None,
+        ..SessionSourceRoots::isolated_empty()
     };
 
     let first = core
