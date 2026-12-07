@@ -13,6 +13,8 @@
     "one": "%1 repo",
     "other": "%1 repos"
   },
+  "client.expandExtra": "+ %1 more",
+  "client.collapseExtra": "Collapse extra",
   "badge.issue": "Issue %1",
   "badge.pr": "PR %1",
   "project.chats14d": {
@@ -101,5 +103,16 @@
   "overlay.ideaHint": "Tab cycle · Enter save · Esc close",
   "overlay.searchPlaceholder": "Filter projects... (Enter terminal, Ctrl+Enter WebApp, Esc close)",
   "overlay.offline": "wp-hub offline (%1)",
-  "overlay.saveFailed": "Save failed (HTTP %1)"
+  "overlay.saveFailed": "Save failed (HTTP %1)",
+  "ideas.title": "Pending Ideas (%1)",
+  "ideas.backToFlow": "Back to Flow",
+  "ideas.openInWeb": "Open WebApp",
+  "ideas.loading": "Loading ideas...",
+  "ideas.empty": "No pending ideas yet. Capture one below and press Enter.",
+  "ideas.unbound": "Unbound idea",
+  "ideas.incubate": "Incubate",
+  "ideas.archive": "Archive",
+  "ideas.incubated": "Idea incubated into a project",
+  "ideas.archived": "Idea archived",
+  "ideas.actionFailed": "Action failed (%1)"
 }

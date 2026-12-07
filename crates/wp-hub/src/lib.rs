@@ -6,6 +6,7 @@ pub mod github_client;
 pub mod mcp_probe;
 pub mod relay_client;
 pub mod routes;
+pub mod skill_installer;
 pub mod state;
 pub mod static_files;
 pub mod sys;

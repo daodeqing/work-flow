@@ -308,6 +308,18 @@ export interface DailyClientChatPoint {
   total: number;
 }
 
+export interface DynamicClientActivityDto {
+  client_id: string;
+  display_name: string;
+  sessions: number;
+  handoffs: number;
+  total: number;
+  project_count: number;
+  detected: boolean;
+  is_custom: boolean;
+  color_hint: string;
+}
+
 export interface GlobalAnalyticsDto {
   window_days: number;
   total_projects: number;
@@ -320,6 +332,7 @@ export interface GlobalAnalyticsDto {
   client_activity: ClientActivityCount[];
   client_activity_14d?: ClientActivityCount[];
   daily_client_chats?: DailyClientChatPoint[];
+  dynamic_client_activity_14d?: DynamicClientActivityDto[];
 }
 
 export interface HandoffCapsuleDto {
@@ -619,6 +632,58 @@ export interface SyncInstructionsResponse {
   backup_paths: string[];
 }
 
+export interface ProjectAgentFileDto {
+  project_id: string;
+  project_name: string;
+  project_slug: string;
+  relative_path: string;
+  file_path: string;
+  file_name: string;
+  kind: 'agents' | 'claude' | 'gemini' | string;
+  exists: boolean;
+  content: string;
+  char_count: number;
+  line_count: number;
+  byte_count: number;
+  estimated_tokens: number;
+  warnings: string[];
+  updated_at: string | null;
+}
+
+export interface ProjectAgentGroupDto {
+  project_id: string;
+  project_name: string;
+  project_slug: string;
+  local_path: string | null;
+  github_repo: string | null;
+  exists_on_disk: boolean;
+  files: ProjectAgentFileDto[];
+}
+
+export interface ProjectAgentsOverviewResponse {
+  projects: ProjectAgentGroupDto[];
+  total_files: number;
+  total_tokens: number;
+}
+
+export interface UpdateProjectAgentFileRequest {
+  project_id: string;
+  relative_path: string;
+  content: string;
+}
+
+export interface DeleteProjectAgentFileRequest {
+  project_id: string;
+  relative_path: string;
+}
+
+export interface DeleteProjectAgentFileResponse {
+  project_id: string;
+  relative_path: string;
+  deleted_path: string;
+  backup_path: string | null;
+}
+
 export interface GlobalRulesDto {
   content: string;
   updated_at: string | null;
@@ -744,6 +809,7 @@ export interface AppSettingsDto {
   decisions_model?: string | null;
   decisions_api_key_configured?: boolean;
   decisions_api_key_masked?: string | null;
+  decisions_daily_limit?: number | null;
 }
 
 export interface UpdateSettingsRequest {
@@ -754,6 +820,7 @@ export interface UpdateSettingsRequest {
   decisions_api_url?: string;
   decisions_model?: string;
   decisions_api_key?: string;
+  decisions_daily_limit?: number;
 }
 
 export interface TestDecisionsRequest {
@@ -768,7 +835,130 @@ export interface TestDecisionsResponse {
   model: string;
   latency_ms: number;
   noul_score: number | null;
+  prompt_tokens?: number | null;
+  total_tokens?: number | null;
+  upstream_limit?: number | null;
+  upstream_remaining?: number | null;
+  upstream_reset?: string | null;
   error: string | null;
+}
+
+export interface DecisionsFeatureUsageDto {
+  feature: string;
+  requests: number;
+  success_requests: number;
+  tokens: number;
+}
+
+export interface DecisionsUsageSummaryDto {
+  key_configured: boolean;
+  key_fingerprint: string;
+  daily_limit: number | null;
+  today_requests: number;
+  estimated_remaining_today: number | null;
+  last_7d_requests: number;
+  last_30d_requests: number;
+  total_requests: number;
+  today_tokens: number;
+  total_tokens: number;
+  today_rate_limited: number;
+  last_call_at?: string | null;
+  last_status_code?: number | null;
+  upstream_limit?: number | null;
+  upstream_remaining?: number | null;
+  upstream_reset?: string | null;
+  by_feature: DecisionsFeatureUsageDto[];
+}
+
+export interface ClientDiagnosticWarningDto {
+  clientId: string;
+  clientName: string;
+  code: string;
+  severity: 'error' | 'warn' | 'info' | string;
+  title: string;
+  detail: string;
+  inspectedPaths: string[];
+  dismissed: boolean;
+  suggestedAction: string;
+}
+
+export interface ClientDiagnosticAdapterDto {
+  clientId: string;
+  name: string;
+  isPrimary: boolean;
+  isCustom: boolean;
+  hasOverride: boolean;
+  detected: boolean;
+  supportsLocalSessions: boolean;
+  scannedSessions: number;
+  colorHint: string;
+  ruleFilePath: string | null;
+  skillsDir: string | null;
+  sessionsDir: string | null;
+  mcpConfigPath: string | null;
+  cliCommand: string | null;
+  inspectedPaths: string[];
+  pathExists: boolean;
+}
+
+export interface ClientDiagnosticsOverviewDto {
+  clients: ClientDiagnosticAdapterDto[];
+  warnings: ClientDiagnosticWarningDto[];
+  activeWarningCount: number;
+  dismissedWarningCount: number;
+}
+
+export interface SkillSearchItemDto {
+  id: string;
+  name: string;
+  owner_repo: string;
+  description: string;
+  stars: number;
+  url: string;
+  install_source: string;
+  curated: boolean;
+}
+
+export interface SkillSearchResponseDto {
+  query: string;
+  items: SkillSearchItemDto[];
+  from_cache_or_curated: boolean;
+}
+
+export interface SkillInstallCandidateDto {
+  slug: string;
+  name: string;
+  description: string;
+  rel_dir: string;
+  file_count: number;
+  total_bytes: number;
+  file_paths: string[];
+  skill_md_preview: string;
+}
+
+export interface PreviewSkillInstallResponse {
+  source_type: string;
+  source_label: string;
+  source_repo: string | null;
+  source_url: string | null;
+  recommended_slug: string | null;
+  skills: SkillInstallCandidateDto[];
+}
+
+export interface ExecuteSkillInstallRequest {
+  source: string;
+  skill_slug?: string;
+  target_clients: string[];
+  target_project_ids: string[];
+}
+
+export interface InstallSkillBundleResponse {
+  slug: string;
+  scope: 'global' | 'project' | string;
+  target_clients: string[];
+  target_project_ids: string[];
+  written_paths: string[];
+  backup_path: string | null;
 }
 
 export interface WatcherStatusDto {
@@ -1212,6 +1402,28 @@ export interface GitHubAutoMatchResponse {
   total_repos: number;
 }
 
+export interface ImportGitHubRepoItem {
+  full_name: string;
+  name?: string | null;
+  status?: ProjectStatus;
+  description?: string | null;
+}
+
+export interface ImportGitHubReposRequest {
+  items: ImportGitHubRepoItem[];
+}
+
+export interface ImportGitHubRepoErrorDto {
+  full_name: string;
+  message: string;
+}
+
+export interface ImportGitHubReposResponse {
+  imported: ProjectDto[];
+  skipped: string[];
+  errors: ImportGitHubRepoErrorDto[];
+}
+
 export interface ProjectProgressSummaryDto {
   project_id: string;
   source: string;
@@ -1229,6 +1441,7 @@ export interface ProjectProgressSummaryDto {
   github_repo?: string | null;
   open_prs_count?: number;
   open_issues_count?: number;
+  github_stars?: number | null;
   ci_conclusion?: string | null;
 }
 

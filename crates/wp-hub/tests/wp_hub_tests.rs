@@ -5576,6 +5576,7 @@ async fn workflow_sync_http_rollback_roundtrip_409_and_404() {
         rule_format: Some("dedicated_file".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
 

@@ -37,7 +37,7 @@ fn extract_rule_bullets(content: &str) -> Vec<String> {
         .collect()
 }
 
-fn contains_secret_like_token(text: &str) -> bool {
+pub(crate) fn contains_secret_like_token(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     if lower.contains("begin rsa private")
         || lower.contains("begin openssh private")

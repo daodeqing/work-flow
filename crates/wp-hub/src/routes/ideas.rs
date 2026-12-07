@@ -84,11 +84,14 @@ pub async fn auto_match_idea_project_detailed(
     }
     let valid_ids: std::collections::HashSet<String> =
         candidates.iter().map(|(id, _, _)| id.clone()).collect();
-    match state
+    let (outcome_res, rec_opt) = state
         .decisions_client
-        .choose_project_for_idea(&url, &model, &api_key, &sanitized, &candidates)
-        .await
-    {
+        .choose_project_for_idea_tracked(&url, &model, &api_key, &sanitized, &candidates)
+        .await;
+    if let Some(rec) = rec_opt {
+        crate::decisions_client::record_usage(state, rec).await;
+    }
+    match outcome_res {
         Ok(Some((chosen_id, prob))) if prob >= 0.50 && valid_ids.contains(&chosen_id) => {
             IdeaAutoMatchOutcome::Matched(chosen_id)
         }

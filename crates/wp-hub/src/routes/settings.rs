@@ -1,13 +1,20 @@
 use axum::extract::State;
 use axum::Json;
+use wp_core::client_registry::{ClientDiagnosticsOverviewDto, DismissClientDiagnosticRequest};
 use wp_core::dto::common::HubEvent;
 use wp_core::dto::relay::{
-    AppSettingsDto, RelaySyncResultDto, TestDecisionsRequest, TestDecisionsResponse,
-    UpdateSettingsRequest,
+    AppSettingsDto, DecisionsUsageSummaryDto, RelaySyncResultDto, TestDecisionsRequest,
+    TestDecisionsResponse, UpdateSettingsRequest,
 };
 
 use crate::error::{ApiError, AppJson, OptionalJson};
 use crate::state::AppState;
+
+#[derive(Debug, Clone, serde::Deserialize, Default)]
+pub struct ResetDecisionsUsageRequest {
+    #[serde(default)]
+    pub current_key_only: Option<bool>,
+}
 
 pub async fn get_settings(State(state): State<AppState>) -> Result<Json<AppSettingsDto>, ApiError> {
     let settings = state.run_core(|core| core.get_settings()).await?;
@@ -70,15 +77,77 @@ pub async fn test_decisions_connection(
             model,
             latency_ms: 0,
             noul_score: None,
+            prompt_tokens: None,
+            total_tokens: None,
+            upstream_limit: None,
+            upstream_remaining: None,
+            upstream_reset: None,
             error: Some("Decisions API key is not configured".to_string()),
         }));
     };
 
-    let resp = state
+    let (resp, rec) = state
         .decisions_client
-        .test_connection(&api_url, &model, &key)
+        .test_connection_tracked(&api_url, &model, &key)
         .await;
+    crate::decisions_client::record_usage(&state, rec).await;
     Ok(Json(resp))
+}
+
+pub async fn get_decisions_usage(
+    State(state): State<AppState>,
+) -> Result<Json<DecisionsUsageSummaryDto>, ApiError> {
+    let summary = state
+        .run_core(|core| core.get_decisions_usage_summary())
+        .await?;
+    Ok(Json(summary))
+}
+
+pub async fn reset_decisions_usage(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<ResetDecisionsUsageRequest>,
+) -> Result<Json<DecisionsUsageSummaryDto>, ApiError> {
+    let current_only = req.current_key_only.unwrap_or(true);
+    let summary = state
+        .run_core(move |core| {
+            let _ = core.reset_decisions_usage(current_only)?;
+            core.get_decisions_usage_summary()
+        })
+        .await?;
+    Ok(Json(summary))
+}
+
+pub async fn get_client_diagnostics(
+    State(state): State<AppState>,
+) -> Result<Json<ClientDiagnosticsOverviewDto>, ApiError> {
+    let diag = state.run_core(|core| core.get_client_diagnostics()).await?;
+    Ok(Json(diag))
+}
+
+pub async fn dismiss_client_diagnostic(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<DismissClientDiagnosticRequest>,
+) -> Result<Json<ClientDiagnosticsOverviewDto>, ApiError> {
+    let diag = state
+        .run_core(move |core| {
+            core.dismiss_client_diagnostic(&req.client_id, &req.code)?;
+            core.get_client_diagnostics()
+        })
+        .await?;
+    Ok(Json(diag))
+}
+
+pub async fn restore_client_diagnostic(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<DismissClientDiagnosticRequest>,
+) -> Result<Json<ClientDiagnosticsOverviewDto>, ApiError> {
+    let diag = state
+        .run_core(move |core| {
+            core.restore_client_diagnostic(&req.client_id, &req.code)?;
+            core.get_client_diagnostics()
+        })
+        .await?;
+    Ok(Json(diag))
 }
 
 pub async fn execute_relay_sync(state: &AppState) -> Result<RelaySyncResultDto, ApiError> {

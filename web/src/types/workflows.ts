@@ -169,6 +169,9 @@ export interface CustomClientEntry {
   rule_format: CustomClientRuleFormat;
   mcp_config_path: string | null;
   mcp_config_format: CustomClientMcpFormat | null;
+  skills_dir?: string;
+  sessions_dir?: string;
+  override_builtin_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -183,6 +186,9 @@ export interface UpsertCustomClientRequest {
   rule_format?: CustomClientRuleFormat;
   mcp_config_path?: string;
   mcp_config_format?: CustomClientMcpFormat;
+  skills_dir?: string;
+  sessions_dir?: string;
+  override_builtin_id?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -219,7 +225,7 @@ export interface WorkflowDiscoveredModelDto {
 export interface WorkflowDiscoveredClientDto {
   clientId: string;
   name: string;
-  kind: 'ide_and_cli' | 'cli' | 'web_export' | 'custom' | 'api_provider' | 'local_file' | string;
+  kind: 'ide_and_cli' | 'cli' | 'web_export' | 'custom' | 'extended' | 'api_provider' | 'local_file' | string;
   installed: boolean;
   detected: boolean;
   binaryPath: string | null;
@@ -232,6 +238,12 @@ export interface WorkflowDiscoveredClientDto {
   mcpSyncSupported: boolean;
   removable: boolean;
   note: string | null;
+  skillsDir?: string | null;
+  sessionsDir?: string | null;
+  overrideBuiltinId?: string | null;
+  isCustom?: boolean;
+  supportsLocalSessions?: boolean;
+  pathExists?: boolean;
 }
 
 export interface WorkflowVerifyCheckDto {

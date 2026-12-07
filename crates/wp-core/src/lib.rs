@@ -6,11 +6,15 @@ pub mod analytics;
 #[cfg(feature = "full")]
 pub mod capsule;
 #[cfg(feature = "full")]
+pub mod client_registry;
+#[cfg(feature = "full")]
 pub mod config;
 #[cfg(feature = "full")]
 pub mod context;
 #[cfg(feature = "full")]
 pub mod db;
+#[cfg(feature = "full")]
+pub mod decisions_usage;
 #[cfg(feature = "full")]
 pub mod friction;
 #[cfg(feature = "full")]
@@ -96,6 +100,7 @@ mod core_facade {
     };
     use crate::dto::github::{
         GitHubAccountStatusDto, GitHubAutoMatchResponse, GitHubRepoItemDto, GitHubRepoSnapshotDto,
+        ImportGitHubReposRequest, ImportGitHubReposResponse,
     };
     use crate::dto::ideas::{
         CreateIdeaRequest, IdeaDto, IncubateIdeaRequest, IncubateIdeaResponse, ListIdeasQuery,
@@ -117,8 +122,8 @@ mod core_facade {
         UpdateProjectRequest,
     };
     use crate::dto::relay::{
-        AppSettingsDto, RelayIdeaDto, RelaySyncRequest, RelaySyncResponse, RelaySyncResultDto,
-        UpdateSettingsRequest,
+        AppSettingsDto, DecisionsCallRecordInput, DecisionsUsageSummaryDto, RelayIdeaDto,
+        RelaySyncRequest, RelaySyncResponse, RelaySyncResultDto, UpdateSettingsRequest,
     };
     use crate::dto::review::{
         ExportChangelogRequest, ExportChangelogResponse, HandoffCapsuleDto, OutputReviewCardDto,
@@ -137,10 +142,13 @@ mod core_facade {
     use crate::dto::usage::UsageSummaryDto;
     use crate::dto::workbench::{
         BatchDeleteSkillsRequest, BatchDeleteSkillsResponse, ClientInstructionDto,
-        DeleteWorkbenchSkillQuery, InstructionsOverviewResponse, ManagedSkillDetailDto,
+        DeleteProjectAgentFileRequest, DeleteProjectAgentFileResponse, DeleteWorkbenchSkillQuery,
+        InstallSkillBundleRequest, InstallSkillBundleResponse, InstructionsOverviewResponse,
+        ManagedSkillDetailDto, ProjectAgentFileDto, ProjectAgentsOverviewResponse,
         SkillWorkbenchDetailQuery, SkillWorkbenchListQuery, SkillWorkbenchListResponse,
         SkillWorkbenchMutationResponse, SyncInstructionsRequest, SyncInstructionsResponse,
-        SyncWorkbenchSkillRequest, UpdateClientInstructionRequest, UpsertWorkbenchSkillRequest,
+        SyncWorkbenchSkillRequest, UpdateClientInstructionRequest, UpdateProjectAgentFileRequest,
+        UpsertWorkbenchSkillRequest,
     };
     use crate::error::{WpError, WpResult};
     use crate::handoffs::HandoffSyncAdapter;
@@ -292,6 +300,77 @@ mod core_facade {
         pub fn effective_decisions_config(&self) -> WpResult<(String, String, Option<String>)> {
             let cfg = self.config()?;
             Ok(cfg.effective_decisions_config())
+        }
+
+        pub fn decisions_daily_limit(&self) -> WpResult<Option<u64>> {
+            let cfg = self.config()?;
+            Ok(cfg.decisions_daily_limit)
+        }
+
+        pub fn record_decisions_usage(&self, input: DecisionsCallRecordInput) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::decisions_usage::record_decisions_usage(&conn, input)
+        }
+
+        pub fn get_decisions_usage_summary(&self) -> WpResult<DecisionsUsageSummaryDto> {
+            let cfg = self.config()?;
+            let (_, _, key_opt) = cfg.effective_decisions_config();
+            let key_hash = key_opt.as_deref().map(crate::decisions_usage::hash_api_key);
+            let conn = self.conn()?;
+            crate::decisions_usage::get_decisions_usage_summary(
+                &conn,
+                key_hash.as_deref(),
+                cfg.decisions_daily_limit,
+            )
+        }
+
+        pub fn reset_decisions_usage(&self, current_key_only: bool) -> WpResult<usize> {
+            let key_hash = if current_key_only {
+                let cfg = self.config()?;
+                cfg.effective_decisions_config()
+                    .2
+                    .as_deref()
+                    .map(crate::decisions_usage::hash_api_key)
+            } else {
+                None
+            };
+            let conn = self.conn()?;
+            crate::decisions_usage::reset_decisions_usage(&conn, key_hash.as_deref())
+        }
+
+        pub fn get_client_diagnostics(
+            &self,
+        ) -> WpResult<crate::client_registry::ClientDiagnosticsOverviewDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            let mut counts: std::collections::BTreeMap<String, u32> =
+                std::collections::BTreeMap::new();
+            let mut stmt = conn.prepare(
+                "SELECT LOWER(TRIM(client)), COUNT(*) FROM sessions GROUP BY LOWER(TRIM(client))",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, u32>(1)?)))?;
+            for row in rows.flatten() {
+                if !row.0.is_empty() {
+                    counts.insert(row.0, row.1);
+                }
+            }
+            Ok(crate::client_registry::compute_client_diagnostics(
+                &conn,
+                &self.data_root,
+                &resolved,
+                &counts,
+            ))
+        }
+
+        pub fn dismiss_client_diagnostic(&self, client_id: &str, code: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::client_registry::dismiss_client_diagnostic(&conn, client_id, code)
+        }
+
+        pub fn restore_client_diagnostic(&self, client_id: &str, code: &str) -> WpResult<()> {
+            let conn = self.conn()?;
+            crate::client_registry::restore_client_diagnostic(&conn, client_id, code)
         }
 
         pub fn sanitize_for_external_decision(&self, raw: &str) -> WpResult<String> {
@@ -568,6 +647,7 @@ mod core_facade {
                 cfg.stale_days,
                 window_days,
                 Some(&resolved),
+                Some(&self.data_root),
             )
         }
 
@@ -702,7 +782,23 @@ mod core_facade {
         ) -> WpResult<SkillWorkbenchListResponse> {
             let cfg = self.config()?;
             let resolved = self.effective_client_roots(&cfg);
-            crate::skill_workbench::list_workbench_skills(&self.data_root, &resolved, query)
+            let conn = self.conn()?;
+            crate::skill_workbench::list_workbench_skills_with_conn(
+                &conn,
+                &self.data_root,
+                &resolved,
+                query,
+            )
+        }
+
+        pub fn install_skill_bundle(
+            &self,
+            req: InstallSkillBundleRequest,
+        ) -> WpResult<InstallSkillBundleResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::skill_workbench::install_skill_bundle(&conn, &self.data_root, &resolved, req)
         }
 
         pub fn get_workbench_skill_detail(
@@ -845,6 +941,40 @@ mod core_facade {
             let resolved = self.effective_client_roots(&cfg);
             let conn = self.conn()?;
             crate::instructions::sync_client_instructions(&conn, &self.data_root, &resolved, req)
+        }
+
+        pub fn list_project_agent_files(&self) -> WpResult<ProjectAgentsOverviewResponse> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::instructions::list_project_agent_files(&conn, cfg.stale_days)
+        }
+
+        pub fn update_project_agent_file(
+            &self,
+            req: UpdateProjectAgentFileRequest,
+        ) -> WpResult<ProjectAgentFileDto> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::instructions::update_project_agent_file(
+                &conn,
+                &self.data_root,
+                cfg.stale_days,
+                req,
+            )
+        }
+
+        pub fn delete_project_agent_file(
+            &self,
+            req: DeleteProjectAgentFileRequest,
+        ) -> WpResult<DeleteProjectAgentFileResponse> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::instructions::delete_project_agent_file(
+                &conn,
+                &self.data_root,
+                cfg.stale_days,
+                req,
+            )
         }
 
         pub fn list_skills(&self) -> WpResult<Vec<SkillSummaryDto>> {
@@ -1014,11 +1144,13 @@ mod core_facade {
         // --- Read-Only Session Log Indexer & Search (F17) ---
         pub fn index_sessions(&self, req: IndexSessionsRequest) -> WpResult<IndexSessionsResponse> {
             let cfg = self.config()?;
-            let roots = SessionSourceRoots::from_client_roots(
+            let conn = self.conn()?;
+            let roots = SessionSourceRoots::from_client_roots_with_conn(
+                &conn,
                 self.effective_client_roots_config(&cfg),
                 &cfg,
+                &self.data_root,
             );
-            let conn = self.conn()?;
             crate::sessions::index_sessions(&conn, &roots, req)
         }
 
@@ -1276,6 +1408,15 @@ mod core_facade {
             let cfg = self.config()?;
             let conn = self.conn()?;
             crate::github::auto_match_projects_to_github(&conn, cfg.stale_days, repos)
+        }
+
+        pub fn import_github_repos(
+            &self,
+            req: ImportGitHubReposRequest,
+        ) -> WpResult<ImportGitHubReposResponse> {
+            let cfg = self.config()?;
+            let conn = self.conn()?;
+            crate::github::import_github_repos(&conn, &self.data_root, cfg.stale_days, req)
         }
 
         pub fn resolved_client_roots(&self) -> WpResult<ResolvedClientRoots> {

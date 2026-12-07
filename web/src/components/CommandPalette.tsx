@@ -164,8 +164,8 @@ function CommandPaletteModal({
       },
       {
         tab: 'skills',
-        label: tx('技能体检', 'Skill Audit'),
-        detail: tx('技能使用率、触发与健康体检 (Alt+4)', 'Skill health, triggers & usage (Alt+4)'),
+        label: tx('技能与指令', 'Skills & Instructions'),
+        detail: tx('技能下载安装、使用率、指令与体检 (Alt+4)', 'Skills install, usage, instructions & audit (Alt+4)'),
       },
       {
         tab: 'connections',

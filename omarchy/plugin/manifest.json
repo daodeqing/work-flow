@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "daodeqing.work-flow",
   "name": "Work Flow",
-  "version": "0.3.2",
+  "version": "0.4.0",
   "author": "daodeqing",
   "license": "MIT",
   "description": "Animated 3-column AI collaboration flow map, Red/Yellow/Green project health bar widget, instant idea/project overlay, multi-language support, and 24-theme synced Work Flow hub for Omarchy Quattro.",

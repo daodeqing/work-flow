@@ -743,6 +743,10 @@ export function PipelinePanel({
             syncedClients={draft.synced_clients}
             clientOptions={clientOptions}
             discoveredClients={discoveredClients}
+            customClients={customClients}
+            onClientsChanged={() => {
+              void loadAll(draft.id);
+            }}
             onWorkflowSynced={handleWorkflowSynced}
             onNotice={notify}
           />

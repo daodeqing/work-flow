@@ -50,6 +50,10 @@ Panel {
   property real flowPhase: 0.0
   property real pulseBoost: 0.0
   property string toneFilter: "all"
+  property string statusFilter: ""
+  property string activeView: "flow"
+  property var ideasList: []
+  property bool loadingIdeas: false
   property string expandedProjectId: ""
   property string hoverKind: ""
   property string hoverNodeId: ""
@@ -61,8 +65,9 @@ Panel {
   property var decisionsProvider: Model.describeDecisionsProvider(null)
   property string feedbackText: ""
   property bool feedbackError: false
+  property bool showAllClients: false
 
-  readonly property var visibleRows: Model.filterProjectRows(projectRows, "", toneFilter)
+  readonly property var visibleRows: Model.filterProjectRows(projectRows, "", toneFilter, statusFilter)
   readonly property var selectedProjectRow: {
     if (!expandedProjectId) return null
     for (var i = 0; i < projectRows.length; i++) {
@@ -76,6 +81,8 @@ Panel {
   readonly property bool validHubHttpUrl: /^https?:\/\/[^\s]+$/.test(hubUrl)
 
   onToneFilterChanged: rebuildFlowGraph(lastProjectsRaw, lastPulseRaw)
+  onStatusFilterChanged: rebuildFlowGraph(lastProjectsRaw, lastPulseRaw)
+  onShowAllClientsChanged: rebuildFlowGraph(lastProjectsRaw, lastPulseRaw)
 
   function showFeedback(text, isError) {
     feedbackText = text
@@ -90,9 +97,75 @@ Panel {
       analyticsData,
       discoveredClientsData,
       5,
-      toneFilter
+      toneFilter,
+      statusFilter,
+      showAllClients
     )
     if (flowCanvas) flowCanvas.requestPaint()
+  }
+
+  function fetchIdeas() {
+    loadingIdeas = true
+    httpJson("GET", "/api/v1/ideas?limit=24", null, function(err, list) {
+      loadingIdeas = false
+      if (err || !Array.isArray(list)) return
+      var active = []
+      for (var i = 0; i < list.length; i++) {
+        if (list[i] && list[i].status !== "archived") {
+          active.push(list[i])
+        }
+      }
+      ideasList = active
+    })
+  }
+
+  function toggleIdeasView() {
+    if (activeView === "ideas") {
+      activeView = "flow"
+      if (flowCanvas) flowCanvas.requestPaint()
+    } else {
+      activeView = "ideas"
+      expandedProjectId = ""
+      fetchIdeas()
+    }
+  }
+
+  function resetToDefaultView() {
+    var needsRepaint = activeView !== "flow" || toneFilter !== "all" || statusFilter !== "" || expandedProjectId !== "" || showAllClients
+    activeView = "flow"
+    toneFilter = "all"
+    statusFilter = ""
+    expandedProjectId = ""
+    showAllClients = false
+    hoverKind = ""
+    hoverNodeId = ""
+    if (needsRepaint && flowCanvas) flowCanvas.requestPaint()
+  }
+
+  function incubateIdea(idea) {
+    if (!idea || !idea.id) return
+    httpJson("POST", "/api/v1/ideas/" + encodeURIComponent(idea.id) + "/incubate", {}, function(err) {
+      if (err) {
+        showFeedback(strings.t("ideas.actionFailed").arg(err), true)
+        return
+      }
+      showFeedback(strings.t("ideas.incubated"), false)
+      fetchIdeas()
+      refreshAll()
+    })
+  }
+
+  function archiveIdea(idea) {
+    if (!idea || !idea.id) return
+    httpJson("PATCH", "/api/v1/ideas/" + encodeURIComponent(idea.id), { status: "archived" }, function(err) {
+      if (err) {
+        showFeedback(strings.t("ideas.actionFailed").arg(err), true)
+        return
+      }
+      showFeedback(strings.t("ideas.archived"), false)
+      fetchIdeas()
+      refreshAll()
+    })
   }
 
   function fn(val) {
@@ -377,6 +450,8 @@ Panel {
       } else {
         showFeedback(strings.t("feedback.ideaSaved"), false)
       }
+      if (activeView === "ideas") fetchIdeas()
+      refreshAll()
     })
   }
 
@@ -461,6 +536,7 @@ Panel {
   Component.onDestruction: sseProcess.running = false
   onOpenedChanged: {
     if (opened) {
+      resetToDefaultView()
       refreshAll()
       if (flowCanvas) flowCanvas.requestPaint()
     } else {
@@ -497,7 +573,7 @@ Panel {
     id: flowAnimTimer
     interval: 33
     repeat: true
-    running: root.opened && root.hubOnline && Style.duration(1) > 0 && (root.flowGraph.edges ? root.flowGraph.edges.length : 0) > 0
+    running: root.opened && root.hubOnline && root.activeView === "flow" && Style.duration(1) > 0 && (root.flowGraph.edges ? root.flowGraph.edges.length : 0) > 0
     onTriggered: {
       root.flowPhase = (root.flowPhase + 0.011) % 1.0
       if (root.pulseBoost > 0.0) {
@@ -673,6 +749,11 @@ Panel {
     open: root.opened
     contentWidth: Style.space(780)
     contentHeight: Math.min(Style.space(620), popupBody.implicitHeight + Style.spacing.popupPadding * 2)
+    onVisibleChanged: {
+      if (!visible && !root.opened) {
+        root.resetToDefaultView()
+      }
+    }
 
     ColumnLayout {
       id: popupBody
@@ -711,33 +792,65 @@ Panel {
           }
         }
 
-        // Status pills: Ideas / Todo / Active / Done
+        // Status pills: All first, followed by Ideas / Todo / Active / Done (clickable view & status filters)
         Repeater {
           model: {
             var sc = (root.flowGraph && root.flowGraph.statusCounts) ? root.flowGraph.statusCounts : { ideas: 0, incubating: 0, inProgress: 0, completed: 0 }
             return [
-              { label: strings.t("status.ideas").arg(root.fn(sc.ideas)) },
-              { label: strings.t("status.todo").arg(root.fn(sc.incubating)) },
-              { label: strings.t("status.active").arg(root.fn(sc.inProgress)) },
-              { label: strings.t("status.done").arg(root.fn(sc.completed)) }
+              { key: "all", label: strings.t("filter.all").arg(root.fn(root.summary.total)) },
+              { key: "ideas", label: strings.t("status.ideas").arg(root.fn(sc.ideas)) },
+              { key: "incubating", label: strings.t("status.todo").arg(root.fn(sc.incubating)) },
+              { key: "in_progress", label: strings.t("status.active").arg(root.fn(sc.inProgress)) },
+              { key: "completed", label: strings.t("status.done").arg(root.fn(sc.completed)) }
             ]
           }
           delegate: Rectangle {
+            id: stPill
             required property var modelData
+            readonly property bool selected: stPill.modelData.key === "all"
+              ? (root.activeView === "flow" && root.toneFilter === "all" && root.statusFilter === "")
+              : (stPill.modelData.key === "ideas"
+                ? root.activeView === "ideas"
+                : (root.activeView === "flow" && root.statusFilter === stPill.modelData.key))
             implicitWidth: stTxt.implicitWidth + 12
             implicitHeight: 22
             radius: Math.max(3, Style.cornerRadius - 2)
-            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04)
+            color: stPill.selected
+              ? Style.selectedFillFor(root.foreground, root.accent)
+              : (stMouse.containsMouse
+                ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.10)
+                : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.04))
             border.width: 1
-            border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
+            border.color: stPill.selected
+              ? root.accent
+              : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, stMouse.containsMouse ? 0.30 : 0.14)
             Text {
               id: stTxt
               textFormat: Text.PlainText
               anchors.centerIn: parent
-              text: modelData.label
-              color: root.dim
+              text: stPill.modelData.label
+              color: stPill.selected ? root.foreground : root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.bodySmall
+              font.bold: stPill.selected
+            }
+            MouseArea {
+              id: stMouse
+              anchors.fill: parent
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                if (stPill.modelData.key === "all") {
+                  root.resetToDefaultView()
+                } else if (stPill.modelData.key === "ideas") {
+                  root.toggleIdeasView()
+                } else {
+                  var wasIdeas = root.activeView === "ideas"
+                  root.activeView = "flow"
+                  root.statusFilter = (!wasIdeas && root.statusFilter === stPill.modelData.key) ? "" : stPill.modelData.key
+                  if (flowCanvas) flowCanvas.requestPaint()
+                }
+              }
             }
           }
         }
@@ -745,45 +858,57 @@ Panel {
         // Tone filter chips
         Repeater {
           model: [
-            { key: "all", label: strings.t("filter.all").arg(root.fn(root.summary.total)), dot: root.accent },
             { key: "red", label: root.fn(root.summary.red), dot: "#EF4444" },
             { key: "yellow", label: root.fn(root.summary.yellow), dot: "#F59E0B" },
             { key: "green", label: root.fn(root.summary.green), dot: "#10B981" }
           ]
           delegate: Rectangle {
+            id: toneChip
             required property var modelData
-            readonly property bool selected: root.toneFilter === modelData.key
+            readonly property bool selected: root.activeView === "flow" && root.toneFilter === toneChip.modelData.key
             implicitWidth: chipRow.implicitWidth + 10
             implicitHeight: 22
             radius: Math.max(3, Style.cornerRadius - 2)
-            color: selected ? Style.selectedFillFor(root.foreground, root.accent) : "transparent"
+            color: toneChip.selected
+              ? Style.selectedFillFor(root.foreground, root.accent)
+              : (toneMouse.containsMouse
+                ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.10)
+                : "transparent")
             border.width: 1
-            border.color: selected ? root.accent : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+            border.color: toneChip.selected
+              ? root.accent
+              : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, toneMouse.containsMouse ? 0.30 : 0.16)
 
             Row {
               id: chipRow
               anchors.centerIn: parent
               spacing: 4
               Rectangle {
-                visible: modelData.key !== "all"
                 width: 6; height: 6; radius: 3
                 anchors.verticalCenter: parent.verticalCenter
-                color: modelData.dot
+                color: toneChip.modelData.dot
               }
               Text {
                 textFormat: Text.PlainText
-                text: modelData.label
-                color: selected ? root.foreground : root.dim
+                text: toneChip.modelData.label
+                color: toneChip.selected ? root.foreground : root.dim
                 font.family: root.fontFamily
                 font.pixelSize: Style.font.bodySmall
-                font.bold: selected
+                font.bold: toneChip.selected
               }
             }
 
             MouseArea {
+              id: toneMouse
               anchors.fill: parent
+              hoverEnabled: true
               cursorShape: Qt.PointingHandCursor
-              onClicked: root.toneFilter = modelData.key
+              onClicked: {
+                var wasIdeas = root.activeView === "ideas"
+                root.activeView = "flow"
+                root.toneFilter = (!wasIdeas && root.toneFilter === toneChip.modelData.key) ? "all" : toneChip.modelData.key
+                if (flowCanvas) flowCanvas.requestPaint()
+              }
             }
           }
         }
@@ -792,7 +917,7 @@ Panel {
       // Unified 3-column WorkflowFlowMap (AI 协作端 -> 焦点项目 -> 交付与关注)
       Rectangle {
         id: flowMapBox
-        visible: root.hubOnline
+        visible: root.hubOnline && root.activeView === "flow"
         Layout.fillWidth: true
         radius: Style.cornerRadius
         color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.03)
@@ -817,9 +942,10 @@ Panel {
         readonly property int outGap: 8
 
         readonly property int clientsCount: (root.flowGraph && root.flowGraph.clients) ? root.flowGraph.clients.length : 0
+        readonly property int hiddenClientsCount: (root.flowGraph && root.flowGraph.hiddenClientsCount) ? Number(root.flowGraph.hiddenClientsCount) : 0
         readonly property int projectsCount: (root.flowGraph && root.flowGraph.projects) ? root.flowGraph.projects.length : 0
         readonly property int outputsCount: (root.flowGraph && root.flowGraph.outputs) ? root.flowGraph.outputs.length : 0
-        readonly property real clientsSpan: clientsCount > 0 ? clientsCount * clientH + Math.max(0, clientsCount - 1) * clientGap : 0
+        readonly property real clientsSpan: clientsCount > 0 ? clientsCount * clientH + Math.max(0, clientsCount - 1) * clientGap + (hiddenClientsCount > 0 ? 24 : 0) : 0
         readonly property real projectsSpan: projectsCount > 0 ? projectsCount * projH + Math.max(0, projectsCount - 1) * projGap : 0
         readonly property real outputsSpan: outputsCount > 0 ? outputsCount * outH + Math.max(0, outputsCount - 1) * outGap : 0
         readonly property real bodySpan: Math.max(168, Math.max(clientsSpan, Math.max(projectsSpan, outputsSpan)))
@@ -1012,12 +1138,13 @@ Panel {
           Repeater {
             model: root.flowGraph.clients || []
             delegate: Rectangle {
+              id: clientCard
               required property var modelData
               required property int index
-              readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeClients[modelData.id]
+              readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeClients[clientCard.modelData.id]
               readonly property bool faded: root.flowHighlight.filtering && !active
               x: 0
-              y: flowMapBox.colNodeCenterY(flowMapBox.clientsCount, index, flowMapBox.clientH, flowMapBox.clientGap) - flowMapBox.clientH / 2
+              y: flowMapBox.colNodeCenterY(flowMapBox.clientsCount, clientCard.index, flowMapBox.clientH, flowMapBox.clientGap) - flowMapBox.clientH / 2
               width: flowMapBox.leftColW
               height: flowMapBox.clientH
               radius: Math.max(3, Style.cornerRadius - 1)
@@ -1033,20 +1160,20 @@ Panel {
                 spacing: 5
                 Rectangle {
                   width: 6; height: 6; radius: 3
-                  color: modelData.color || "#7AA2F7"
+                  color: clientCard.modelData.color || "#7AA2F7"
                 }
                 Text {
                   textFormat: Text.PlainText
-                  text: modelData.label
+                  text: clientCard.modelData.label
                   color: root.foreground
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
-                  font.bold: modelData.sessions > 0
+                  font.bold: clientCard.modelData.sessions > 0
                   elide: Text.ElideRight
                   Layout.fillWidth: true
                 }
                 Rectangle {
-                  visible: modelData.projectCount > 0
+                  visible: clientCard.modelData.projectCount > 0
                   implicitWidth: pCntTxt.implicitWidth + 6
                   implicitHeight: 16
                   radius: 3
@@ -1055,7 +1182,7 @@ Panel {
                     id: pCntTxt
                     textFormat: Text.PlainText
                     anchors.centerIn: parent
-                    text: strings.tn("client.repos", Number(modelData.projectCount || 0)).arg(root.fn(modelData.projectCount))
+                    text: strings.tn("client.repos", Number(clientCard.modelData.projectCount || 0)).arg(root.fn(clientCard.modelData.projectCount))
                     color: root.dim
                     font.family: root.fontFamily
                     font.pixelSize: Style.font.caption
@@ -1063,11 +1190,11 @@ Panel {
                 }
                 Text {
                   textFormat: Text.PlainText
-                  text: root.fn(modelData.sessions || 0)
-                  color: modelData.sessions > 0 ? root.foreground : root.dim
+                  text: root.fn(clientCard.modelData.sessions || 0)
+                  color: clientCard.modelData.sessions > 0 ? root.foreground : root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.bodySmall
-                  font.bold: modelData.sessions > 0
+                  font.bold: clientCard.modelData.sessions > 0
                 }
               }
 
@@ -1076,7 +1203,7 @@ Panel {
                 x: parent.width - 3
                 y: parent.height / 2 - 4
                 width: 8; height: 8; radius: 4
-                color: modelData.color || "#7AA2F7"
+                color: clientCard.modelData.color || "#7AA2F7"
                 border.width: 1.5
                 border.color: root.surface
               }
@@ -1085,9 +1212,38 @@ Panel {
                 anchors.fill: parent
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onEntered: { root.hoverKind = "client"; root.hoverNodeId = modelData.id; flowCanvas.requestPaint() }
-                onExited: { if (root.hoverKind === "client" && root.hoverNodeId === modelData.id) { root.hoverKind = ""; root.hoverNodeId = ""; flowCanvas.requestPaint() } }
+                onEntered: { root.hoverKind = "client"; root.hoverNodeId = clientCard.modelData.id; flowCanvas.requestPaint() }
+                onExited: { if (root.hoverKind === "client" && root.hoverNodeId === clientCard.modelData.id) { root.hoverKind = ""; root.hoverNodeId = ""; flowCanvas.requestPaint() } }
               }
+            }
+          }
+
+          Rectangle {
+            visible: flowMapBox.hiddenClientsCount > 0
+            x: 0
+            y: flowMapBox.clientsCount > 0
+              ? (flowMapBox.colNodeCenterY(flowMapBox.clientsCount, flowMapBox.clientsCount - 1, flowMapBox.clientH, flowMapBox.clientGap) + flowMapBox.clientH / 2 + 5)
+              : 0
+            width: flowMapBox.leftColW
+            height: 20
+            radius: Math.max(3, Style.cornerRadius - 1)
+            color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.03)
+            border.width: 1
+            border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
+            Text {
+              textFormat: Text.PlainText
+              anchors.centerIn: parent
+              text: root.showAllClients
+                ? strings.t("client.collapseExtra")
+                : strings.t("client.expandExtra").arg(root.fn(flowMapBox.hiddenClientsCount))
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+            }
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: root.showAllClients = !root.showAllClients
             }
           }
         }
@@ -1163,6 +1319,27 @@ Panel {
                     font.bold: true
                     elide: Text.ElideRight
                     Layout.fillWidth: true
+                  }
+                  Rectangle {
+                    id: starBadge
+                    visible: !modelData.isPlaceholder && (modelData.githubStars || 0) > 0
+                    readonly property bool brightGold: (modelData.githubStars || 0) >= 5
+                    implicitWidth: starTxt.implicitWidth + 10
+                    implicitHeight: 18
+                    radius: 3
+                    color: starBadge.brightGold ? Qt.rgba(0.96, 0.62, 0.04, 0.28) : Qt.rgba(0.96, 0.62, 0.04, 0.14)
+                    border.width: 1
+                    border.color: starBadge.brightGold ? "#FBBF24" : Qt.rgba(0.96, 0.62, 0.04, 0.45)
+                    Text {
+                      id: starTxt
+                      textFormat: Text.PlainText
+                      anchors.centerIn: parent
+                      text: "★ " + root.fn(modelData.githubStars || 0)
+                      color: starBadge.brightGold ? "#FDE047" : "#FBBF24"
+                      font.family: root.fontFamily
+                      font.pixelSize: Style.font.caption
+                      font.bold: true
+                    }
                   }
                   Rectangle {
                     visible: modelData.health.openPrs > 0 || modelData.health.openIssues > 0
@@ -1338,6 +1515,220 @@ Panel {
                 cursorShape: Qt.PointingHandCursor
                 onEntered: { root.hoverKind = "output"; root.hoverNodeId = modelData.id; flowCanvas.requestPaint() }
                 onExited: { if (root.hoverKind === "output" && root.hoverNodeId === modelData.id) { root.hoverKind = ""; root.hoverNodeId = ""; flowCanvas.requestPaint() } }
+                onClicked: {
+                  if (modelData.kind === "ideas") {
+                    root.toggleIdeasView()
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // Inline Ideas List View (toggled by clicking "灵感 N" header pill or "待处理灵感" node)
+      Rectangle {
+        id: ideasBox
+        visible: root.hubOnline && root.activeView === "ideas"
+        Layout.fillWidth: true
+        implicitHeight: 224
+        radius: Style.cornerRadius
+        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.03)
+        border.width: 1
+        border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
+        clip: true
+
+        ColumnLayout {
+          anchors.fill: parent
+          anchors.margins: 10
+          spacing: 8
+
+          RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Rectangle {
+              width: 7; height: 7; radius: 4
+              color: "#A855F7"
+            }
+            Text {
+              textFormat: Text.PlainText
+              text: strings.t("ideas.title").arg(root.fn(root.ideasList.length))
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              font.bold: true
+              Layout.fillWidth: true
+            }
+            Rectangle {
+              implicitWidth: backFlowTxt.implicitWidth + 12
+              implicitHeight: 22
+              radius: Math.max(3, Style.cornerRadius - 2)
+              color: backFlowMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.accent) : "transparent"
+              border.width: 1
+              border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
+              Text {
+                id: backFlowTxt
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: strings.t("ideas.backToFlow")
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+              MouseArea {
+                id: backFlowMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  root.activeView = "flow"
+                  if (flowCanvas) flowCanvas.requestPaint()
+                }
+              }
+            }
+            Rectangle {
+              implicitWidth: openIdeasWebTxt.implicitWidth + 12
+              implicitHeight: 22
+              radius: Math.max(3, Style.cornerRadius - 2)
+              color: openIdeasWebMouse.containsMouse ? Style.hoverFillFor(root.foreground, root.accent) : "transparent"
+              border.width: 1
+              border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.22)
+              Text {
+                id: openIdeasWebTxt
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: strings.t("ideas.openInWeb")
+                color: root.dim
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+              }
+              MouseArea {
+                id: openIdeasWebMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: root.openWebApp()
+              }
+            }
+          }
+
+          Text {
+            visible: root.loadingIdeas
+            textFormat: Text.PlainText
+            text: strings.t("ideas.loading")
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+          }
+
+          Text {
+            visible: !root.loadingIdeas && root.ideasList.length === 0
+            textFormat: Text.PlainText
+            text: strings.t("ideas.empty")
+            color: root.dim
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.bodySmall
+            Layout.fillWidth: true
+          }
+
+          ListView {
+            visible: !root.loadingIdeas && root.ideasList.length > 0
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            spacing: 6
+            clip: true
+            model: root.ideasList
+            delegate: Rectangle {
+              id: ideaRow
+              required property var modelData
+              width: ListView.view.width
+              height: 44
+              radius: Math.max(3, Style.cornerRadius - 1)
+              color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
+              border.width: 1
+              border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
+
+              RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 10
+                anchors.rightMargin: 8
+                spacing: 8
+
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  spacing: 2
+                  Text {
+                    textFormat: Text.PlainText
+                    text: Model.sanitizePlainText(ideaRow.modelData.title || ideaRow.modelData.body || ideaRow.modelData.content || "", 120)
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.bodySmall
+                    font.bold: true
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                  }
+                  Text {
+                    textFormat: Text.PlainText
+                    text: ideaRow.modelData.project_name
+                      ? Model.sanitizePlainText(ideaRow.modelData.project_name, 36)
+                      : strings.t("ideas.unbound")
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                  }
+                }
+
+                Rectangle {
+                  implicitWidth: incTxt.implicitWidth + 10
+                  implicitHeight: 22
+                  radius: Math.max(3, Style.cornerRadius - 2)
+                  color: incMouse.containsMouse ? Style.selectedFillFor(root.foreground, root.accent) : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
+                  border.width: 1
+                  border.color: incMouse.containsMouse ? root.accent : Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+                  Text {
+                    id: incTxt
+                    textFormat: Text.PlainText
+                    anchors.centerIn: parent
+                    text: strings.t("ideas.incubate")
+                    color: root.foreground
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  MouseArea {
+                    id: incMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.incubateIdea(ideaRow.modelData)
+                  }
+                }
+
+                Rectangle {
+                  implicitWidth: archTxt.implicitWidth + 10
+                  implicitHeight: 22
+                  radius: Math.max(3, Style.cornerRadius - 2)
+                  color: archMouse.containsMouse ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14) : "transparent"
+                  border.width: 1
+                  border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.16)
+                  Text {
+                    id: archTxt
+                    textFormat: Text.PlainText
+                    anchors.centerIn: parent
+                    text: strings.t("ideas.archive")
+                    color: root.dim
+                    font.family: root.fontFamily
+                    font.pixelSize: Style.font.caption
+                  }
+                  MouseArea {
+                    id: archMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.archiveIdea(ideaRow.modelData)
+                  }
+                }
               }
             }
           }

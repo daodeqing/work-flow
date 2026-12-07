@@ -2,11 +2,16 @@ import type {
   AppSettingsDto,
   BatchDeleteSkillsRequest,
   BatchDeleteSkillsResponse,
+  ClientDiagnosticsOverviewDto,
   ClientInstructionDto,
   ClientSource,
   CreateIdeaRequest,
   CreateProjectRequest,
   CreatePromptPresetRequest,
+  DecisionsUsageSummaryDto,
+  DeleteProjectAgentFileRequest,
+  DeleteProjectAgentFileResponse,
+  ExecuteSkillInstallRequest,
   GitHubAccountStatusDto,
   GitHubAuthOptionsDto,
   GitHubAutoMatchResponse,
@@ -20,10 +25,13 @@ import type {
   HandoffUpdateOutput,
   HealthResponse,
   IdeaDto,
+  ImportGitHubReposRequest,
+  ImportGitHubReposResponse,
   ImportProjectsRequest,
   ImportProjectsResult,
   IncubateIdeaRequest,
   IncubateIdeaResponse,
+  InstallSkillBundleResponse,
   InstructionsOverviewResponse,
   ManagedSkillItemDto,
   McpActionResponse,
@@ -31,6 +39,9 @@ import type {
   MilestoneStatus,
   MobileOverviewResponse,
   OpenDirResponse,
+  PreviewSkillInstallResponse,
+  ProjectAgentFileDto,
+  ProjectAgentsOverviewResponse,
   ProjectAnalyticsDto,
   ProjectDiscoveryResult,
   ProjectDto,
@@ -40,6 +51,7 @@ import type {
   RelaySyncResultDto,
   SkillDetailDto,
   SkillMutationResponse,
+  SkillSearchResponseDto,
   SkillSubfileDetailDto,
   SkillSummaryDto,
   SkillWorkbenchResponse,
@@ -54,6 +66,7 @@ import type {
   TestDecisionsResponse,
   UpdateClientInstructionRequest,
   UpdateIdeaRequest,
+  UpdateProjectAgentFileRequest,
   UpdateProjectRequest,
   UpdatePromptPresetRequest,
   UpdateSettingsRequest,
@@ -545,6 +558,18 @@ export const hubApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  listProjectAgentFiles: () =>
+    requestJson<ProjectAgentsOverviewResponse>('/api/v1/instructions/projects'),
+  updateProjectAgentFile: (body: UpdateProjectAgentFileRequest) =>
+    requestJson<ProjectAgentFileDto>('/api/v1/instructions/projects', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  deleteProjectAgentFile: (body: DeleteProjectAgentFileRequest) =>
+    requestJson<DeleteProjectAgentFileResponse>('/api/v1/instructions/projects', {
+      method: 'DELETE',
+      body: JSON.stringify(body),
+    }),
 
   // Legacy skills / modular prompt presets
   listSkills: () => requestJson<SkillSummaryDto[]>('/api/v1/skills'),
@@ -657,6 +682,11 @@ export const hubApi = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  importGitHubRepos: (body: ImportGitHubReposRequest) =>
+    requestJson<ImportGitHubReposResponse>('/api/v1/github/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   syncProjectGitHub: (id: string) =>
     requestJson<ProjectProgressDetailDto>(
       `/api/v1/projects/${encodeURIComponent(id)}/github/sync`,
@@ -734,6 +764,36 @@ export const hubApi = {
   deleteMilestone: (milestoneId: string) =>
     requestJson<void>(`/api/v1/milestones/${encodeURIComponent(milestoneId)}`, {
       method: 'DELETE',
+    }),
+  getDecisionsUsage: () => requestJson<DecisionsUsageSummaryDto>('/api/v1/decisions/usage'),
+  resetDecisionsUsage: (currentKeyOnly = true) =>
+    requestJson<DecisionsUsageSummaryDto>('/api/v1/decisions/usage/reset', {
+      method: 'POST',
+      body: JSON.stringify({ current_key_only: currentKeyOnly }),
+    }),
+  getClientDiagnostics: () =>
+    requestJson<ClientDiagnosticsOverviewDto>('/api/v1/clients/diagnostics'),
+  dismissClientDiagnostic: (clientId: string, code: string) =>
+    requestJson<ClientDiagnosticsOverviewDto>('/api/v1/clients/diagnostics/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({ client_id: clientId, code }),
+    }),
+  restoreClientDiagnostic: (clientId: string, code: string) =>
+    requestJson<ClientDiagnosticsOverviewDto>('/api/v1/clients/diagnostics/dismiss', {
+      method: 'DELETE',
+      body: JSON.stringify({ client_id: clientId, code }),
+    }),
+  searchSkills: (q: string) =>
+    requestJson<SkillSearchResponseDto>(`/api/v1/skills/search?q=${encodeURIComponent(q)}`),
+  previewSkillInstall: (source: string) =>
+    requestJson<PreviewSkillInstallResponse>('/api/v1/skills/install/preview', {
+      method: 'POST',
+      body: JSON.stringify({ source }),
+    }),
+  executeSkillInstall: (req: ExecuteSkillInstallRequest) =>
+    requestJson<InstallSkillBundleResponse>('/api/v1/skills/install', {
+      method: 'POST',
+      body: JSON.stringify(req),
     }),
 };
 

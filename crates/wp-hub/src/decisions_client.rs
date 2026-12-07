@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
-use axum::http::{header, Method, Request, StatusCode};
+use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
@@ -12,7 +12,10 @@ use serde_json::{Map, Value};
 use tokio::net::TcpStream;
 use tokio_native_tls::TlsConnector;
 use wp_core::config::validate_relay_url;
-use wp_core::dto::relay::TestDecisionsResponse;
+use wp_core::decisions_usage::hash_api_key;
+use wp_core::dto::relay::{DecisionsCallRecordInput, TestDecisionsResponse};
+
+use crate::state::AppState;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
@@ -43,6 +46,39 @@ struct DecisionsApiRequest<'a> {
 struct DecisionsApiResponse {
     #[serde(default)]
     answers: HashMap<String, DecisionAnswer>,
+    #[serde(default, rename = "usageMetadata")]
+    usage_metadata: Option<UsageMetadataRaw>,
+    #[serde(default)]
+    usage: Option<OpenAiUsageRaw>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct UsageMetadataRaw {
+    #[serde(default, rename = "promptTokenCount")]
+    prompt_token_count: u64,
+    #[serde(default, rename = "totalTokenCount")]
+    total_token_count: u64,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct OpenAiUsageRaw {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    total_tokens: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct UpstreamRateHeaders {
+    limit: Option<u64>,
+    remaining: Option<u64>,
+    reset: Option<String>,
+}
+
+pub async fn record_usage(state: &AppState, rec: DecisionsCallRecordInput) {
+    let _ = state
+        .run_core(move |core| core.record_decisions_usage(rec))
+        .await;
 }
 
 #[derive(Debug, Deserialize)]
@@ -62,13 +98,12 @@ impl DecisionsHttpClient {
         Self
     }
 
-    pub async fn test_connection(
+    pub async fn test_connection_tracked(
         &self,
         api_url: &str,
         model: &str,
         api_key: &str,
-    ) -> TestDecisionsResponse {
-        let started = Instant::now();
+    ) -> (TestDecisionsResponse, DecisionsCallRecordInput) {
         let mut questions = Map::new();
         questions.insert(
             "ping".to_string(),
@@ -77,18 +112,30 @@ impl DecisionsHttpClient {
                 "instructions": "Is the statement '1 + 1 = 2' mathematically true?"
             }),
         );
-        match self
-            .post_decisions(api_url, model, api_key, "1 + 1 = 2", questions)
-            .await
-        {
+        let (res, rec) = self
+            .post_decisions_tracked(
+                "test_connection",
+                api_url,
+                model,
+                api_key,
+                "1 + 1 = 2",
+                questions,
+            )
+            .await;
+        let response = match res {
             Ok(resp) => {
                 let score = resp.answers.get("ping").and_then(|a| a.noul);
                 TestDecisionsResponse {
                     ok: true,
                     endpoint: api_url.to_string(),
                     model: model.to_string(),
-                    latency_ms: started.elapsed().as_millis() as u64,
+                    latency_ms: rec.latency_ms,
                     noul_score: score,
+                    prompt_tokens: (rec.prompt_tokens > 0).then_some(rec.prompt_tokens),
+                    total_tokens: (rec.total_tokens > 0).then_some(rec.total_tokens),
+                    upstream_limit: rec.upstream_limit,
+                    upstream_remaining: rec.upstream_remaining,
+                    upstream_reset: rec.upstream_reset.clone(),
                     error: None,
                 }
             }
@@ -96,26 +143,46 @@ impl DecisionsHttpClient {
                 ok: false,
                 endpoint: api_url.to_string(),
                 model: model.to_string(),
-                latency_ms: started.elapsed().as_millis() as u64,
+                latency_ms: rec.latency_ms,
                 noul_score: None,
+                prompt_tokens: None,
+                total_tokens: None,
+                upstream_limit: rec.upstream_limit,
+                upstream_remaining: rec.upstream_remaining,
+                upstream_reset: rec.upstream_reset.clone(),
                 error: Some(err),
             },
-        }
+        };
+        (response, rec)
+    }
+
+    pub async fn test_connection(
+        &self,
+        api_url: &str,
+        model: &str,
+        api_key: &str,
+    ) -> TestDecisionsResponse {
+        self.test_connection_tracked(api_url, model, api_key)
+            .await
+            .0
     }
 
     /// Evaluates candidate skills via a single batched `noul` request.
     /// `candidates` entries: `(slug, name, description)`.
     /// Returns `(slug, probability, confidence)` sorted descending by probability.
-    pub async fn rank_skills(
+    pub async fn rank_skills_tracked(
         &self,
         api_url: &str,
         model: &str,
         api_key: &str,
         sanitized_task: &str,
         candidates: &[(String, String, String)],
-    ) -> Result<Vec<(String, f64, f64)>, String> {
+    ) -> (
+        Result<Vec<(String, f64, f64)>, String>,
+        Option<DecisionsCallRecordInput>,
+    ) {
         if candidates.is_empty() || sanitized_task.trim().is_empty() {
-            return Ok(Vec::new());
+            return (Ok(Vec::new()), None);
         }
 
         let mut questions = Map::new();
@@ -136,9 +203,20 @@ impl DecisionsHttpClient {
             key_to_slug.push((qkey, slug.clone()));
         }
 
-        let resp = self
-            .post_decisions(api_url, model, api_key, sanitized_task, questions)
-            .await?;
+        let (resp_res, rec) = self
+            .post_decisions_tracked(
+                "skill_match",
+                api_url,
+                model,
+                api_key,
+                sanitized_task,
+                questions,
+            )
+            .await;
+        let resp = match resp_res {
+            Ok(r) => r,
+            Err(err) => return (Err(err), Some(rec)),
+        };
 
         let mut out = Vec::new();
         for (qkey, slug) in key_to_slug {
@@ -149,22 +227,38 @@ impl DecisionsHttpClient {
             }
         }
         out.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        Ok(out)
+        (Ok(out), Some(rec))
+    }
+
+    pub async fn rank_skills(
+        &self,
+        api_url: &str,
+        model: &str,
+        api_key: &str,
+        sanitized_task: &str,
+        candidates: &[(String, String, String)],
+    ) -> Result<Vec<(String, f64, f64)>, String> {
+        self.rank_skills_tracked(api_url, model, api_key, sanitized_task, candidates)
+            .await
+            .0
     }
 
     /// Selects the most relevant project for an idea via `choice`.
     /// `projects` entries: `(id, name, summary)`.
     /// Returns `Some((project_id, score))` when a real project wins with confidence >= 0.65.
-    pub async fn choose_project_for_idea(
+    pub async fn choose_project_for_idea_tracked(
         &self,
         api_url: &str,
         model: &str,
         api_key: &str,
         sanitized_idea: &str,
         projects: &[(String, String, String)],
-    ) -> Result<Option<(String, f64)>, String> {
+    ) -> (
+        Result<Option<(String, f64)>, String>,
+        Option<DecisionsCallRecordInput>,
+    ) {
         if projects.is_empty() || sanitized_idea.trim().is_empty() {
-            return Ok(None);
+            return (Ok(None), None);
         }
 
         let mut criteria = Map::new();
@@ -195,18 +289,29 @@ impl DecisionsHttpClient {
             }),
         );
 
-        let resp = self
-            .post_decisions(api_url, model, api_key, sanitized_idea, questions)
-            .await?;
+        let (resp_res, rec) = self
+            .post_decisions_tracked(
+                "idea_match",
+                api_url,
+                model,
+                api_key,
+                sanitized_idea,
+                questions,
+            )
+            .await;
+        let resp = match resp_res {
+            Ok(r) => r,
+            Err(err) => return (Err(err), Some(rec)),
+        };
 
         let Some(ans) = resp.answers.get("project") else {
-            return Ok(None);
+            return (Ok(None), Some(rec));
         };
         let Some(ref winner) = ans.choice else {
-            return Ok(None);
+            return (Ok(None), Some(rec));
         };
         if winner == "__none__" {
-            return Ok(None);
+            return (Ok(None), Some(rec));
         }
         let prob = ans
             .probabilities
@@ -215,15 +320,28 @@ impl DecisionsHttpClient {
             .or(ans.confidence)
             .unwrap_or(0.0);
         if prob >= 0.50 {
-            Ok(Some((winner.clone(), prob)))
+            (Ok(Some((winner.clone(), prob))), Some(rec))
         } else {
-            Ok(None)
+            (Ok(None), Some(rec))
         }
+    }
+
+    pub async fn choose_project_for_idea(
+        &self,
+        api_url: &str,
+        model: &str,
+        api_key: &str,
+        sanitized_idea: &str,
+        projects: &[(String, String, String)],
+    ) -> Result<Option<(String, f64)>, String> {
+        self.choose_project_for_idea_tracked(api_url, model, api_key, sanitized_idea, projects)
+            .await
+            .0
     }
 
     /// Recommends a workflow template and lead AI client for a given task via `choice`.
     /// `workflows` entries: `(id, name, description, planner_client)`.
-    pub async fn route_workflow(
+    pub async fn route_workflow_tracked(
         &self,
         api_url: &str,
         model: &str,
@@ -231,9 +349,12 @@ impl DecisionsHttpClient {
         sanitized_task: &str,
         workflows: &[(String, String, String, String)],
         clients: &[String],
-    ) -> Result<(Option<String>, Option<String>, f64), String> {
+    ) -> (
+        Result<(Option<String>, Option<String>, f64), String>,
+        Option<DecisionsCallRecordInput>,
+    ) {
         if sanitized_task.trim().is_empty() || (workflows.is_empty() && clients.len() < 2) {
-            return Ok((None, clients.first().cloned(), 0.0));
+            return (Ok((None, clients.first().cloned(), 0.0)), None);
         }
 
         let mut questions = Map::new();
@@ -275,9 +396,20 @@ impl DecisionsHttpClient {
             );
         }
 
-        let resp = self
-            .post_decisions(api_url, model, api_key, sanitized_task, questions)
-            .await?;
+        let (resp_res, rec) = self
+            .post_decisions_tracked(
+                "workflow_route",
+                api_url,
+                model,
+                api_key,
+                sanitized_task,
+                questions,
+            )
+            .await;
+        let resp = match resp_res {
+            Ok(r) => r,
+            Err(err) => return (Err(err), Some(rec)),
+        };
 
         let mut wf_id = None;
         let mut wf_score = 0.0f64;
@@ -310,40 +442,117 @@ impl DecisionsHttpClient {
         }
 
         let confidence = wf_score.max(client_score);
-        Ok((wf_id, rec_client, confidence))
+        (Ok((wf_id, rec_client, confidence)), Some(rec))
     }
 
-    async fn post_decisions(
+    pub async fn route_workflow(
         &self,
+        api_url: &str,
+        model: &str,
+        api_key: &str,
+        sanitized_task: &str,
+        workflows: &[(String, String, String, String)],
+        clients: &[String],
+    ) -> Result<(Option<String>, Option<String>, f64), String> {
+        self.route_workflow_tracked(api_url, model, api_key, sanitized_task, workflows, clients)
+            .await
+            .0
+    }
+
+    async fn post_decisions_tracked(
+        &self,
+        feature: &str,
         api_url: &str,
         model: &str,
         api_key: &str,
         input: &str,
         questions: Map<String, Value>,
-    ) -> Result<DecisionsApiResponse, String> {
+    ) -> (
+        Result<DecisionsApiResponse, String>,
+        DecisionsCallRecordInput,
+    ) {
+        let started = Instant::now();
         let trimmed_key = api_key.trim();
+        let effective_model = if model.trim().is_empty() {
+            "gemini-decision-1"
+        } else {
+            model.trim()
+        };
+        let base_rec =
+            |status_code: u16,
+             ok: bool,
+             rate_limited: bool,
+             prompt_tokens: u64,
+             total_tokens: u64,
+             headers: UpstreamRateHeaders| DecisionsCallRecordInput {
+                key_hash: hash_api_key(trimmed_key),
+                feature: feature.to_string(),
+                model: effective_model.to_string(),
+                endpoint: api_url.trim().to_string(),
+                status_code,
+                ok,
+                rate_limited,
+                latency_ms: started.elapsed().as_millis() as u64,
+                prompt_tokens,
+                total_tokens,
+                upstream_limit: headers.limit,
+                upstream_remaining: headers.remaining,
+                upstream_reset: headers.reset,
+            };
+
         if trimmed_key.is_empty() {
-            return Err("decisions API key is empty".to_string());
+            return (
+                Err("decisions API key is empty".to_string()),
+                base_rec(0, false, false, 0, 0, UpstreamRateHeaders::default()),
+            );
         }
-        let endpoint = parse_decisions_endpoint(api_url)?;
+        let endpoint = match parse_decisions_endpoint(api_url) {
+            Ok(ep) => ep,
+            Err(err) => {
+                return (
+                    Err(err),
+                    base_rec(0, false, false, 0, 0, UpstreamRateHeaders::default()),
+                );
+            }
+        };
         let req_body = DecisionsApiRequest {
-            model: if model.trim().is_empty() {
-                "gemini-decision-1"
-            } else {
-                model.trim()
-            },
+            model: effective_model,
             input,
             questions,
         };
-        let payload = serde_json::to_vec(&req_body)
-            .map_err(|err| format!("failed to serialize decisions request: {err}"))?;
+        let payload = match serde_json::to_vec(&req_body) {
+            Ok(p) => p,
+            Err(err) => {
+                return (
+                    Err(format!("failed to serialize decisions request: {err}")),
+                    base_rec(0, false, false, 0, 0, UpstreamRateHeaders::default()),
+                );
+            }
+        };
 
-        let (status, body) = tokio::time::timeout(
+        let http_res = tokio::time::timeout(
             REQUEST_TIMEOUT,
             send_post_json(&endpoint, trimmed_key, Bytes::from(payload)),
         )
-        .await
-        .map_err(|_| "decisions API request timed out".to_string())??;
+        .await;
+        let (status, rate_headers, body) = match http_res {
+            Ok(Ok(v)) => v,
+            Ok(Err(err)) => {
+                return (
+                    Err(err),
+                    base_rec(0, false, false, 0, 0, UpstreamRateHeaders::default()),
+                );
+            }
+            Err(_) => {
+                return (
+                    Err("decisions API request timed out".to_string()),
+                    base_rec(0, false, false, 0, 0, UpstreamRateHeaders::default()),
+                );
+            }
+        };
+
+        let status_u16 = status.as_u16();
+        let rate_limited = status == StatusCode::TOO_MANY_REQUESTS;
 
         if !status.is_success() {
             let excerpt = String::from_utf8_lossy(&body)
@@ -351,15 +560,77 @@ impl DecisionsHttpClient {
                 .chars()
                 .take(240)
                 .collect::<String>();
-            return Err(format!(
-                "decisions API returned HTTP {}: {}",
-                status.as_u16(),
-                excerpt
-            ));
+            return (
+                Err(format!(
+                    "decisions API returned HTTP {status_u16}: {excerpt}"
+                )),
+                base_rec(status_u16, false, rate_limited, 0, 0, rate_headers),
+            );
         }
 
-        serde_json::from_slice::<DecisionsApiResponse>(&body)
-            .map_err(|err| format!("invalid decisions API JSON response: {err}"))
+        match serde_json::from_slice::<DecisionsApiResponse>(&body) {
+            Ok(parsed) => {
+                let (ptok, ttok) = if let Some(ref meta) = parsed.usage_metadata {
+                    (
+                        meta.prompt_token_count,
+                        meta.total_token_count.max(meta.prompt_token_count),
+                    )
+                } else if let Some(ref u) = parsed.usage {
+                    (u.prompt_tokens, u.total_tokens.max(u.prompt_tokens))
+                } else {
+                    (0, 0)
+                };
+                (
+                    Ok(parsed),
+                    base_rec(status_u16, true, rate_limited, ptok, ttok, rate_headers),
+                )
+            }
+            Err(err) => (
+                Err(format!("invalid decisions API JSON response: {err}")),
+                base_rec(status_u16, false, rate_limited, 0, 0, rate_headers),
+            ),
+        }
+    }
+}
+
+fn extract_rate_headers(headers: &HeaderMap) -> UpstreamRateHeaders {
+    let parse_u64 = |names: &[&str]| -> Option<u64> {
+        for n in names {
+            if let Some(val) = headers.get(*n).and_then(|v| v.to_str().ok()) {
+                if let Ok(num) = val.trim().parse::<u64>() {
+                    return Some(num);
+                }
+            }
+        }
+        None
+    };
+    let parse_str = |names: &[&str]| -> Option<String> {
+        for n in names {
+            if let Some(val) = headers.get(*n).and_then(|v| v.to_str().ok()) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        None
+    };
+    UpstreamRateHeaders {
+        limit: parse_u64(&[
+            "x-ratelimit-limit-requests",
+            "x-ratelimit-limit",
+            "ratelimit-limit",
+        ]),
+        remaining: parse_u64(&[
+            "x-ratelimit-remaining-requests",
+            "x-ratelimit-remaining",
+            "ratelimit-remaining",
+        ]),
+        reset: parse_str(&[
+            "x-ratelimit-reset-requests",
+            "x-ratelimit-reset",
+            "retry-after",
+        ]),
     }
 }
 
@@ -375,7 +646,7 @@ async fn send_post_json(
     endpoint: &ParsedEndpoint,
     api_key: &str,
     payload: Bytes,
-) -> Result<(StatusCode, Bytes), String> {
+) -> Result<(StatusCode, UpstreamRateHeaders, Bytes), String> {
     let tcp = tokio::time::timeout(
         CONNECT_TIMEOUT,
         TcpStream::connect((endpoint.host.as_str(), endpoint.port)),
@@ -412,7 +683,7 @@ async fn send_post_json(
 async fn execute_http1<S>(
     stream: S,
     req: Request<Full<Bytes>>,
-) -> Result<(StatusCode, Bytes), String>
+) -> Result<(StatusCode, UpstreamRateHeaders, Bytes), String>
 where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
@@ -431,12 +702,13 @@ where
         .map_err(|err| format!("decisions HTTP request failed: {err}"))?;
 
     let status = resp.status();
+    let rate_headers = extract_rate_headers(resp.headers());
     let collected = Limited::new(resp.into_body(), MAX_RESPONSE_BYTES)
         .collect()
         .await
         .map_err(|err| format!("failed to read decisions response body: {err}"))?;
 
-    Ok((status, collected.to_bytes()))
+    Ok((status, rate_headers, collected.to_bytes()))
 }
 
 fn parse_decisions_endpoint(raw_url: &str) -> Result<ParsedEndpoint, String> {
@@ -489,4 +761,26 @@ fn parse_decisions_endpoint(raw_url: &str) -> Result<ParsedEndpoint, String> {
         host_header: authority.to_string(),
         request_path,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hyper::header::HeaderValue;
+
+    #[test]
+    fn extract_rate_headers_reads_standard_and_vendor_headers() {
+        let mut hm = HeaderMap::new();
+        hm.insert(
+            "x-ratelimit-limit-requests",
+            HeaderValue::from_static("1000"),
+        );
+        hm.insert("x-ratelimit-remaining", HeaderValue::from_static("942"));
+        hm.insert("retry-after", HeaderValue::from_static("45"));
+
+        let parsed = extract_rate_headers(&hm);
+        assert_eq!(parsed.limit, Some(1000));
+        assert_eq!(parsed.remaining, Some(942));
+        assert_eq!(parsed.reset.as_deref(), Some("45"));
+    }
 }

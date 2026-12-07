@@ -1,15 +1,30 @@
-import { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Eye, RefreshCw, RotateCcw, ShieldAlert } from '../../../assets/work-flow-action-icons';
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import {
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Edit3,
+  Eye,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+} from '../../../assets/work-flow-action-icons';
 import { toast } from 'sonner';
 import { workflowsApi } from '../../../api/workflows';
 import { Button } from '../../../components/ui/Button';
 import { useI18n } from '../../../i18n';
 import type {
+  CustomClientEntry,
   SyncWorkflowResponse,
   WorkflowDiscoveredClientDto,
   WorkflowVerifyResponse,
 } from '../../../types/api';
 import { formatClientDisplayName, type ClientOption } from './workflowHelpers';
+
+const CustomClientPathModal = lazy(() =>
+  import('./CustomClientPathModal').then((m) => ({ default: m.CustomClientPathModal })),
+);
 
 interface WorkflowBindSyncLaunchPanelProps {
   workflowId: string | null;
@@ -18,6 +33,8 @@ interface WorkflowBindSyncLaunchPanelProps {
   syncedClients: string[];
   clientOptions: ClientOption[];
   discoveredClients: WorkflowDiscoveredClientDto[];
+  customClients?: CustomClientEntry[];
+  onClientsChanged?: () => void;
   onWorkflowSynced: (syncedClients: string[]) => void;
   onNotice: (msg: string) => void;
 }
@@ -29,26 +46,116 @@ export function WorkflowBindSyncLaunchPanel({
   syncedClients,
   clientOptions,
   discoveredClients,
+  customClients = [],
+  onClientsChanged,
   onWorkflowSynced,
   onNotice,
 }: WorkflowBindSyncLaunchPanelProps) {
   const { tx } = useI18n();
 
   const effectiveClientId = (plannerClientId || 'codex').trim();
-  const targetClientOption = useMemo(
+
+  const syncCandidates = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        detected: boolean;
+        isCustom: boolean;
+        overrideBuiltinId: string | null;
+        pathHint: string | null;
+        runtimeSources: string[];
+        syncSupported: boolean;
+      }
+    >();
+
+    for (const d of discoveredClients) {
+      const id = d.clientId.trim();
+      if (!id) continue;
+      const lower = id.toLowerCase();
+      map.set(lower, {
+        id,
+        name: d.name || id,
+        detected: Boolean(d.detected || d.installed),
+        isCustom: Boolean(d.isCustom || d.kind === 'custom'),
+        overrideBuiltinId: d.overrideBuiltinId ?? null,
+        pathHint: d.configPath || d.skillsDir || d.sessionsDir || null,
+        runtimeSources: d.runtimeSources ?? [],
+        syncSupported: Boolean(d.ruleSyncSupported || d.mcpSyncSupported || d.skillsDir),
+      });
+    }
+
+    for (const c of customClients) {
+      const targetId = (c.override_builtin_id || c.id).trim();
+      const lower = targetId.toLowerCase();
+      if (!targetId) continue;
+      if (!map.has(lower)) {
+        map.set(lower, {
+          id: targetId,
+          name: c.name || targetId,
+          detected: true,
+          isCustom: true,
+          overrideBuiltinId: c.override_builtin_id ?? null,
+          pathHint: c.rule_file_path || c.skills_dir || c.sessions_dir || c.mcp_config_path || null,
+          runtimeSources: ['Custom Client'],
+          syncSupported: Boolean(c.rule_file_path || c.skills_dir || c.mcp_config_path),
+        });
+      }
+    }
+
+    const effLower = effectiveClientId.toLowerCase();
+    if (!map.has(effLower)) {
+      const opt = clientOptions.find((o) => o.id.toLowerCase() === effLower);
+      map.set(effLower, {
+        id: effectiveClientId,
+        name: opt?.label || formatClientDisplayName(effectiveClientId, clientOptions),
+        detected: Boolean(opt?.installed || opt?.detected),
+        isCustom: Boolean(opt?.isCustom),
+        overrideBuiltinId: null,
+        pathHint: opt?.configPath ?? null,
+        runtimeSources: [],
+        syncSupported: true,
+      });
+    }
+
+    return Array.from(map.values());
+  }, [clientOptions, customClients, discoveredClients, effectiveClientId]);
+
+  const detectedOrCustomCandidates = useMemo(
     () =>
-      clientOptions.find(
-        (c) => c.id.trim().toLowerCase() === effectiveClientId.toLowerCase(),
-      ) ?? null,
-    [clientOptions, effectiveClientId],
+      syncCandidates.filter(
+        (c) =>
+          c.detected ||
+          c.isCustom ||
+          Boolean(c.overrideBuiltinId) ||
+          c.id.toLowerCase() === effectiveClientId.toLowerCase(),
+      ),
+    [effectiveClientId, syncCandidates],
   );
-  const discoveredTarget = useMemo(
+
+  const undetectedCandidates = useMemo(
     () =>
-      discoveredClients.find(
-        (d) => d.clientId.trim().toLowerCase() === effectiveClientId.toLowerCase(),
-      ) ?? null,
-    [discoveredClients, effectiveClientId],
+      syncCandidates.filter(
+        (c) =>
+          !(
+            c.detected ||
+            c.isCustom ||
+            Boolean(c.overrideBuiltinId) ||
+            c.id.toLowerCase() === effectiveClientId.toLowerCase()
+          ),
+      ),
+    [effectiveClientId, syncCandidates],
   );
+
+  const [selectedSyncIds, setSelectedSyncIds] = useState<string[]>(() =>
+    syncedClients.length > 0 ? syncedClients : [effectiveClientId],
+  );
+  const [showUndetected, setShowUndetected] = useState(false);
+  const [clientModalOpen, setClientModalOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<CustomClientEntry | null>(null);
+  const [editingBuiltinId, setEditingBuiltinId] = useState<string | null>(null);
+  const [editingBuiltinName, setEditingBuiltinName] = useState<string | null>(null);
 
   const [syncing, setSyncing] = useState(false);
   const [previewing, setPreviewing] = useState(false);
@@ -60,18 +167,62 @@ export function WorkflowBindSyncLaunchPanel({
   useEffect(() => {
     setSyncResult(null);
     setVerifyResult(null);
+    if (syncedClients.length > 0) {
+      setSelectedSyncIds(syncedClients);
+    } else {
+      const defaults = detectedOrCustomCandidates
+        .filter((c) => c.syncSupported && (c.detected || c.isCustom))
+        .map((c) => c.id);
+      setSelectedSyncIds(defaults.length > 0 ? defaults : [effectiveClientId]);
+    }
   }, [workflowId, effectiveClientId]);
+
+  const toggleSyncClient = (cid: string) => {
+    setSelectedSyncIds((prev) =>
+      prev.includes(cid) ? prev.filter((x) => x !== cid) : [...prev, cid],
+    );
+  };
+
+  const openNewClientModal = () => {
+    setEditingEntry(null);
+    setEditingBuiltinId(null);
+    setEditingBuiltinName(null);
+    setClientModalOpen(true);
+  };
+
+  const openEditClientModal = (cid: string, displayName: string, isCustom: boolean) => {
+    const customMatch = customClients.find(
+      (c) =>
+        c.id.toLowerCase() === cid.toLowerCase() ||
+        (c.override_builtin_id || '').toLowerCase() === cid.toLowerCase(),
+    );
+    if (customMatch && isCustom && !customMatch.override_builtin_id) {
+      setEditingEntry(customMatch);
+      setEditingBuiltinId(null);
+      setEditingBuiltinName(null);
+    } else if (customMatch) {
+      setEditingEntry(customMatch);
+      setEditingBuiltinId(cid);
+      setEditingBuiltinName(displayName);
+    } else {
+      setEditingEntry(null);
+      setEditingBuiltinId(cid);
+      setEditingBuiltinName(displayName);
+    }
+    setClientModalOpen(true);
+  };
 
   const handleRunSync = async (dryRun: boolean) => {
     if (!workflowId) {
       toast.error(tx('请先保存工作流后再同步到客户端', 'Save workflow before syncing'));
       return;
     }
+    const targetIds = selectedSyncIds.length > 0 ? selectedSyncIds : [effectiveClientId];
     if (dryRun) setPreviewing(true);
     else setSyncing(true);
     try {
       const res = await workflowsApi.sync(workflowId, {
-        client_ids: [effectiveClientId],
+        client_ids: targetIds,
         dry_run: dryRun,
         register_mcp: true,
       });
@@ -80,12 +231,12 @@ export function WorkflowBindSyncLaunchPanel({
         onWorkflowSynced(res.synced_clients);
         onNotice(
           tx(
-            `已安全同步 ${res.applied_files.length} 个客户端文件`,
-            `Synced ${res.applied_files.length} file(s)`,
+            `已同步 ${res.clients.length} 端 / ${res.applied_files.length} 个配置文件`,
+            `Synced ${res.applied_files.length} file(s) across ${res.clients.length} client(s)`,
           ),
         );
       } else {
-        onNotice(tx('已生成同步预览', 'Sync preview ready'));
+        onNotice(tx('已生成多端同步预览', 'Sync preview ready'));
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tx('同步失败', 'Sync failed'));
@@ -228,36 +379,140 @@ export function WorkflowBindSyncLaunchPanel({
         {tx(' 即可调用', ' in your client')}
       </div>
 
-      <div
-        data-testid="workflow-sync-locked-client"
-        className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-2 space-y-1 min-w-0"
-      >
+      <div className="space-y-1.5" data-testid="workflow-sync-clients-list">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                targetClientOption?.installed || discoveredTarget?.installed
-                  ? 'bg-[#10B981]'
-                  : 'bg-[#F59E0B]'
-              }`}
-            />
-            <span className="truncate text-[12px] font-semibold text-[#0F172A]">
-              {formatClientDisplayName(effectiveClientId, clientOptions)}
-            </span>
-          </div>
-          <span className="shrink-0 rounded border border-[#BFDBFE] bg-white px-1.5 py-0.2 text-[10px] font-medium text-[#1D4ED8]">
-            {tx('仅同步主控客户端', 'Planner Client Only')}
+          <span className="text-[11px] font-medium text-[#475569]">
+            {tx(
+              `选择同步目标端（已选 ${selectedSyncIds.length}）`,
+              `Target Clients (${selectedSyncIds.length} selected)`,
+            )}
           </span>
+          <button
+            type="button"
+            data-testid="workflow-add-custom-client-btn"
+            onClick={openNewClientModal}
+            className="inline-flex cursor-pointer items-center gap-0.5 rounded-md border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
+          >
+            <Plus className="h-2.5 w-2.5" />
+            <span>{tx('自定义 / 路径', 'Custom / Path')}</span>
+          </button>
         </div>
-        {(discoveredTarget?.runtimeSources?.length ?? 0) > 0 && (
-          <div className="text-[10.5px] text-[#475569] truncate" title={discoveredTarget?.runtimeSources?.join(', ')}>
-            {tx('模型来源：', 'Sources: ')}
-            {discoveredTarget?.runtimeSources?.join(' · ')}
-          </div>
-        )}
-        {(discoveredTarget?.configPath || targetClientOption?.configPath) && (
-          <div className="truncate font-mono text-[10px] text-[#64748B]">
-            {discoveredTarget?.configPath || targetClientOption?.configPath}
+
+        <div className="space-y-1.5">
+          {detectedOrCustomCandidates.map((cand) => {
+            const checked = selectedSyncIds.some(
+              (id) => id.toLowerCase() === cand.id.toLowerCase(),
+            );
+            const isPlanner = cand.id.toLowerCase() === effectiveClientId.toLowerCase();
+            return (
+              <div
+                key={cand.id}
+                data-testid={`workflow-sync-client-${cand.id}`}
+                className={`rounded-xl border px-2.5 py-1.5 transition-colors min-w-0 ${
+                  checked
+                    ? 'border-[#BFDBFE] bg-[#EFF6FF]'
+                    : 'border-[#E2E8F0] bg-[#FAFBFD]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <label className="flex flex-1 cursor-pointer items-center gap-1.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleSyncClient(cand.id)}
+                      className="h-3.5 w-3.5 rounded border-[#94A3B8] text-[#2563EB]"
+                    />
+                    <span
+                      className={`h-2 w-2 shrink-0 rounded-full ${
+                        cand.detected ? 'bg-[#10B981]' : 'bg-[#F59E0B]'
+                      }`}
+                    />
+                    <span className="truncate text-[12px] font-semibold text-[#0F172A]">
+                      {cand.name}
+                    </span>
+                    {isPlanner && (
+                      <span className="shrink-0 rounded border border-[#BFDBFE] bg-white px-1 py-0 text-[9.5px] font-medium text-[#1D4ED8]">
+                        {tx('主控', 'Planner')}
+                      </span>
+                    )}
+                    {cand.isCustom && (
+                      <span className="shrink-0 rounded border border-[#DDD6FE] bg-[#F5F3FF] px-1 py-0 text-[9.5px] font-medium text-[#6D28D9]">
+                        {cand.overrideBuiltinId ? tx('自定义路径', 'Override') : tx('自定义端', 'Custom')}
+                      </span>
+                    )}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => openEditClientModal(cand.id, cand.name, cand.isCustom)}
+                    title={tx('配置 / 覆写该端路径', 'Configure / override client paths')}
+                    className="cursor-pointer rounded p-1 text-[#64748B] hover:bg-white hover:text-[#2563EB]"
+                  >
+                    <Edit3 className="h-3 w-3" />
+                  </button>
+                </div>
+                {cand.pathHint && (
+                  <div className="mt-0.5 pl-5 truncate font-mono text-[10px] text-[#64748B]" title={cand.pathHint}>
+                    {cand.pathHint}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {undetectedCandidates.length > 0 && (
+          <div className="pt-0.5">
+            <button
+              type="button"
+              onClick={() => setShowUndetected((v) => !v)}
+              className="flex w-full cursor-pointer items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-medium text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#334155]"
+              data-testid="workflow-undetected-toggle"
+            >
+              {showUndetected ? (
+                <ChevronDown className="h-3 w-3 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3 w-3 shrink-0" />
+              )}
+              <span>
+                {tx(
+                  `未检测到 (${undetectedCandidates.length}) — 点击配置路径或强制勾选`,
+                  `Undetected (${undetectedCandidates.length}) — configure path`,
+                )}
+              </span>
+            </button>
+
+            {showUndetected && (
+              <div className="mt-1 space-y-1 pl-1">
+                {undetectedCandidates.map((cand) => {
+                  const checked = selectedSyncIds.some(
+                    (id) => id.toLowerCase() === cand.id.toLowerCase(),
+                  );
+                  return (
+                    <div
+                      key={cand.id}
+                      className="flex items-center justify-between gap-1.5 rounded-lg border border-dashed border-[#CBD5E1] bg-[#FAFBFD] px-2 py-1 text-[11.5px]"
+                    >
+                      <label className="flex flex-1 cursor-pointer items-center gap-1.5 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleSyncClient(cand.id)}
+                          className="h-3.5 w-3.5 rounded border-[#94A3B8] text-[#2563EB]"
+                        />
+                        <span className="truncate font-medium text-[#475569]">{cand.name}</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => openEditClientModal(cand.id, cand.name, cand.isCustom)}
+                        className="cursor-pointer shrink-0 rounded border border-[#DCE4F0] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#2563EB] hover:border-[#2563EB]"
+                      >
+                        {tx('配置路径', 'Set Path')}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -268,13 +523,17 @@ export function WorkflowBindSyncLaunchPanel({
           variant="primary"
           data-testid="workflow-sync-btn"
           loading={syncing}
-          disabled={!workflowId}
+          disabled={!workflowId || selectedSyncIds.length === 0}
           leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
           onClick={() => void handleRunSync(false)}
         >
           {tx(
-            `同步到 ${formatClientDisplayName(effectiveClientId, clientOptions)}`,
-            `Sync ${formatClientDisplayName(effectiveClientId, clientOptions)}`,
+            selectedSyncIds.length <= 1
+              ? `同步到 ${formatClientDisplayName(selectedSyncIds[0] || effectiveClientId, clientOptions)}`
+              : `同步到所选 ${selectedSyncIds.length} 端`,
+            selectedSyncIds.length <= 1
+              ? `Sync ${formatClientDisplayName(selectedSyncIds[0] || effectiveClientId, clientOptions)}`
+              : `Sync ${selectedSyncIds.length} Clients`,
           )}
         </Button>
         <Button
@@ -464,6 +723,20 @@ export function WorkflowBindSyncLaunchPanel({
             })}
           </div>
         </div>
+      )}
+      {clientModalOpen && (
+        <Suspense fallback={null}>
+          <CustomClientPathModal
+            open={clientModalOpen}
+            initialEntry={editingEntry}
+            overrideBuiltinId={editingBuiltinId}
+            overrideBuiltinName={editingBuiltinName}
+            onClose={() => setClientModalOpen(false)}
+            onSaved={() => {
+              onClientsChanged?.();
+            }}
+          />
+        </Suspense>
       )}
     </section>
   );

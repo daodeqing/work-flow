@@ -1,17 +1,19 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::dto::common::ProjectStatus;
 use crate::dto::github::{
     GitHubAccountStatusDto, GitHubAutoMatchItemDto, GitHubAutoMatchResponse, GitHubRepoItemDto,
-    GitHubRepoSnapshotDto,
+    GitHubRepoSnapshotDto, ImportGitHubRepoErrorDto, ImportGitHubReposRequest,
+    ImportGitHubReposResponse,
 };
+use crate::dto::projects::CreateProjectRequest;
 use crate::error::{WpError, WpResult};
 use crate::git::configure_background_command;
-use crate::projects::list_projects;
+use crate::projects::{create_project, get_project_by_id, list_projects};
 
 pub fn validate_github_repo_slug(raw: &str) -> WpResult<String> {
     let trimmed = raw.trim().trim_end_matches(".git").trim_matches('/');
@@ -217,7 +219,7 @@ pub fn normalize_match_key(raw: &str) -> String {
     s.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
 }
 
-fn inspect_local_github_origin(local_path: &str) -> Option<String> {
+pub(crate) fn inspect_local_github_origin(local_path: &str) -> Option<String> {
     let dir = Path::new(local_path.trim());
     if !dir.is_dir() {
         return None;
@@ -351,6 +353,147 @@ pub fn auto_match_projects_to_github(
     })
 }
 
+pub fn import_github_repos(
+    conn: &Connection,
+    data_root: &Path,
+    stale_threshold_days: u32,
+    req: ImportGitHubReposRequest,
+) -> WpResult<ImportGitHubReposResponse> {
+    if req.items.is_empty() {
+        return Ok(ImportGitHubReposResponse {
+            imported: Vec::new(),
+            skipped: Vec::new(),
+            errors: Vec::new(),
+        });
+    }
+
+    let cached_repos = list_cached_github_repos(conn)?;
+    let cached_by_lower: HashMap<String, GitHubRepoItemDto> = cached_repos
+        .into_iter()
+        .map(|r| (r.full_name.trim().to_ascii_lowercase(), r))
+        .collect();
+
+    let existing_projects = list_projects(conn, stale_threshold_days, Default::default())?;
+    let mut tracked_repos_lower: HashSet<String> = HashSet::new();
+    for p in &existing_projects {
+        if p.status == ProjectStatus::Archived {
+            continue;
+        }
+        if let Some(ref gh) = p.github_repo {
+            tracked_repos_lower.insert(gh.trim().to_ascii_lowercase());
+        }
+    }
+
+    let mut imported = Vec::new();
+    let mut skipped = Vec::new();
+    let mut errors = Vec::new();
+    let mut seen_req: HashSet<String> = HashSet::new();
+    let now = Utc::now().to_rfc3339();
+
+    for item in req.items {
+        let slug = match validate_github_repo_slug(&item.full_name) {
+            Ok(s) => s,
+            Err(err) => {
+                errors.push(ImportGitHubRepoErrorDto {
+                    full_name: item.full_name,
+                    message: err.to_string(),
+                });
+                continue;
+            }
+        };
+        let key = slug.to_ascii_lowercase();
+        if !seen_req.insert(key.clone()) || tracked_repos_lower.contains(&key) {
+            skipped.push(slug);
+            continue;
+        }
+
+        let cached = cached_by_lower.get(&key);
+        let canonical_full_name = cached
+            .map(|r| r.full_name.clone())
+            .unwrap_or_else(|| slug.clone());
+        let repo_short_name = canonical_full_name
+            .split('/')
+            .nth(1)
+            .unwrap_or(&canonical_full_name)
+            .to_string();
+
+        let project_name = item
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| cached.map(|r| r.name.clone()))
+            .unwrap_or(repo_short_name);
+
+        let description = item
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| {
+                cached
+                    .and_then(|r| r.description.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToOwned::to_owned)
+            });
+
+        let status = item.status.unwrap_or(ProjectStatus::Incubating);
+        let create_req = CreateProjectRequest {
+            name: project_name,
+            slug: None,
+            description,
+            status: Some(status),
+            next_action: None,
+            local_path: None,
+            quick_commands: Vec::new(),
+        };
+
+        match create_project(conn, data_root, stale_threshold_days, create_req) {
+            Ok(created) => {
+                let valid_pushed_at = cached
+                    .and_then(|r| r.pushed_at.as_deref())
+                    .map(str::trim)
+                    .filter(|ts| DateTime::parse_from_rfc3339(ts).is_ok());
+
+                conn.execute(
+                    "UPDATE projects
+                     SET github_repo = ?1,
+                         last_activity_at = COALESCE(?2, last_activity_at),
+                         updated_at = ?3
+                     WHERE id = ?4",
+                    params![canonical_full_name, valid_pushed_at, now, created.id],
+                )?;
+                let _ = conn.execute(
+                    "UPDATE project_status_events
+                     SET note = 'Imported from GitHub'
+                     WHERE project_id = ?1 AND from_status IS NULL",
+                    params![created.id],
+                );
+
+                tracked_repos_lower.insert(key);
+                let enriched =
+                    get_project_by_id(conn, stale_threshold_days, &created.id).unwrap_or(created);
+                imported.push(enriched);
+            }
+            Err(err) => {
+                errors.push(ImportGitHubRepoErrorDto {
+                    full_name: canonical_full_name,
+                    message: err.to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(ImportGitHubReposResponse {
+        imported,
+        skipped,
+        errors,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -461,5 +604,79 @@ mod tests {
             u2.github_repo.as_deref(),
             Some("router-for-me/EasyCLIProxyAPI")
         );
+    }
+
+    #[test]
+    fn import_github_repos_creates_remote_projects_dedupes_and_preserves_pushed_at() {
+        use crate::dto::github::ImportGitHubRepoItem;
+
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let conn = open_connection(&data_root.join("hub.db")).unwrap();
+
+        let mut r1 = sample_repo("daodeqing/cpa-plugin-GFlow");
+        r1.stargazers_count = 7;
+        r1.description = Some("GFlow plugin".to_string());
+        r1.pushed_at = Some("2026-11-07T01:02:52Z".to_string());
+        let r2 = sample_repo("daodeqing/codex-keyport");
+        save_github_repos_catalog(&conn, &[r1, r2]).unwrap();
+
+        let resp = import_github_repos(
+            &conn,
+            &data_root,
+            7,
+            ImportGitHubReposRequest {
+                items: vec![
+                    ImportGitHubRepoItem {
+                        full_name: "daodeqing/cpa-plugin-GFlow".to_string(),
+                        name: None,
+                        status: None,
+                        description: None,
+                    },
+                    ImportGitHubRepoItem {
+                        full_name: "daodeqing/cpa-plugin-GFlow".to_string(),
+                        name: None,
+                        status: None,
+                        description: None,
+                    },
+                    ImportGitHubRepoItem {
+                        full_name: "invalid-slug".to_string(),
+                        name: None,
+                        status: None,
+                        description: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        assert_eq!(resp.imported.len(), 1);
+        assert_eq!(resp.skipped.len(), 1);
+        assert_eq!(resp.errors.len(), 1);
+        let p = &resp.imported[0];
+        assert_eq!(p.name, "cpa-plugin-GFlow");
+        assert_eq!(p.local_path, None);
+        assert_eq!(p.github_repo.as_deref(), Some("daodeqing/cpa-plugin-GFlow"));
+        assert_eq!(p.status, ProjectStatus::Incubating);
+        assert_eq!(p.description.as_deref(), Some("GFlow plugin"));
+        assert_eq!(p.last_activity_at, "2026-11-07T01:02:52Z");
+
+        // Second import skips already tracked repo
+        let resp2 = import_github_repos(
+            &conn,
+            &data_root,
+            7,
+            ImportGitHubReposRequest {
+                items: vec![ImportGitHubRepoItem {
+                    full_name: "DAODEQING/cpa-plugin-GFlow".to_string(),
+                    name: None,
+                    status: None,
+                    description: None,
+                }],
+            },
+        )
+        .unwrap();
+        assert!(resp2.imported.is_empty());
+        assert_eq!(resp2.skipped.len(), 1);
     }
 }

@@ -11,12 +11,13 @@ use wp_core::dto::sync::{
 };
 use wp_core::dto::workbench::{
     BatchDeleteSkillsRequest, BatchDeleteSkillsResponse, ClientInstructionDto,
-    DeleteWorkbenchSkillQuery, InstructionsOverviewResponse, ManagedSkillDetailDto,
-    RestoreSkillBackupRequest, RestoreSkillBackupResponse, SkillBackupDiffResponse,
-    SkillBackupItemDto, SkillWorkbenchDetailQuery, SkillWorkbenchListQuery,
-    SkillWorkbenchListResponse, SkillWorkbenchMutationResponse, SyncInstructionsRequest,
-    SyncInstructionsResponse, SyncWorkbenchSkillRequest, UpdateClientInstructionRequest,
-    UpsertWorkbenchSkillRequest,
+    DeleteProjectAgentFileRequest, DeleteProjectAgentFileResponse, DeleteWorkbenchSkillQuery,
+    InstructionsOverviewResponse, ManagedSkillDetailDto, ProjectAgentFileDto,
+    ProjectAgentsOverviewResponse, RestoreSkillBackupRequest, RestoreSkillBackupResponse,
+    SkillBackupDiffResponse, SkillBackupItemDto, SkillWorkbenchDetailQuery,
+    SkillWorkbenchListQuery, SkillWorkbenchListResponse, SkillWorkbenchMutationResponse,
+    SyncInstructionsRequest, SyncInstructionsResponse, SyncWorkbenchSkillRequest,
+    UpdateClientInstructionRequest, UpdateProjectAgentFileRequest, UpsertWorkbenchSkillRequest,
 };
 
 #[derive(Debug, Clone, serde::Deserialize, Default)]
@@ -183,6 +184,43 @@ pub async fn sync_instructions(
     let synced_targets = resp.updated.iter().map(|u| u.file_path.clone()).collect();
     state.emit_event(HubEvent::SyncCompleted {
         synced_targets,
+        drift_count: 0,
+    });
+    Ok(Json(resp))
+}
+
+pub async fn list_project_agent_files(
+    State(state): State<AppState>,
+) -> Result<Json<ProjectAgentsOverviewResponse>, ApiError> {
+    let resp = state
+        .run_core(|core| core.list_project_agent_files())
+        .await?;
+    Ok(Json(resp))
+}
+
+pub async fn update_project_agent_file(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<UpdateProjectAgentFileRequest>,
+) -> Result<Json<ProjectAgentFileDto>, ApiError> {
+    let dto = state
+        .run_core(move |core| core.update_project_agent_file(req))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: vec![dto.file_path.clone()],
+        drift_count: 0,
+    });
+    Ok(Json(dto))
+}
+
+pub async fn delete_project_agent_file(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<DeleteProjectAgentFileRequest>,
+) -> Result<Json<DeleteProjectAgentFileResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.delete_project_agent_file(req))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: vec![resp.deleted_path.clone()],
         drift_count: 0,
     });
     Ok(Json(resp))
@@ -371,4 +409,34 @@ pub async fn toggle_watcher(
 ) -> Result<Json<wp_core::dto::sync::WatcherStatusDto>, ApiError> {
     let status = state.watcher.set_paused(req.paused);
     Ok(Json(status))
+}
+
+// --- Skill Download & Multi-Target Installer ---
+
+pub async fn search_skills(
+    State(state): State<AppState>,
+    AppQuery(query): AppQuery<crate::skill_installer::SkillSearchQuery>,
+) -> Result<Json<crate::skill_installer::SkillSearchResponseDto>, ApiError> {
+    let resp = crate::skill_installer::search_github_skills(&state, &query.q).await?;
+    Ok(Json(resp))
+}
+
+pub async fn preview_skill_install(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<crate::skill_installer::PreviewSkillInstallRequest>,
+) -> Result<Json<crate::skill_installer::PreviewSkillInstallResponse>, ApiError> {
+    let resp = crate::skill_installer::preview_skill_source(&state, req).await?;
+    Ok(Json(resp))
+}
+
+pub async fn execute_skill_install(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<crate::skill_installer::ExecuteSkillInstallRequest>,
+) -> Result<Json<wp_core::dto::workbench::InstallSkillBundleResponse>, ApiError> {
+    let resp = crate::skill_installer::install_skill_from_source(&state, req).await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: resp.written_paths.clone(),
+        drift_count: 0,
+    });
+    Ok(Json(resp))
 }

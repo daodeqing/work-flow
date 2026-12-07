@@ -446,6 +446,7 @@ fn custom_models_and_clients_registry_no_hardcoded_walls() {
                 rule_format: None,
                 mcp_config_path: None,
                 mcp_config_format: None,
+                ..Default::default()
             })
             .unwrap_err();
         assert_eq!(
@@ -467,6 +468,7 @@ fn custom_models_and_clients_registry_no_hardcoded_walls() {
             rule_format: None,
             mcp_config_path: None,
             mcp_config_format: None,
+            ..Default::default()
         })
         .unwrap_err();
     assert_eq!(blank_id_err.kind(), ErrorKind::PathSafety);
@@ -483,6 +485,7 @@ fn custom_models_and_clients_registry_no_hardcoded_walls() {
             rule_format: None,
             mcp_config_path: None,
             mcp_config_format: None,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(auto_gemini.id, "custom-gemini");
@@ -520,6 +523,7 @@ fn custom_models_and_clients_registry_no_hardcoded_walls() {
             rule_format: Some("markdown_managed".to_string()),
             mcp_config_path: None,
             mcp_config_format: None,
+            ..Default::default()
         })
         .unwrap_err();
     assert_eq!(xdt_err.kind(), ErrorKind::PathSafety);
@@ -547,6 +551,7 @@ fn custom_models_and_clients_registry_no_hardcoded_walls() {
                     .into(),
             ),
             mcp_config_format: Some("json_mcp_servers".to_string()),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(custom.id, "opencode");
@@ -629,6 +634,7 @@ fn workflow_sync_preserves_user_configs_enforces_antigravity_cap_and_rolls_back(
         rule_format: Some("markdown_managed".to_string()),
         mcp_config_path: Some(custom_md_mcp.to_string_lossy().into()),
         mcp_config_format: Some("json_mcp_servers".to_string()),
+        ..Default::default()
     })
     .unwrap();
 
@@ -644,6 +650,7 @@ fn workflow_sync_preserves_user_configs_enforces_antigravity_cap_and_rolls_back(
         rule_format: Some("dedicated_file".to_string()),
         mcp_config_path: Some(custom_ded_mcp.to_string_lossy().into()),
         mcp_config_format: Some("toml_mcp_servers".to_string()),
+        ..Default::default()
     })
     .unwrap();
 
@@ -1012,6 +1019,7 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
         rule_format: Some("dedicated_file".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
 
@@ -1082,6 +1090,7 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
         rule_format: Some("markdown_managed".to_string()),
         mcp_config_path: Some(same_path.to_string_lossy().into()),
         mcp_config_format: Some("json_mcp_servers".to_string()),
+        ..Default::default()
     })
     .unwrap();
     let err_self = core
@@ -1113,6 +1122,7 @@ fn workflow_sync_windows_case_variant_path_collision_prevented() {
         rule_format: Some("markdown_managed".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
     let wf2 = core
@@ -1320,6 +1330,7 @@ fn workflow_sync_symlink_and_junction_safety() {
         rule_format: Some("markdown_managed".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
     let err_a = core
@@ -1351,6 +1362,7 @@ fn workflow_sync_symlink_and_junction_safety() {
         rule_format: Some("markdown_managed".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
     let err_b = core
@@ -1389,6 +1401,7 @@ fn workflow_sync_symlink_and_junction_safety() {
         rule_format: Some("markdown_managed".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
     let err_c = core
@@ -1418,6 +1431,7 @@ fn workflow_sync_symlink_and_junction_safety() {
         rule_format: Some("markdown_managed".to_string()),
         mcp_config_path: None,
         mcp_config_format: None,
+        ..Default::default()
     })
     .unwrap();
     let err_d = core
@@ -1485,6 +1499,7 @@ fn workflow_sync_symlink_and_junction_safety() {
             rule_format: Some("markdown_managed".to_string()),
             mcp_config_path: None,
             mcp_config_format: None,
+            ..Default::default()
         })
         .unwrap();
         let err_sym_dry = core
@@ -1549,6 +1564,7 @@ fn custom_registry_early_validation_model_filter_and_subagent_conflict() {
                 rule_format: Some("markdown_managed".to_string()),
                 mcp_config_path: None,
                 mcp_config_format: None,
+                ..Default::default()
             })
             .unwrap_err();
         assert_eq!(
@@ -1569,6 +1585,7 @@ fn custom_registry_early_validation_model_filter_and_subagent_conflict() {
             rule_format: Some("markdown_managed".to_string()),
             mcp_config_path: Some("~/custom/mcp.json".to_string()),
             mcp_config_format: Some("json_mcp_servers".to_string()),
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(valid_home_client.rule_file_path, "~/custom/RULES.md");
@@ -1586,6 +1603,7 @@ fn custom_registry_early_validation_model_filter_and_subagent_conflict() {
                 rule_format: Some("markdown_managed".to_string()),
                 mcp_config_path: Some("../evil.json".to_string()),
                 mcp_config_format: None,
+                ..Default::default()
             },
         )
         .unwrap_err();
@@ -2292,4 +2310,64 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
             path.display()
         );
     }
+}
+
+#[test]
+fn custom_client_override_validation_and_multi_client_sync() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, _, _, _, _, _, clients_dir) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let wf = create_sample_workflow(&core);
+
+    let custom_skills = clients_dir.join("gpt-custom").join("skills");
+    let custom_rule = clients_dir.join("gpt-custom").join("RULES.md");
+    std::fs::create_dir_all(&custom_skills).unwrap();
+
+    let gpt = core
+        .create_custom_client(UpsertCustomClientRequest {
+            name: "ChatGPT Desktop".to_string(),
+            rule_file_path: Some(custom_rule.to_string_lossy().into()),
+            rule_format: Some("markdown_managed".to_string()),
+            skills_dir: Some(custom_skills.to_string_lossy().into()),
+            ..Default::default()
+        })
+        .unwrap();
+
+    // Override `t3` paths cleanly, then reject duplicate override for same builtin
+    let t3_rule = clients_dir.join("custom-t3").join("T3_INSTRUCTIONS.md");
+    let t3_skills = clients_dir.join("custom-t3").join("skills");
+    std::fs::create_dir_all(&t3_skills).unwrap();
+    core.create_custom_client(UpsertCustomClientRequest {
+        name: "T3 Override".to_string(),
+        override_builtin_id: Some("t3".to_string()),
+        rule_file_path: Some(t3_rule.to_string_lossy().into()),
+        rule_format: Some("markdown_managed".to_string()),
+        skills_dir: Some(t3_skills.to_string_lossy().into()),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let dup = core.create_custom_client(UpsertCustomClientRequest {
+        name: "T3 Conflict".to_string(),
+        override_builtin_id: Some("t3".to_string()),
+        ..Default::default()
+    });
+    assert!(matches!(dup, Err(ref e) if e.kind() == ErrorKind::Conflict));
+
+    let res = core
+        .sync_workflow(
+            &wf.id,
+            SyncWorkflowRequest {
+                client_ids: vec![gpt.id.clone(), "t3".to_string()],
+                dry_run: false,
+                register_mcp: Some(false),
+                command_path: None,
+            },
+        )
+        .unwrap();
+    assert!(res.clients.iter().all(|c| c.status == "applied"));
+    assert!(custom_rule.is_file());
+    assert!(custom_skills.join("workflow").join("SKILL.md").is_file());
+    assert!(t3_rule.is_file());
+    assert!(t3_skills.join("workflow").join("SKILL.md").is_file());
 }

@@ -3,6 +3,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   ExternalLink,
   GitBranch,
   Globe,
@@ -14,6 +15,7 @@ import {
 } from '../assets/work-flow-action-icons';
 import { toast } from 'sonner';
 import { hubApi, openExternalUrl } from '../api/client';
+import { ClientDiagnosticsCard } from '../components/settings/ClientDiagnosticsCard';
 import { DecisionsConfigCard } from '../components/settings/DecisionsConfigCard';
 import { RemoteServersCard } from '../components/settings/RemoteServersCard';
 import { Button } from '../components/ui/Button';
@@ -33,6 +35,7 @@ import type {
 export interface SettingsViewProps {
   projects?: ProjectSummary[];
   onRefreshProjects: () => void;
+  onOpenGitHubImport?: () => void;
 }
 
 const connectionsCache: {
@@ -69,6 +72,7 @@ function validateGitHubToken(raw: string, tx: (zh: string, en: string) => string
 export function SettingsView({
   projects,
   onRefreshProjects,
+  onOpenGitHubImport,
 }: SettingsViewProps): ReactElement {
   const { tx, lang, toggleLang } = useI18n();
 
@@ -201,6 +205,16 @@ export function SettingsView({
       window.clearInterval(timer);
     };
   }, [ghFlow, onRefreshProjects, tx]);
+
+  const trackedGitHubCount = useMemo(() => {
+    const seen = new Set<string>();
+    for (const p of projects ?? []) {
+      if (p.github_repo?.trim()) {
+        seen.add(p.github_repo.trim().toLowerCase());
+      }
+    }
+    return seen.size;
+  }, [projects]);
 
   const defaultRepoSlug = useMemo(() => {
     const fromMatch = ghMatchRes?.matched[0]?.github_repo?.trim();
@@ -425,6 +439,9 @@ export function SettingsView({
                 <span>@{ghStatus.username || 'github'}</span>
                 <span className="text-[#059669]/80 tabular-nums">
                   · {tx(`${ghStatus.cached_repos_count} 仓库`, `${ghStatus.cached_repos_count} repos`)}
+                  {ghStatus.cached_repos_count > 0
+                    ? tx(` · 已追踪 ${trackedGitHubCount}`, ` · ${trackedGitHubCount} tracked`)
+                    : ''}
                 </span>
               </span>
             ) : (
@@ -437,6 +454,18 @@ export function SettingsView({
           <div className="flex flex-wrap items-center gap-2">
             {ghStatus?.connected ? (
               <>
+                {onOpenGitHubImport && (
+                  <Button
+                    type="button"
+                    data-testid="github-import-repos-btn"
+                    variant="secondary"
+                    size="sm"
+                    leadingIcon={<Download className="h-3.5 w-3.5" />}
+                    onClick={onOpenGitHubImport}
+                  >
+                    {tx('导入仓库', 'Import Repos')}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   data-testid="github-auto-match-btn"
@@ -725,10 +754,13 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* 2. First-Class Card: Gemini Decisions Routing */}
+      {/* 2. First-Class Card: AI Client Discovery & Scan Diagnostics */}
+      <ClientDiagnosticsCard />
+
+      {/* 3. First-Class Card: Gemini Decisions Routing */}
       <DecisionsConfigCard />
 
-      {/* 3. First-Class Card: Remote Servers (Promoted from collapsed Advanced) */}
+      {/* 4. First-Class Card: Remote Servers (Promoted from collapsed Advanced) */}
       <RemoteServersCard defaultRepoSlug={defaultRepoSlug} />
     </div>
   );
