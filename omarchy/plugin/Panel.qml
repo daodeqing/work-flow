@@ -230,16 +230,19 @@ Panel {
       return (meta.hasPr && meta.prLine) ? meta.prLine : strings.t("output.openPr.empty")
     }
     if (kind === "shipped") {
-      return strings.t("output.shipped.sub")
-        .arg(fn(meta.merged14d))
-        .arg(fn(meta.releases14d))
-        .arg(fn(meta.milestones14d))
+      var shipParts = []
+      if (Number(meta.merged14d || 0) > 0) shipParts.push(strings.t("output.shipped.merged").arg(fn(meta.merged14d)))
+      if (Number(meta.releases14d || 0) > 0) shipParts.push(strings.t("output.shipped.rel").arg(fn(meta.releases14d)))
+      if (Number(meta.milestones14d || 0) > 0) shipParts.push(strings.t("output.shipped.ms").arg(fn(meta.milestones14d)))
+      return shipParts.join(" · ")
     }
     if (kind === "alert") {
       return strings.t("output.alert.sub")
     }
     if (kind === "ideas") {
-      return strings.t("output.ideas.sub").arg(fn(meta.completed))
+      return Number(meta.completed || 0) > 0
+        ? strings.t("output.ideas.sub").arg(fn(meta.completed))
+        : ""
     }
     return out.subtitle || ""
   }
@@ -701,7 +704,7 @@ Panel {
 
       // Green count (Healthy projects)
       Row {
-        visible: root.hubOnline && (root.showGreenCount || (root.summary.red === 0 && root.summary.yellow === 0))
+        visible: root.hubOnline && ((root.showGreenCount && root.summary.green > 0) || (root.summary.red === 0 && root.summary.yellow === 0))
         spacing: 3
         Rectangle {
           width: 7; height: 7; radius: 4
@@ -710,7 +713,7 @@ Panel {
         }
         Text {
           textFormat: Text.PlainText
-          text: String(root.summary.green)
+          text: root.fn(root.summary.green)
           color: root.barForeground
           font.family: root.fontFamily
           font.pixelSize: Style.font.body
@@ -858,15 +861,16 @@ Panel {
         // Tone filter chips
         Repeater {
           model: [
-            { key: "red", label: root.fn(root.summary.red), dot: "#EF4444" },
-            { key: "yellow", label: root.fn(root.summary.yellow), dot: "#F59E0B" },
-            { key: "green", label: root.fn(root.summary.green), dot: "#10B981" }
+            { key: "red", count: root.summary.red, label: root.fn(root.summary.red), dot: "#EF4444" },
+            { key: "yellow", count: root.summary.yellow, label: root.fn(root.summary.yellow), dot: "#F59E0B" },
+            { key: "green", count: root.summary.green, label: root.fn(root.summary.green), dot: "#10B981" }
           ]
           delegate: Rectangle {
             id: toneChip
             required property var modelData
             readonly property bool selected: root.activeView === "flow" && root.toneFilter === toneChip.modelData.key
-            implicitWidth: chipRow.implicitWidth + 10
+            visible: Number(toneChip.modelData.count || 0) > 0 || toneChip.selected
+            implicitWidth: visible ? (chipRow.implicitWidth + 10) : 0
             implicitHeight: 22
             radius: Math.max(3, Style.cornerRadius - 2)
             color: toneChip.selected
@@ -914,48 +918,66 @@ Panel {
         }
       }
 
-      // Unified 3-column WorkflowFlowMap (AI 协作端 -> 焦点项目 -> 交付与关注)
+      // Hairline divider separating header from flattened FlowMap
       Rectangle {
-        id: flowMapBox
         visible: root.hubOnline && root.activeView === "flow"
         Layout.fillWidth: true
-        radius: Style.cornerRadius
-        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.03)
-        border.width: 1
-        border.color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.14)
-        clip: true
+        height: 1
+        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.10)
+      }
 
-        readonly property int sideMargin: 12
-        readonly property int headerH: 28
-        readonly property int leftColW: 158
-        readonly property int rightColW: 204
-        readonly property int channelGap: 42
+      // Unified 3-column WorkflowFlowMap inside scrollable Flickable (prevents clipping on +N expand)
+      Flickable {
+        id: flowScroll
+        visible: root.hubOnline && root.activeView === "flow"
+        Layout.fillWidth: true
+        readonly property real maxFlowH: Style.space(370)
+        Layout.preferredHeight: Math.min(maxFlowH, flowMapBox.implicitHeight)
+        contentWidth: width
+        contentHeight: flowMapBox.implicitHeight
+        clip: true
+        interactive: contentHeight > height
+
+      Rectangle {
+        id: flowMapBox
+        width: flowScroll.width
+        radius: 0
+        color: "transparent"
+        border.width: 0
+        clip: false
+
+        readonly property int sideMargin: 4
+        readonly property int headerH: 26
+        readonly property int leftColW: 118
+        readonly property int rightColW: 134
+        readonly property int midColW: 248
+        readonly property int channelGap: Math.max(48, Math.floor((width - sideMargin * 2 - leftColW - rightColW - midColW) / 2))
         readonly property int leftColX: sideMargin
-        readonly property int midColX: sideMargin + leftColW + channelGap
+        readonly property int midColX: Math.round(sideMargin + leftColW + channelGap)
         readonly property int rightColX: Math.round(width - sideMargin - rightColW)
-        readonly property int midColW: Math.round(Math.max(220, width - sideMargin * 2 - leftColW - rightColW - channelGap * 2))
-        readonly property int clientH: 36
-        readonly property int clientGap: 8
-        readonly property int projH: 54
-        readonly property int projGap: 8
-        readonly property int outH: 54
-        readonly property int outGap: 8
+        readonly property int clientH: 30
+        readonly property int clientGap: 6
+        readonly property int projH: 46
+        readonly property int projGap: 6
+        readonly property int outH: 46
+        readonly property int outGap: 6
 
         readonly property int clientsCount: (root.flowGraph && root.flowGraph.clients) ? root.flowGraph.clients.length : 0
         readonly property int hiddenClientsCount: (root.flowGraph && root.flowGraph.hiddenClientsCount) ? Number(root.flowGraph.hiddenClientsCount) : 0
+        readonly property int extraToggleH: hiddenClientsCount > 0 ? 24 : 0
         readonly property int projectsCount: (root.flowGraph && root.flowGraph.projects) ? root.flowGraph.projects.length : 0
         readonly property int outputsCount: (root.flowGraph && root.flowGraph.outputs) ? root.flowGraph.outputs.length : 0
-        readonly property real clientsSpan: clientsCount > 0 ? clientsCount * clientH + Math.max(0, clientsCount - 1) * clientGap + (hiddenClientsCount > 0 ? 24 : 0) : 0
+        readonly property real clientsSpan: clientsCount > 0 ? clientsCount * clientH + Math.max(0, clientsCount - 1) * clientGap + extraToggleH : 0
         readonly property real projectsSpan: projectsCount > 0 ? projectsCount * projH + Math.max(0, projectsCount - 1) * projGap : 0
         readonly property real outputsSpan: outputsCount > 0 ? outputsCount * outH + Math.max(0, outputsCount - 1) * outGap : 0
-        readonly property real bodySpan: Math.max(168, Math.max(clientsSpan, Math.max(projectsSpan, outputsSpan)))
+        readonly property real bodySpan: Math.max(150, Math.max(clientsSpan, Math.max(projectsSpan, outputsSpan)))
 
-        implicitHeight: Math.round(headerH + bodySpan + 16)
+        implicitHeight: Math.round(headerH + bodySpan + 10)
 
-        function colNodeCenterY(count, idx, itemH, gap) {
+        function colNodeCenterY(count, idx, itemH, gap, extraH) {
           if (count <= 0) return headerH + bodySpan / 2
-          var span = count * itemH + Math.max(0, count - 1) * gap
-          var startY = headerH + 6 + Math.max(0, (bodySpan - span) / 2)
+          var span = count * itemH + Math.max(0, count - 1) * gap + Number(extraH || 0)
+          var startY = headerH + 4 + Math.max(0, (bodySpan - span) / 2)
           return startY + idx * (itemH + gap) + itemH / 2
         }
 
@@ -1045,15 +1067,15 @@ Panel {
 
             var clientY = {}
             for (var ci = 0; ci < clients.length; ci++) {
-              clientY[clients[ci].id] = flowMapBox.colNodeCenterY(clients.length, ci, flowMapBox.clientH, flowMapBox.clientGap)
+              clientY[clients[ci].id] = flowMapBox.colNodeCenterY(clients.length, ci, flowMapBox.clientH, flowMapBox.clientGap, flowMapBox.extraToggleH)
             }
             var projectY = {}
             for (var pi = 0; pi < projects.length; pi++) {
-              projectY[projects[pi].id] = flowMapBox.colNodeCenterY(projects.length, pi, flowMapBox.projH, flowMapBox.projGap)
+              projectY[projects[pi].id] = flowMapBox.colNodeCenterY(projects.length, pi, flowMapBox.projH, flowMapBox.projGap, 0)
             }
             var outputY = {}
             for (var oi = 0; oi < outputs.length; oi++) {
-              outputY[outputs[oi].id] = flowMapBox.colNodeCenterY(outputs.length, oi, flowMapBox.outH, flowMapBox.outGap)
+              outputY[outputs[oi].id] = flowMapBox.colNodeCenterY(outputs.length, oi, flowMapBox.outH, flowMapBox.outGap, 0)
             }
 
             var clientOutX = flowMapBox.leftColX + flowMapBox.leftColW + 1
@@ -1076,7 +1098,7 @@ Panel {
                 p3 = { x: outInX, y: outputY[edge.toId] }
               }
 
-              var dx = Math.max(16, Math.abs(p3.x - p0.x) * 0.48)
+              var dx = Math.max(24, Math.abs(p3.x - p0.x) * 0.48)
               var cp1 = { x: p0.x + dx, y: p0.y }
               var cp2 = { x: p3.x - dx, y: p3.y }
               var isHigh = hl.filtering && !!hl.activeEdges[edge.id]
@@ -1144,7 +1166,7 @@ Panel {
               readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeClients[clientCard.modelData.id]
               readonly property bool faded: root.flowHighlight.filtering && !active
               x: 0
-              y: flowMapBox.colNodeCenterY(flowMapBox.clientsCount, clientCard.index, flowMapBox.clientH, flowMapBox.clientGap) - flowMapBox.clientH / 2
+              y: flowMapBox.colNodeCenterY(flowMapBox.clientsCount, clientCard.index, flowMapBox.clientH, flowMapBox.clientGap, flowMapBox.extraToggleH) - flowMapBox.clientH / 2
               width: flowMapBox.leftColW
               height: flowMapBox.clientH
               radius: Math.max(3, Style.cornerRadius - 1)
@@ -1155,9 +1177,9 @@ Panel {
 
               RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 8
-                anchors.rightMargin: 10
-                spacing: 5
+                anchors.leftMargin: 7
+                anchors.rightMargin: 9
+                spacing: 4
                 Rectangle {
                   width: 6; height: 6; radius: 3
                   color: clientCard.modelData.color || "#7AA2F7"
@@ -1171,22 +1193,6 @@ Panel {
                   font.bold: clientCard.modelData.sessions > 0
                   elide: Text.ElideRight
                   Layout.fillWidth: true
-                }
-                Rectangle {
-                  visible: clientCard.modelData.projectCount > 0
-                  implicitWidth: pCntTxt.implicitWidth + 6
-                  implicitHeight: 16
-                  radius: 3
-                  color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.08)
-                  Text {
-                    id: pCntTxt
-                    textFormat: Text.PlainText
-                    anchors.centerIn: parent
-                    text: strings.tn("client.repos", Number(clientCard.modelData.projectCount || 0)).arg(root.fn(clientCard.modelData.projectCount))
-                    color: root.dim
-                    font.family: root.fontFamily
-                    font.pixelSize: Style.font.caption
-                  }
                 }
                 Text {
                   textFormat: Text.PlainText
@@ -1222,7 +1228,7 @@ Panel {
             visible: flowMapBox.hiddenClientsCount > 0
             x: 0
             y: flowMapBox.clientsCount > 0
-              ? (flowMapBox.colNodeCenterY(flowMapBox.clientsCount, flowMapBox.clientsCount - 1, flowMapBox.clientH, flowMapBox.clientGap) + flowMapBox.clientH / 2 + 5)
+              ? (flowMapBox.colNodeCenterY(flowMapBox.clientsCount, flowMapBox.clientsCount - 1, flowMapBox.clientH, flowMapBox.clientGap, flowMapBox.extraToggleH) + flowMapBox.clientH / 2 + 4)
               : 0
             width: flowMapBox.leftColW
             height: 20
@@ -1263,7 +1269,7 @@ Panel {
               readonly property bool active: selected || (root.flowHighlight.filtering && !!root.flowHighlight.activeProjects[modelData.id])
               readonly property bool faded: root.flowHighlight.filtering && !active
               x: 0
-              y: flowMapBox.colNodeCenterY(flowMapBox.projectsCount, index, flowMapBox.projH, flowMapBox.projGap) - flowMapBox.projH / 2
+              y: flowMapBox.colNodeCenterY(flowMapBox.projectsCount, index, flowMapBox.projH, flowMapBox.projGap, 0) - flowMapBox.projH / 2
               width: flowMapBox.midColW
               height: flowMapBox.projH
               radius: Math.max(3, Style.cornerRadius - 1)
@@ -1297,11 +1303,11 @@ Panel {
 
               ColumnLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 10
-                anchors.topMargin: 6
-                anchors.bottomMargin: 6
-                spacing: 3
+                anchors.leftMargin: 9
+                anchors.rightMargin: 9
+                anchors.topMargin: 4
+                anchors.bottomMargin: 4
+                spacing: 2
 
                 RowLayout {
                   Layout.fillWidth: true
@@ -1439,7 +1445,7 @@ Panel {
               readonly property bool active: root.flowHighlight.filtering && !!root.flowHighlight.activeOutputs[modelData.id]
               readonly property bool faded: root.flowHighlight.filtering && !active
               x: 0
-              y: flowMapBox.colNodeCenterY(flowMapBox.outputsCount, index, flowMapBox.outH, flowMapBox.outGap) - flowMapBox.outH / 2
+              y: flowMapBox.colNodeCenterY(flowMapBox.outputsCount, index, flowMapBox.outH, flowMapBox.outGap, 0) - flowMapBox.outH / 2
               width: flowMapBox.rightColW
               height: flowMapBox.outH
               radius: Math.max(3, Style.cornerRadius - 1)
@@ -1465,15 +1471,15 @@ Panel {
 
               ColumnLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 10
-                anchors.topMargin: 6
-                anchors.bottomMargin: 6
-                spacing: 3
+                anchors.leftMargin: 9
+                anchors.rightMargin: 9
+                anchors.topMargin: 4
+                anchors.bottomMargin: 4
+                spacing: 2
 
                 RowLayout {
                   Layout.fillWidth: true
-                  spacing: 6
+                  spacing: 5
                   Rectangle {
                     width: 6; height: 6; radius: 3
                     color: modelData.color
@@ -1500,7 +1506,9 @@ Panel {
 
                 Text {
                   textFormat: Text.PlainText
-                  text: root.formatOutputSubtitle(modelData)
+                  readonly property string subTxt: root.formatOutputSubtitle(modelData)
+                  visible: subTxt !== ""
+                  text: subTxt
                   color: root.dim
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.caption
@@ -1518,12 +1526,23 @@ Panel {
                 onClicked: {
                   if (modelData.kind === "ideas") {
                     root.toggleIdeasView()
+                  } else if (modelData.kind === "open_pr") {
+                    root.activeView = "flow"
+                    root.toneFilter = (root.toneFilter === "yellow") ? "all" : "yellow"
+                    if (flowCanvas) flowCanvas.requestPaint()
+                  } else if (modelData.kind === "alert") {
+                    root.activeView = "flow"
+                    root.toneFilter = (root.toneFilter === "red") ? "all" : "red"
+                    if (flowCanvas) flowCanvas.requestPaint()
+                  } else if (modelData.kind === "shipped") {
+                    root.resetToDefaultView()
                   }
                 }
               }
             }
           }
         }
+      }
       }
 
       // Inline Ideas List View (toggled by clicking "灵感 N" header pill or "待处理灵感" node)
@@ -1735,19 +1754,21 @@ Panel {
         }
       }
 
-      // Legend & Live SSE Readout Row (mirrors Image 2 bottom bar)
+      // Legend & Live SSE Readout Row
       RowLayout {
         visible: root.hubOnline
         Layout.fillWidth: true
         spacing: 8
 
+        readonly property string readoutMsg: root.activeReadoutText()
         Rectangle {
+          visible: parent.readoutMsg !== ""
           width: 6; height: 6; radius: 3
           color: root.livePulseActive ? root.accent : "#10B981"
         }
         Text {
           textFormat: Text.PlainText
-          text: root.activeReadoutText()
+          text: parent.readoutMsg
           color: root.livePulseActive ? root.accent : root.dim
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption

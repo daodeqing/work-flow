@@ -35,6 +35,7 @@ interface PaletteItem {
   id: string;
   label: string;
   detail: string;
+  shortcut?: string;
   searchText: string;
   kind: 'action' | 'nav' | 'project' | 'workflow' | 'skill';
   run: () => void | Promise<void>;
@@ -117,7 +118,8 @@ function CommandPaletteModal({
       {
         id: 'capture-idea',
         label: tx('记灵感', 'Capture Idea'),
-        detail: tx('快速记录想法并关联项目 (Ctrl+I)', 'Quickly capture an idea (Ctrl+I)'),
+        detail: '',
+        shortcut: 'Ctrl+I',
         kind: 'action',
         run: () => {
           onClose();
@@ -127,7 +129,7 @@ function CommandPaletteModal({
       {
         id: 'discover-projects',
         label: tx('发现新项目', 'Discover Projects'),
-        detail: tx('扫描本机 AI 会话与代码目录', 'Scan local AI sessions & repos'),
+        detail: '',
         kind: 'action',
         run: () => {
           onClose();
@@ -136,8 +138,8 @@ function CommandPaletteModal({
       },
       {
         id: 'auto-match-github',
-        label: tx('自动匹配 GitHub 项目', 'Auto-match GitHub repos'),
-        detail: tx('打开连接页匹配并同步 GitHub 仓库', 'Open Connections to match GitHub repos'),
+        label: tx('自动匹配 GitHub', 'Auto-match GitHub'),
+        detail: '',
         kind: 'action',
         run: () => {
           onNavigate('connections');
@@ -146,38 +148,39 @@ function CommandPaletteModal({
       },
     ];
 
-    const navTargets: { tab: DesktopTab; label: string; detail: string }[] = [
+    const navTargets: { tab: DesktopTab; label: string; shortcut: string }[] = [
       {
         tab: 'overview',
         label: tx('总览', 'Overview'),
-        detail: tx('协作总览图与快捷详情 (Alt+1)', 'Workspace Map & Quick Inspector (Alt+1)'),
+        shortcut: 'Alt+1',
       },
       {
         tab: 'ideas',
         label: tx('灵感', 'Ideas'),
-        detail: tx('灵感收集与项目孵化 (Alt+2)', 'Capture & incubate ideas (Alt+2)'),
+        shortcut: 'Alt+2',
       },
       {
         tab: 'workflows',
         label: tx('工作流', 'Workflows'),
-        detail: tx('AI 工作流与规则同步 (Alt+3)', 'AI workflows & rule sync (Alt+3)'),
+        shortcut: 'Alt+3',
       },
       {
         tab: 'skills',
-        label: tx('技能与指令', 'Skills & Instructions'),
-        detail: tx('技能下载安装、使用率、指令与体检 (Alt+4)', 'Skills install, usage, instructions & audit (Alt+4)'),
+        label: tx('技能', 'Skills'),
+        shortcut: 'Alt+4',
       },
       {
         tab: 'connections',
         label: tx('连接', 'Connections'),
-        detail: tx('GitHub 账号与远程服务器 (Alt+5)', 'GitHub & remote servers (Alt+5)'),
+        shortcut: 'Alt+5',
       },
     ];
     for (const nav of navTargets) {
       rawList.push({
         id: `nav-${nav.tab}`,
         label: nav.label,
-        detail: nav.detail,
+        detail: '',
+        shortcut: nav.shortcut,
         kind: 'nav',
         run: () => {
           onNavigate(nav.tab);
@@ -308,7 +311,7 @@ function CommandPaletteModal({
               ref={searchRef}
               type="text"
               role="combobox"
-              aria-label={tx('搜索项目、工作流、技能或视图', 'Search projects, workflows, skills or views')}
+              aria-label={tx('搜索…', 'Search…')}
               aria-autocomplete="list"
               aria-controls={resultsId}
               aria-expanded={true}
@@ -319,7 +322,7 @@ function CommandPaletteModal({
                 setActiveIdx(0);
               }}
               onKeyDown={handleInputKeyDown}
-              placeholder={tx('搜索项目、工作流、技能或命令…', 'Search projects, workflows, skills...')}
+              placeholder={tx('搜索…', 'Search…')}
               className="wf-input"
             />
           </div>
@@ -364,7 +367,7 @@ function CommandPaletteModal({
                   role="option"
                   aria-selected={selected}
                   tabIndex={-1}
-                  title={`${item.label} — ${item.detail}`}
+                  title={item.detail ? `${item.label} — ${item.detail}` : item.label}
                   onMouseEnter={() => setActiveIdx(idx)}
                   onClick={() => void item.run()}
                   className="wf-palette__option"
@@ -393,11 +396,16 @@ function CommandPaletteModal({
                       <div className="truncate text-[13.5px] font-semibold text-[#0F172A]">
                         {item.label}
                       </div>
-                      <div className="truncate text-[12px] text-[#475569]">
-                        {item.detail}
-                      </div>
+                      {item.detail && (
+                        <div className="truncate text-[12px] text-[#475569]">
+                          {item.detail}
+                        </div>
+                      )}
                     </div>
                   </div>
+                  {item.shortcut && (
+                    <kbd className="wf-palette__key shrink-0">{item.shortcut}</kbd>
+                  )}
                   <ChevronRight aria-hidden="true" className="wf-palette__indicator" />
                 </div>
               );
@@ -405,8 +413,7 @@ function CommandPaletteModal({
           </div>
           {items.length === 0 && (
             <EmptyState
-              title={tx('无匹配结果', 'No results')}
-              description={tx('试试更短的关键词。', 'Try a shorter search term.')}
+              title={tx('无匹配', 'No results')}
               icon={<SearchX size={16} />}
             />
           )}

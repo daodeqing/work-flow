@@ -119,6 +119,7 @@ export function PipelinePanel({
   const [cloning, setCloning] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
 
   const activeIdRef = useRef<string | null>(activeWorkflowId);
   const isCreatingRef = useRef(isCreatingNew);
@@ -630,6 +631,33 @@ export function PipelinePanel({
     }
   };
 
+  const handleClearAll = async () => {
+    setClearingAll(true);
+    try {
+      await workflowsApi.clearAll();
+      for (const wf of workflows) {
+        clearWorkflowDraft(wf.id);
+      }
+      refreshDirtyMap();
+      dirtyRef.current = false;
+      setIsDirty(false);
+      setHasRecoverableDraft(false);
+      setExternalUpdatePending(false);
+      baseUpdatedAtRef.current = null;
+      setIsCreatingNew(true);
+      setActiveWorkflowId(null);
+      setDraft(emptyWorkflowDraft(pickDefaultClientId(clientOptions, discoveredClients)));
+      setWorkflows([]);
+      setWorkflowSwr(WORKFLOW_SWR_KEYS.workflows, []);
+      await loadAll(null);
+      notify(tx('已清空全部工作流', 'Cleared all workflows'));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : tx('清空失败', 'Clear failed'));
+    } finally {
+      setClearingAll(false);
+    }
+  };
+
   // Optimistic project binding with rollback on error
   const handleToggleProject = async (projectId: string) => {
     const prevIds = draft.bound_project_ids;
@@ -696,7 +724,7 @@ export function PipelinePanel({
     try {
       await loadAll();
       await onRefreshBackends?.();
-      notify(tx('已刷新工作流与本地客户端状态', 'Refreshed workflows & clients'));
+      notify(tx('已刷新', 'Refreshed'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tx('刷新失败', 'Refresh failed'));
     } finally {
@@ -716,7 +744,7 @@ export function PipelinePanel({
       <div data-testid="workflow-studio" className="min-w-0 overflow-x-clip">
         <ViewSkeleton
           variant="pipeline"
-          label={tx('正在加载多工作流工作室…', 'Loading Workflow Studio...')}
+          label={tx('加载中…', 'Loading…')}
         />
       </div>
     );
@@ -732,24 +760,28 @@ export function PipelinePanel({
             activeWorkflowId={activeWorkflowId}
             isCreatingNew={isCreatingNew}
             dirtyWorkflowIds={dirtyWorkflowIds}
+            clearingAll={clearingAll}
             onSelectWorkflow={handleSelectWorkflow}
             onCreateNew={handleCreateNew}
+            onClearAll={handleClearAll}
           />
 
-          <WorkflowBindSyncLaunchPanel
-            workflowId={isCreatingNew ? null : draft.id}
-            workflowSlashCommand={activeSlashCommand}
-            plannerClientId={draft.planner.client_id}
-            syncedClients={draft.synced_clients}
-            clientOptions={clientOptions}
-            discoveredClients={discoveredClients}
-            customClients={customClients}
-            onClientsChanged={() => {
-              void loadAll(draft.id);
-            }}
-            onWorkflowSynced={handleWorkflowSynced}
-            onNotice={notify}
-          />
+          {workflows.length > 0 && (
+            <WorkflowBindSyncLaunchPanel
+              workflowId={isCreatingNew ? null : draft.id}
+              workflowSlashCommand={activeSlashCommand}
+              plannerClientId={draft.planner.client_id}
+              syncedClients={draft.synced_clients}
+              clientOptions={clientOptions}
+              discoveredClients={discoveredClients}
+              customClients={customClients}
+              onClientsChanged={() => {
+                void loadAll(draft.id);
+              }}
+              onWorkflowSynced={handleWorkflowSynced}
+              onNotice={notify}
+            />
+          )}
         </div>
 
         {/* Right Column: Single Compact Workflow Editor */}

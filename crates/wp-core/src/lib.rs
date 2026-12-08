@@ -933,6 +933,23 @@ mod core_facade {
             )
         }
 
+        pub fn update_extra_client_instruction(
+            &self,
+            client_id: &str,
+            req: UpdateClientInstructionRequest,
+        ) -> WpResult<crate::dto::workbench::ExtraClientInstructionDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::instructions::update_extra_client_instruction(
+                &conn,
+                &self.data_root,
+                &resolved,
+                client_id,
+                req,
+            )
+        }
+
         pub fn sync_client_instructions(
             &self,
             req: SyncInstructionsRequest,
@@ -2141,6 +2158,34 @@ mod core_facade {
             )
         }
 
+        pub fn get_wf_skill_router_status(
+            &self,
+        ) -> WpResult<crate::dto::intelligence::WfSkillRouterStatusResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::sync::workflow::get_wf_skill_router_status(&conn, &self.data_root, &resolved)
+        }
+
+        pub fn sync_wf_skill_router(
+            &self,
+            req: crate::dto::intelligence::SyncWfSkillRouterRequest,
+        ) -> WpResult<crate::dto::intelligence::SyncWfSkillRouterResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::sync::workflow::sync_wf_skill_router(&conn, &self.data_root, &resolved, req)
+        }
+
+        pub fn clear_all_workflows(
+            &self,
+        ) -> WpResult<crate::dto::workflows::ClearAllWorkflowsResponse> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::sync::workflow::clear_all_workflows(&conn, &self.data_root, &resolved)
+        }
+
         pub fn build_workflow_launch_prompt(
             &self,
             workflow_id: &str,
@@ -2210,7 +2255,7 @@ mod core_facade {
                     continue;
                 };
                 let cand_path = std::path::PathBuf::from(&cand.source_dir);
-                let (skill_md, companion_files) = if idx < 2 && score >= 0.50 {
+                let (skill_md, companion_files) = if idx < 2 && score >= 0.35 {
                     match crate::skill_routing::load_skill_content_and_companions(&cand_path) {
                         Some((body, files)) => (Some(body), files),
                         None => (None, Vec::new()),
@@ -2234,6 +2279,7 @@ mod core_facade {
                 engine: engine.to_string(),
                 reason,
                 matches,
+                fallback_error: None,
             }
         }
 

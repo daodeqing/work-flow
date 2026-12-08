@@ -200,8 +200,24 @@ pub struct ClientInstructionDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExtraClientInstructionDto {
+    pub client: String,
+    pub label: String,
+    pub file_path: String,
+    pub exists: bool,
+    pub raw_content: String,
+    pub user_content: String,
+    pub managed_content: Option<String>,
+    pub char_count: usize,
+    pub line_count: usize,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct InstructionsOverviewResponse {
     pub clients: Vec<ClientInstructionDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_clients: Vec<ExtraClientInstructionDto>,
     pub shared_prompts: Vec<PromptPresetDto>,
 }
 
@@ -217,8 +233,13 @@ pub struct SyncInstructionsRequest {
     #[serde(default)]
     pub source_client: Option<ClientSource>,
     #[serde(default)]
+    pub source_extra_client: Option<String>,
+    #[serde(default)]
     pub content: Option<String>,
+    #[serde(default)]
     pub target_clients: Vec<ClientSource>,
+    #[serde(default)]
+    pub extra_target_clients: Vec<String>,
     #[serde(default)]
     pub strategy: InstructionSyncStrategy,
 }
@@ -226,6 +247,8 @@ pub struct SyncInstructionsRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct SyncInstructionsResponse {
     pub updated: Vec<ClientInstructionDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_updated: Vec<ExtraClientInstructionDto>,
     pub backup_paths: Vec<String>,
 }
 

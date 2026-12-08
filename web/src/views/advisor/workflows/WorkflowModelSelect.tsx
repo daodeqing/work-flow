@@ -145,7 +145,7 @@ export function WorkflowModelSelect({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               aria-label={tx('搜索已启用的模型', 'Search enabled models')}
-              placeholder={tx('搜索已启用模型（按名称/厂商）...', 'Search enabled models...')}
+              placeholder={tx('搜索模型…', 'Search models...')}
               className="wf-input"
             />
           </div>
@@ -213,10 +213,8 @@ export function WorkflowModelSelect({
           </div>
           {filteredOptions.length === 0 && (
             <EmptyState
-              title={options.length === 0 ? tx('暂无已启用模型', 'No enabled models') : tx('没有匹配的模型', 'No matching models')}
-              description={emptyHint || (options.length === 0
-                ? tx('点击「刷新探测」加载本地客户端模型。', 'Click Refresh to discover local client models.')
-                : tx('请更换搜索关键词。', 'Try a different search term.'))}
+              title={options.length === 0 ? tx('暂无模型', 'No models') : tx('无匹配', 'No match')}
+              description={emptyHint || undefined}
               icon={<Search size={18} />}
             />
           )}

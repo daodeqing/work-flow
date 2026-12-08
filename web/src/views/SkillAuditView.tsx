@@ -23,6 +23,7 @@ import {
 } from '../lib/workflowDraft';
 import type {
   ClientInstructionDto,
+  ExtraClientInstructionDto,
   InstructionAuditOverviewDto,
   ProjectAgentsOverviewResponse,
   SkillAuditOverviewDto,
@@ -64,6 +65,7 @@ export function SkillAuditView({
 
   // Agents state (global + project-level, lazy-loaded when Agents sub-tab is opened)
   const [instructions, setInstructions] = useState<ClientInstructionDto[]>([]);
+  const [extraInstructions, setExtraInstructions] = useState<ExtraClientInstructionDto[]>([]);
   const [instructionAudit, setInstructionAudit] = useState<InstructionAuditOverviewDto | null>(null);
   const [projectAgents, setProjectAgents] = useState<ProjectAgentsOverviewResponse | null>(null);
   const [agentsLoading, setAgentsLoading] = useState(false);
@@ -87,7 +89,7 @@ export function SkillAuditView({
         setAudit(fresh);
         setWorkflowSwr(WORKFLOW_SWR_KEYS.skillAudit, fresh);
         if (manual) {
-          toast.success(tx('已完成跨端技能扫描', 'Skill audit refreshed'));
+          toast.success(tx('已刷新', 'Refreshed'));
         }
       } catch (err) {
         if (seqGuardRef.current.isLatest(seq)) {
@@ -121,11 +123,12 @@ export function SkillAuditView({
         ]);
         if (!agentsSeqRef.current.isLatest(seq)) return;
         setInstructions(instOverview.clients ?? []);
+        setExtraInstructions(instOverview.extra_clients ?? []);
         if (instAudit) setInstructionAudit(instAudit);
         setProjectAgents(projAgents);
         setAgentsLoadedOnce(true);
         if (manual) {
-          toast.success(tx('已刷新全局与项目级 Agents 指令', 'Agents & instructions refreshed'));
+          toast.success(tx('已刷新', 'Refreshed'));
         }
       } catch (err) {
         if (agentsSeqRef.current.isLatest(seq)) {
@@ -217,10 +220,11 @@ export function SkillAuditView({
   }, [audit]);
 
   const agentsSummaryCounts = useMemo(() => {
-    const globalActive = instructions.filter((c) => c.exists).length;
+    const allGlobal = [...instructions, ...extraInstructions];
+    const globalActive = allGlobal.filter((c) => c.exists).length;
     const projectFiles = projectAgents?.total_files ?? 0;
-    return { globalActive, globalTotal: instructions.length || 4, projectFiles };
-  }, [instructions, projectAgents?.total_files]);
+    return { globalActive, globalTotal: allGlobal.length || 4, projectFiles };
+  }, [extraInstructions, instructions, projectAgents?.total_files]);
 
   return (
     <div data-testid="skill-audit-view" className="space-y-4 min-w-0">
@@ -322,15 +326,17 @@ export function SkillAuditView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button
-            size="sm"
-            variant="primary"
-            data-testid="skills-install-open-btn"
-            leadingIcon={<Download className="h-3.5 w-3.5" />}
-            onClick={() => setInstallModalOpen(true)}
-          >
-            {tx('下载安装 Skill', 'Install Skill')}
-          </Button>
+          {subTab === 'skills' && (
+            <Button
+              size="sm"
+              variant="primary"
+              data-testid="skills-install-open-btn"
+              leadingIcon={<Download className="h-3.5 w-3.5" />}
+              onClick={() => setInstallModalOpen(true)}
+            >
+              {tx('下载安装 Skill', 'Install Skill')}
+            </Button>
+          )}
           <Button
             size="sm"
             variant="secondary"
@@ -376,6 +382,7 @@ export function SkillAuditView({
         >
           <AgentsWorkbenchPanel
             instructions={instructions}
+            extraInstructions={extraInstructions}
             instructionAudit={instructionAudit}
             projectAgents={projectAgents}
             loading={agentsLoading}

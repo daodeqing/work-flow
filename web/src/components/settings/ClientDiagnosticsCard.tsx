@@ -14,6 +14,7 @@ import {
 import { hubApi } from '../../api/client';
 import { Button } from '../ui/Button';
 import { useI18n } from '../../i18n';
+import { formatShortPath } from '../../utils/path';
 import type {
   ClientDiagnosticAdapterDto,
   ClientDiagnosticWarningDto,
@@ -58,7 +59,7 @@ export function ClientDiagnosticsCard() {
     try {
       await hubApi.triggerAutoSync();
       await loadDiagnostics();
-      toast.success(tx('已完成全端会话与路径扫描', 'Completed full client scan'));
+      toast.success(tx('扫描完成', 'Scan complete'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tx('重新扫描失败', 'Rescan failed'));
     } finally {
@@ -101,14 +102,14 @@ export function ClientDiagnosticsCard() {
   const visibleClients = useMemo(
     () =>
       (diag?.clients ?? []).filter(
-        (c) => c.detected || c.isPrimary || c.isCustom || c.scannedSessions > 0,
+        (c) => c.detected || c.isCustom || c.scannedSessions > 0,
       ),
     [diag],
   );
   const undetectedClients = useMemo(
     () =>
       (diag?.clients ?? []).filter(
-        (c) => !(c.detected || c.isPrimary || c.isCustom || c.scannedSessions > 0),
+        (c) => !(c.detected || c.isCustom || c.scannedSessions > 0),
       ),
     [diag],
   );
@@ -132,7 +133,7 @@ export function ClientDiagnosticsCard() {
         <div className="flex flex-wrap items-center gap-2">
           <Folder className="h-4.5 w-4.5 text-[#2563EB]" />
           <h2 className="text-[15.5px] font-semibold text-[#0F172A]">
-            {tx('AI 客户端发现与漏扫诊断', 'AI Client Discovery & Scan Diagnostics')}
+            {tx('AI 客户端', 'AI Clients')}
           </h2>
           {diag && diag.activeWarningCount > 0 ? (
             <span className="inline-flex items-center gap-1 rounded-full border border-[#FCD34D] bg-[#FFFBEB] px-2.5 py-0.5 text-[11.5px] font-semibold text-[#92400E]">
@@ -159,7 +160,7 @@ export function ClientDiagnosticsCard() {
             onClick={() => openPathModalFor(null, null)}
             data-testid="diagnostics-add-custom-client-btn"
           >
-            {tx('添加自定义端 / 路径', 'Add Custom / Path')}
+            {tx('自定义', 'Custom')}
           </Button>
           <Button
             size="xs"
@@ -169,7 +170,7 @@ export function ClientDiagnosticsCard() {
             onClick={() => void handleRescan()}
             data-testid="diagnostics-rescan-btn"
           >
-            {tx('立即全端扫描', 'Rescan All')}
+            {tx('重扫', 'Rescan')}
           </Button>
         </div>
       </div>
@@ -191,9 +192,9 @@ export function ClientDiagnosticsCard() {
                   <button
                     type="button"
                     onClick={() => openPathModalFor(w.clientId, w.clientName)}
-                    className="cursor-pointer rounded-md border border-current/25 bg-white/80 px-2 py-0.5 text-[11px] font-medium hover:bg-white"
+                    className="cursor-pointer rounded-md border border-current/30 bg-transparent px-2 py-0.5 text-[11px] font-medium hover:bg-black/5"
                   >
-                    {tx('配置自定义路径', 'Configure Path')}
+                    {tx('配置路径', 'Path')}
                   </button>
                   <button
                     type="button"
@@ -210,9 +211,10 @@ export function ClientDiagnosticsCard() {
                   {w.inspectedPaths.slice(0, 4).map((p) => (
                     <span
                       key={p}
-                      className="rounded bg-white/70 px-1.5 py-0.5 font-mono text-[10px]"
+                      title={p}
+                      className="rounded border border-current/15 bg-black/5 px-1.5 py-0.5 font-mono text-[10px]"
                     >
-                      {p}
+                      {formatShortPath(p)}
                     </span>
                   ))}
                 </div>
@@ -223,17 +225,19 @@ export function ClientDiagnosticsCard() {
       )}
 
       {/* Client Adapters Matrix */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-        {visibleClients.map((c: ClientDiagnosticAdapterDto) => (
-          <div
-            key={c.clientId}
-            data-testid={`diag-client-card-${c.clientId}`}
-            className="rounded-xl border border-[#E2E8F0] bg-[#FAFBFD] p-3 space-y-1.5 min-w-0"
-          >
-            <div className="flex items-center justify-between gap-2">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+        {visibleClients.map((c: ClientDiagnosticAdapterDto) => {
+          const pathHint = c.sessionsDir || c.skillsDir || c.ruleFilePath || null;
+          return (
+            <div
+              key={c.clientId}
+              data-testid={`diag-client-card-${c.clientId}`}
+              title={pathHint ? formatShortPath(pathHint) : undefined}
+              className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#FAFBFD] px-3 py-2 min-w-0"
+            >
               <div className="flex items-center gap-1.5 min-w-0">
                 <span
-                  className="h-2.5 w-2.5 rounded-full shrink-0"
+                  className="h-2 w-2 rounded-full shrink-0"
                   style={{
                     backgroundColor: c.detected ? c.colorHint || '#10B981' : '#CBD5E1',
                   }}
@@ -242,43 +246,29 @@ export function ClientDiagnosticsCard() {
                   {c.name}
                 </span>
                 {(c.isCustom || c.hasOverride) && (
-                  <span className="rounded bg-[#F5F3FF] px-1.5 py-0 text-[10px] font-medium text-[#6D28D9]">
-                    {c.hasOverride ? tx('已覆写', 'Override') : tx('自定义', 'Custom')}
+                  <span className="shrink-0 rounded bg-[#F5F3FF] px-1.5 py-0 text-[10px] font-medium text-[#6D28D9]">
+                    {c.hasOverride ? tx('覆写', 'Override') : tx('自定义', 'Custom')}
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => openPathModalFor(c.clientId, c.name)}
-                title={tx('修改路径 / 覆写', 'Configure path')}
-                className="cursor-pointer rounded p-1 text-[#64748B] hover:bg-white hover:text-[#2563EB]"
-              >
-                <Edit3 className="h-3.5 w-3.5" />
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-[#475569] tabular-nums">
-              <span>
-                {tx(
-                  c.detected ? '已检测到' : '未检测到',
-                  c.detected ? 'Detected' : 'Not detected',
+              <div className="flex items-center gap-1.5 shrink-0">
+                {c.supportsLocalSessions && c.scannedSessions > 0 && (
+                  <span className="text-[11px] text-[#64748B] tabular-nums">
+                    {c.scannedSessions}
+                  </span>
                 )}
-              </span>
-              {c.supportsLocalSessions && (
-                <span>· {tx(`会话 ${c.scannedSessions}`, `${c.scannedSessions} sessions`)}</span>
-              )}
-            </div>
-
-            {(c.sessionsDir || c.skillsDir || c.ruleFilePath) && (
-              <div
-                className="truncate font-mono text-[10px] text-[#64748B]"
-                title={c.sessionsDir || c.skillsDir || c.ruleFilePath || undefined}
-              >
-                {c.sessionsDir || c.skillsDir || c.ruleFilePath}
+                <button
+                  type="button"
+                  onClick={() => openPathModalFor(c.clientId, c.name)}
+                  title={tx('修改路径', 'Configure path')}
+                  className="cursor-pointer rounded p-1 text-[#64748B] hover:bg-black/5 hover:text-[#2563EB]"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                </button>
               </div>
-            )}
-          </div>
-        ))}
+            </div>
+          );
+        })}
       </div>
 
       {/* Collapsible Undetected Catalog & Dismissed Warnings */}
@@ -292,8 +282,8 @@ export function ClientDiagnosticsCard() {
             {showUndetected ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
             <span>
               {tx(
-                `其余内置客户端 (${undetectedClients.length} 未安装)`,
-                `Other built-ins (${undetectedClients.length} not detected)`,
+                `未安装 (${undetectedClients.length})`,
+                `Not installed (${undetectedClients.length})`,
               )}
             </span>
           </button>

@@ -98,10 +98,8 @@ const NAV_ITEMS: {
   {
     id: 'skills',
     testId: 'nav-skills',
-    zh: '技能与指令',
-    en: 'Skills & Instructions',
-    compactZh: '技能',
-    compactEn: 'Skills',
+    zh: '技能',
+    en: 'Skills',
     shortcut: 'Alt+4',
     icon: 'skills',
   },
@@ -602,14 +600,10 @@ export default function App() {
     formatSyncAgo(watcherStatus?.last_sync_at, lang),
     watcherStatus?.watched_dirs?.length
       ? tx(
-          `监听 ${watcherStatus.watched_dirs.length} 个本地目录`,
-          `Watching ${watcherStatus.watched_dirs.length} local dirs`,
+          `监听 ${watcherStatus.watched_dirs.length} 个目录`,
+          `Watching ${watcherStatus.watched_dirs.length} dirs`,
         )
       : '',
-    tx(
-      '仅在本机扫描 AI 会话以发现项目，不上传数据 · 点击查看/导入',
-      'Scans local AI sessions only; nothing uploaded · Click to discover projects',
-    ),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -673,22 +667,24 @@ export default function App() {
                 <span className="wf-masthead-action-label tabular-nums">{ambientLabel}</span>
               </button>
 
-              <button
-                type="button"
-                data-testid="topbar-quick-idea"
-                onMouseEnter={() => void prefetchViewChunk('quick-idea', preloadQuickIdeaModal)}
-                onFocus={() => void prefetchViewChunk('quick-idea', preloadQuickIdeaModal)}
-                onClick={() => {
-                  setPaletteOpen(false);
-                  openQuickIdea();
-                }}
-                aria-label={tx('记灵感', 'Capture Idea')}
-                title={tx('记灵感 (Ctrl+I)', 'Capture Idea (Ctrl+I)')}
-                className="wf-masthead-action wf-masthead-action--capture"
-              >
-                <WorkFlowNavigationIcon name="capture" />
-                <span className="wf-masthead-action-label">{tx('记灵感', 'Capture Idea')}</span>
-              </button>
+              {tab !== 'ideas' && (
+                <button
+                  type="button"
+                  data-testid="topbar-quick-idea"
+                  onMouseEnter={() => void prefetchViewChunk('quick-idea', preloadQuickIdeaModal)}
+                  onFocus={() => void prefetchViewChunk('quick-idea', preloadQuickIdeaModal)}
+                  onClick={() => {
+                    setPaletteOpen(false);
+                    openQuickIdea();
+                  }}
+                  aria-label={tx('记灵感', 'Capture Idea')}
+                  title={tx('记灵感', 'Capture Idea')}
+                  className="wf-masthead-action wf-masthead-action--capture"
+                >
+                  <WorkFlowNavigationIcon name="capture" />
+                  <span className="wf-masthead-action-label">{tx('记灵感', 'Capture Idea')}</span>
+                </button>
+              )}
 
               <button
                 type="button"

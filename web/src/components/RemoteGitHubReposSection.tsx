@@ -335,13 +335,10 @@ export function RemoteGitHubReposSection({
       await onProjectImported(res.imported);
       if (res.imported.length > 0) {
         toast.success(
-          tx(
-            `已将「${repo.name}」置入上方协作总览图`,
-            `Pinned "${repo.name}" to Overview map`,
-          ),
+          tx(`已置入「${repo.name}」`, `Pinned "${repo.name}"`),
         );
       } else if (res.skipped.length > 0) {
-        toast.info(tx('该仓库已在协作总览图中', 'Repository is already tracked'));
+        toast.info(tx('已在总览中', 'Already tracked'));
       } else if (res.errors.length > 0) {
         toast.error(res.errors[0].message);
       }
@@ -425,12 +422,6 @@ export function RemoteGitHubReposSection({
                 {untrackedRepos.length}
               </span>
             </div>
-            <p className="wf-remote-repos__subtitle">
-              {tx(
-                '显示本机尚未导入的 GitHub 仓库，可直接一键置入上方协作总览图继续追踪。',
-                'GitHub repositories not yet on this machine — pin any to track in the map above.',
-              )}
-            </p>
           </div>
         </div>
 
@@ -478,7 +469,7 @@ export function RemoteGitHubReposSection({
             className="wf-remote-repos__search-input"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={tx('搜索仓库名、语言或简介…', 'Search repo, language, or topic...')}
+            placeholder={tx('搜索仓库…', 'Search repos...')}
             aria-label={tx('搜索远程仓库', 'Search remote repositories')}
           />
           {search && (
@@ -497,10 +488,7 @@ export function RemoteGitHubReposSection({
       {visibleRepos.length === 0 ? (
         <div className="wf-remote-repos__empty">
           <span>
-            {tx(
-              '当前筛选条件下没有匹配的远程仓库。',
-              'No remote repositories match the current filter.',
-            )}
+            {tx('无匹配', 'No matches')}
           </span>
           {(activeTab !== 'all' || search.trim() !== '') && (
             <Button

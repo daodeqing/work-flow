@@ -24,6 +24,7 @@ http-body-util.workspace = true
 tokio-native-tls.workspace = true
 native-tls.workspace = true
 notify-debouncer-mini.workspace = true
+sha2.workspace = true
 zip.workspace = true
 
 [target.'cfg(windows)'.dependencies]

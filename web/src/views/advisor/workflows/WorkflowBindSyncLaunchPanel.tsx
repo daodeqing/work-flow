@@ -21,6 +21,7 @@ import type {
   WorkflowVerifyResponse,
 } from '../../../types/api';
 import { formatClientDisplayName, type ClientOption } from './workflowHelpers';
+import { formatShortPath } from '../../../utils/path';
 
 const CustomClientPathModal = lazy(() =>
   import('./CustomClientPathModal').then((m) => ({ default: m.CustomClientPathModal })),
@@ -74,13 +75,21 @@ export function WorkflowBindSyncLaunchPanel({
       const id = d.clientId.trim();
       if (!id) continue;
       const lower = id.toLowerCase();
+      const rawPathHint =
+        lower === 't3'
+          ? d.skillsDir
+            ? d.skillsDir.replace(/[/\\]skills$/, '/work-platform-rules.md')
+            : d.configPath && !d.configPath.endsWith('settings.json')
+              ? d.configPath
+              : d.skillsDir || null
+          : d.configPath || d.skillsDir || d.sessionsDir || null;
       map.set(lower, {
         id,
         name: d.name || id,
         detected: Boolean(d.detected || d.installed),
         isCustom: Boolean(d.isCustom || d.kind === 'custom'),
         overrideBuiltinId: d.overrideBuiltinId ?? null,
-        pathHint: d.configPath || d.skillsDir || d.sessionsDir || null,
+        pathHint: rawPathHint,
         runtimeSources: d.runtimeSources ?? [],
         syncSupported: Boolean(d.ruleSyncSupported || d.mcpSyncSupported || d.skillsDir),
       });
@@ -214,7 +223,7 @@ export function WorkflowBindSyncLaunchPanel({
 
   const handleRunSync = async (dryRun: boolean) => {
     if (!workflowId) {
-      toast.error(tx('请先保存工作流后再同步到客户端', 'Save workflow before syncing'));
+      toast.error(tx('请先保存', 'Save first'));
       return;
     }
     const targetIds = selectedSyncIds.length > 0 ? selectedSyncIds : [effectiveClientId];
@@ -248,7 +257,7 @@ export function WorkflowBindSyncLaunchPanel({
 
   const handleVerifyWorkflow = async () => {
     if (!workflowId) {
-      toast.error(tx('请先保存工作流后再校验可用性', 'Save workflow before verifying'));
+      toast.error(tx('请先保存', 'Save first'));
       return;
     }
     setVerifying(true);
@@ -263,9 +272,7 @@ export function WorkflowBindSyncLaunchPanel({
           ),
         );
       } else {
-        toast.warning(
-          tx('部分校验项未通过，请查看下方明细', 'Some verification checks need attention'),
-        );
+        toast.warning(tx('校验未通过', 'Verification failed'));
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tx('校验失败', 'Verify failed'));
@@ -287,7 +294,7 @@ export function WorkflowBindSyncLaunchPanel({
       }
       onNotice(
         tx(
-          `已回滚恢复 ${res.restored_files.length} 个配置文件`,
+          `已恢复 ${res.restored_files.length} 个文件`,
           `Restored ${res.restored_files.length} file(s)`,
         ),
       );
@@ -367,16 +374,14 @@ export function WorkflowBindSyncLaunchPanel({
         )}
       </div>
 
-      <div className="text-[11px] leading-snug text-[#64748B] break-words">
-        {tx('同步后在客户端直接输入 ', 'After sync, type ')}
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] leading-snug text-[#64748B] break-words">
         <code className="rounded bg-[#F1F5F9] px-1 py-0.2 font-mono text-[10.5px] font-semibold text-[#0F172A]">
           /workflow
         </code>
-        {tx(' 或 ', ' or ')}
+        <span>·</span>
         <code className="rounded bg-[#F1F5F9] px-1 py-0.2 font-mono text-[10.5px] font-semibold text-[#1D4ED8] break-all">
           {workflowSlashCommand}
         </code>
-        {tx(' 即可调用', ' in your client')}
       </div>
 
       <div className="space-y-1.5" data-testid="workflow-sync-clients-list">
@@ -408,6 +413,7 @@ export function WorkflowBindSyncLaunchPanel({
               <div
                 key={cand.id}
                 data-testid={`workflow-sync-client-${cand.id}`}
+                title={cand.pathHint ? formatShortPath(cand.pathHint) : undefined}
                 className={`rounded-xl border px-2.5 py-1.5 transition-colors min-w-0 ${
                   checked
                     ? 'border-[#BFDBFE] bg-[#EFF6FF]'
@@ -450,11 +456,6 @@ export function WorkflowBindSyncLaunchPanel({
                     <Edit3 className="h-3 w-3" />
                   </button>
                 </div>
-                {cand.pathHint && (
-                  <div className="mt-0.5 pl-5 truncate font-mono text-[10px] text-[#64748B]" title={cand.pathHint}>
-                    {cand.pathHint}
-                  </div>
-                )}
               </div>
             );
           })}
@@ -475,8 +476,8 @@ export function WorkflowBindSyncLaunchPanel({
               )}
               <span>
                 {tx(
-                  `未检测到 (${undetectedCandidates.length}) — 点击配置路径或强制勾选`,
-                  `Undetected (${undetectedCandidates.length}) — configure path`,
+                  `未检测 (${undetectedCandidates.length})`,
+                  `Undetected (${undetectedCandidates.length})`,
                 )}
               </span>
             </button>
@@ -490,6 +491,7 @@ export function WorkflowBindSyncLaunchPanel({
                   return (
                     <div
                       key={cand.id}
+                      title={cand.pathHint ? formatShortPath(cand.pathHint) : undefined}
                       className="flex items-center justify-between gap-1.5 rounded-lg border border-dashed border-[#CBD5E1] bg-[#FAFBFD] px-2 py-1 text-[11.5px]"
                     >
                       <label className="flex flex-1 cursor-pointer items-center gap-1.5 min-w-0">
@@ -714,7 +716,7 @@ export function WorkflowBindSyncLaunchPanel({
                     <div className="flex items-center gap-1 text-[10px] text-[#BE123C]">
                       <ShieldAlert className="h-3 w-3 shrink-0" />
                       <span>
-                        {tx('超过 24KB 体积上限，请精简规则。', 'Exceeds 24KB ceiling.')}
+                        {tx('超出 24KB 上限', 'Exceeds 24KB cap')}
                       </span>
                     </div>
                   )}

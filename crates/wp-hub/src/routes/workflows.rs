@@ -5,8 +5,8 @@ use serde::Deserialize;
 use wp_core::dto::common::HubEvent;
 use wp_core::dto::sync::{SyncRollbackRequest, SyncRollbackResponse};
 use wp_core::dto::workflows::{
-    CloneWorkflowRequest, CreateWorkflowRequest, CustomClientEntry, CustomModelEntry,
-    DispatchWorkflowSubagentRequest, DispatchWorkflowSubagentResponse,
+    ClearAllWorkflowsResponse, CloneWorkflowRequest, CreateWorkflowRequest, CustomClientEntry,
+    CustomModelEntry, DispatchWorkflowSubagentRequest, DispatchWorkflowSubagentResponse,
     GenerateWorkflowLaunchPromptRequest, SetWorkflowProjectsRequest, SyncWorkflowRequest,
     SyncWorkflowResponse, UpdateWorkflowRequest, UpsertCustomClientRequest,
     UpsertCustomModelRequest, WorkflowConfig, WorkflowDiscoveredClientDto,
@@ -346,4 +346,23 @@ pub async fn dispatch_subagent(
 ) -> Result<Json<DispatchWorkflowSubagentResponse>, ApiError> {
     let res = workflow_runtime::dispatch_workflow_subagent(&state, &id, req).await?;
     Ok(Json(res))
+}
+
+pub async fn clear_all_workflows(
+    State(state): State<AppState>,
+) -> Result<Json<ClearAllWorkflowsResponse>, ApiError> {
+    let resp = state.run_core(|core| core.clear_all_workflows()).await?;
+    let mut synced_targets = resp.modified_files.clone();
+    synced_targets.extend(resp.removed_files.clone());
+    if !synced_targets.is_empty() {
+        state.emit_event(HubEvent::SyncCompleted {
+            synced_targets,
+            drift_count: 0,
+        });
+    }
+    state.emit_event(HubEvent::WorkflowUpdated {
+        workflow_id: "*".to_string(),
+        action: "cleared_all".to_string(),
+    });
+    Ok(Json(resp))
 }

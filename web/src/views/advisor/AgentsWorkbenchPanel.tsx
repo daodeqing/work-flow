@@ -39,9 +39,11 @@ import { Button, IconButton } from '../../components/ui/Button';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { Skeleton } from '../../components/ui/Skeleton';
 import { useI18n } from '../../i18n';
+import { formatShortPath } from '../../utils/path';
 import type {
   ClientInstructionDto,
   ClientSource,
+  ExtraClientInstructionDto,
   GuardrailClient,
   InstructionAuditOverviewDto,
   ProjectAgentFileDto,
@@ -51,6 +53,7 @@ import type {
 
 export interface AgentsWorkbenchPanelProps {
   instructions: ClientInstructionDto[];
+  extraInstructions?: ExtraClientInstructionDto[];
   instructionAudit: InstructionAuditOverviewDto | null;
   projectAgents: ProjectAgentsOverviewResponse | null;
   loading: boolean;
@@ -59,6 +62,7 @@ export interface AgentsWorkbenchPanelProps {
 
 type SelectedAgentTarget =
   | { scope: 'global'; client: ClientSource }
+  | { scope: 'extra'; client: string }
   | { scope: 'project'; projectId: string; relativePath: string };
 
 type EditorViewMode = 'edit' | 'preview' | 'diff';
@@ -82,12 +86,39 @@ interface DiffChangeChunk {
 function targetKey(target: SelectedAgentTarget | null): string {
   if (!target) return '';
   if (target.scope === 'global') return `global:${target.client}`;
+  if (target.scope === 'extra') return `extra:${target.client}`;
   return `project:${target.projectId}:${target.relativePath}`;
 }
 
 function estimateTokensFromText(text: string): number {
   const bytes = new TextEncoder().encode(text).length;
   return Math.ceil(bytes / 4);
+}
+
+function formatCompactTokens(tokens: number): string {
+  if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}k`;
+  return String(Math.max(0, Math.round(tokens)));
+}
+
+function localizeAgentWarning(
+  raw: string,
+  tx: (zh: string, en: string) => string,
+): string {
+  if (raw === 'File is empty') {
+    return tx('文件为空', raw);
+  }
+  const largeMatch = raw.match(/^Large instruction file \(([^)]+)\)/);
+  if (largeMatch) {
+    return tx(`指令文件较大 (${largeMatch[1]})，建议精简`, raw);
+  }
+  if (/exceeds 24KB cap|24KB cap exceeded/i.test(raw)) {
+    const kbMatch = raw.match(/\(([^)]+)\)/);
+    return tx(kbMatch ? `超出 24KB 上限 (${kbMatch[1]})` : '超出 24KB 上限', raw);
+  }
+  if (/Possible credential/i.test(raw)) {
+    return tx('疑似包含密钥或令牌', raw);
+  }
+  return raw;
 }
 
 function starterTemplateForProject(projectName: string, fileName: AllowedProjectAgentName): string {
@@ -106,6 +137,7 @@ function isGuardrailClient(client: ClientSource): client is GuardrailClient {
 
 export function AgentsWorkbenchPanel({
   instructions,
+  extraInstructions = [],
   instructionAudit,
   projectAgents,
   loading,
@@ -128,6 +160,7 @@ export function AgentsWorkbenchPanel({
   // Sync panel state (global instructions only)
   const [syncOpen, setSyncOpen] = useState(false);
   const [syncTargets, setSyncTargets] = useState<ClientSource[]>([]);
+  const [extraSyncTargets, setExtraSyncTargets] = useState<string[]>([]);
   const [syncStrategy, setSyncStrategy] = useState<
     'replace_user_section' | 'append' | 'overwrite_full'
   >('replace_user_section');
@@ -200,6 +233,14 @@ export function AgentsWorkbenchPanel({
     return map;
   }, [instructions]);
 
+  const extraByClient = useMemo(() => {
+    const map = new Map<string, ExtraClientInstructionDto>();
+    for (const c of extraInstructions) {
+      map.set(c.client, c);
+    }
+    return map;
+  }, [extraInstructions]);
+
   const healthByClient = useMemo(() => {
     const map = new Map<ClientSource, NonNullable<InstructionAuditOverviewDto['clients']>[number]>();
     for (const c of instructionAudit?.clients ?? []) {
@@ -251,7 +292,11 @@ export function AgentsWorkbenchPanel({
   }, [instructions, projectAgents?.projects, selected]);
 
   const activeGlobal =
-    selected?.scope === 'global' ? instructionByClient.get(selected.client) ?? null : null;
+    selected?.scope === 'global'
+      ? instructionByClient.get(selected.client) ?? null
+      : selected?.scope === 'extra'
+        ? extraByClient.get(selected.client) ?? null
+        : null;
   const activeGlobalHealth =
     selected?.scope === 'global' ? healthByClient.get(selected.client) ?? null : null;
   const activeProjectFile =
@@ -269,8 +314,11 @@ export function AgentsWorkbenchPanel({
   useEffect(() => {
     if (!selected) return;
     let nextBase = '';
-    if (selected.scope === 'global') {
-      const dto = instructionByClient.get(selected.client);
+    if (selected.scope === 'global' || selected.scope === 'extra') {
+      const dto =
+        selected.scope === 'global'
+          ? instructionByClient.get(selected.client)
+          : extraByClient.get(selected.client);
       if (dto) {
         nextBase =
           globalWriteMode === 'full' || !dto.managed_content
@@ -309,6 +357,7 @@ export function AgentsWorkbenchPanel({
       }
     }
   }, [
+    extraByClient,
     globalWriteMode,
     instructionByClient,
     isDirty,
@@ -344,11 +393,17 @@ export function AgentsWorkbenchPanel({
     if (!selected || saving) return;
     setSaving(true);
     try {
-      if (selected.scope === 'global') {
-        const updated = await hubApi.updateClientInstruction(selected.client, {
-          content: draftContent,
-          mode: globalWriteMode,
-        });
+      if (selected.scope === 'global' || selected.scope === 'extra') {
+        const updated =
+          selected.scope === 'global'
+            ? await hubApi.updateClientInstruction(selected.client, {
+                content: draftContent,
+                mode: globalWriteMode,
+              })
+            : await hubApi.updateExtraClientInstruction(selected.client, {
+                content: draftContent,
+                mode: globalWriteMode,
+              });
         const nextBase =
           globalWriteMode === 'full' || !updated.managed_content
             ? updated.raw_content
@@ -405,7 +460,7 @@ export function AgentsWorkbenchPanel({
         prev.trim() ? `${prev.trimEnd()}\n\n${tpl.markdown.trim()}\n` : `${tpl.markdown.trim()}\n`,
       );
       setViewMode('edit');
-      toast.success(tx('已插入推荐护栏模板，确认后点击保存', 'Inserted guardrail template; click Save to apply'));
+      toast.success(tx('已插入模板', 'Inserted template'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tx('获取模板失败', 'Failed to load template'));
     } finally {
@@ -414,23 +469,28 @@ export function AgentsWorkbenchPanel({
   };
 
   const handleSyncGlobal = async () => {
-    if (selected?.scope !== 'global' || syncTargets.length === 0) return;
+    const totalTargets = syncTargets.length + extraSyncTargets.length;
+    if (!selected || (selected.scope !== 'global' && selected.scope !== 'extra') || totalTargets === 0) {
+      return;
+    }
     setSyncing(true);
     try {
       const res = await hubApi.syncInstructions({
-        source_client: selected.client,
+        ...(selected.scope === 'global'
+          ? { source_client: selected.client }
+          : { source_extra_client: selected.client }),
         content: isDirty ? draftContent : undefined,
         target_clients: syncTargets,
+        extra_target_clients: extraSyncTargets,
         strategy: syncStrategy,
       });
+      const updatedCount = res.updated.length + (res.extra_updated?.length ?? 0);
       toast.success(
-        tx(
-          `已同步至 ${res.updated.length} 个客户端（已自动备份）`,
-          `Synced to ${res.updated.length} client(s) with backup`,
-        ),
+        tx(`已同步 ${updatedCount} 端`, `Synced ${updatedCount} client(s)`),
       );
       setSyncOpen(false);
       setSyncTargets([]);
+      setExtraSyncTargets([]);
       onRefresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tx('跨端同步失败', 'Sync failed'));
@@ -506,7 +566,7 @@ export function AgentsWorkbenchPanel({
       cleanPath.replace(/\\/g, '/').split('/').filter(Boolean).pop() ||
       '';
     if (!derivedName) {
-      toast.error(tx('请输入项目名称或本地目录路径', 'Enter a project name or local path'));
+      toast.error(tx('请输入名称或路径', 'Enter a name or path'));
       return;
     }
     setAddingProject(true);
@@ -556,15 +616,22 @@ export function AgentsWorkbenchPanel({
 
   // Filtered sidebar items
   const normalizedQ = searchQ.trim().toLowerCase();
+  const unifiedGlobals = useMemo(
+    () => [
+      ...instructions.map((dto) => ({ kind: 'global' as const, dto })),
+      ...extraInstructions.map((dto) => ({ kind: 'extra' as const, dto })),
+    ],
+    [extraInstructions, instructions],
+  );
   const filteredGlobals = useMemo(() => {
-    if (!normalizedQ) return instructions;
-    return instructions.filter(
-      (c) =>
-        c.label.toLowerCase().includes(normalizedQ) ||
-        c.client.toLowerCase().includes(normalizedQ) ||
-        c.file_path.toLowerCase().includes(normalizedQ),
+    if (!normalizedQ) return unifiedGlobals;
+    return unifiedGlobals.filter(
+      ({ dto }) =>
+        dto.label.toLowerCase().includes(normalizedQ) ||
+        dto.client.toLowerCase().includes(normalizedQ) ||
+        dto.file_path.toLowerCase().includes(normalizedQ),
     );
-  }, [instructions, normalizedQ]);
+  }, [normalizedQ, unifiedGlobals]);
 
   const filteredProjectGroups = useMemo(() => {
     const list = projectAgents?.projects ?? [];
@@ -586,14 +653,17 @@ export function AgentsWorkbenchPanel({
       .filter((g): g is ProjectAgentGroupDto => g !== null);
   }, [normalizedQ, projectAgents?.projects]);
 
-  const globalTotalTokens = useMemo(
-    () =>
-      (instructionAudit?.clients ?? []).reduce(
-        (acc, c) => acc + (c.exists ? c.estimated_tokens : 0),
-        0,
-      ),
-    [instructionAudit?.clients],
-  );
+  const globalTotalTokens = useMemo(() => {
+    const base = (instructionAudit?.clients ?? []).reduce(
+      (acc, c) => acc + (c.exists ? c.estimated_tokens : 0),
+      0,
+    );
+    const extra = extraInstructions.reduce(
+      (acc, c) => acc + (c.exists ? estimateTokensFromText(c.raw_content) : 0),
+      0,
+    );
+    return base + extra;
+  }, [extraInstructions, instructionAudit?.clients]);
 
   const draftTokens = useMemo(() => estimateTokensFromText(draftContent), [draftContent]);
   const draftBytes = useMemo(() => new TextEncoder().encode(draftContent).length, [draftContent]);
@@ -630,7 +700,7 @@ export function AgentsWorkbenchPanel({
   }
 
   const activeFilePath =
-    selected?.scope === 'global'
+    selected?.scope === 'global' || selected?.scope === 'extra'
       ? activeGlobal?.file_path ?? ''
       : activeProjectFile?.file_path ??
         (activeProjectGroup?.local_path
@@ -640,7 +710,9 @@ export function AgentsWorkbenchPanel({
   const activeWarnings =
     selected?.scope === 'global'
       ? activeGlobalHealth?.warnings ?? []
-      : activeProjectFile?.warnings ?? [];
+      : selected?.scope === 'extra'
+        ? []
+        : activeProjectFile?.warnings ?? [];
 
   const isAntigravityFile =
     (selected?.scope === 'global' && selected.client === 'antigravity') ||
@@ -650,59 +722,44 @@ export function AgentsWorkbenchPanel({
 
   const findingsCount = instructionAudit?.findings.length ?? 0;
   const driftCount = instructionAudit?.drift_rows.length ?? 0;
+  const totalTokensCombined = globalTotalTokens + (projectAgents?.total_tokens ?? 0);
 
   return (
     <div data-testid="agents-workbench-panel" className="space-y-4 min-w-0">
-      {/* 1. Health & Preload Summary Strip */}
-      <section className="surface-card rounded-2xl border border-[#E3E8F0] p-4 space-y-2.5">
+      {/* 1. Compact Health & Preload Strip */}
+      <section className="surface-card rounded-xl border border-[#E3E8F0] px-3 py-2 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="inline-flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-[#2563EB]" />
-            <h2 className="text-[14px] font-semibold text-[#0F172A]">
-              {tx('Agents 指令全景体检（全局 + 项目级）', 'Agents & Instructions Health')}
-            </h2>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-[11.5px] font-medium text-[#475569] tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 text-[12px] font-medium text-[#475569] tabular-nums">
+            <ShieldCheck className="h-3.5 w-3.5 text-[#2563EB]" />
             {instructionAudit && (
-              <span className="rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-semibold text-[#1D4ED8]">
-                {tx(`健康分 ${instructionAudit.overall_score}`, `Score ${instructionAudit.overall_score}`)}
+              <span className="font-semibold text-[#1D4ED8]">
+                {tx(`健康 ${instructionAudit.overall_score}`, `Health ${instructionAudit.overall_score}`)}
               </span>
             )}
-            <span>
-              {tx(
-                `全局 ${instructions.filter((c) => c.exists).length}/${instructions.length} 端 · ~${globalTotalTokens} tok`,
-                `Global ${instructions.filter((c) => c.exists).length}/${instructions.length} · ~${globalTotalTokens} tok`,
-              )}
-            </span>
-            <span>
-              ·{' '}
-              {tx(
-                `项目级 ${projectAgents?.total_files ?? 0} 个文件 · ~${projectAgents?.total_tokens ?? 0} tok`,
-                `Project ${projectAgents?.total_files ?? 0} files · ~${projectAgents?.total_tokens ?? 0} tok`,
-              )}
-            </span>
-            {(findingsCount > 0 || driftCount > 0) && (
-              <Button
-                size="xs"
-                variant="ghost"
-                className="text-[#92400E]"
-                leadingIcon={
-                  auditExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />
-                }
-                onClick={() => setAuditExpanded((v) => !v)}
-              >
-                {tx(
-                  `体检提醒 (${findingsCount + driftCount})`,
-                  `Alerts (${findingsCount + driftCount})`,
-                )}
-              </Button>
-            )}
+            <span className="text-[#94A3B8]">·</span>
+            <span className="font-mono">~{formatCompactTokens(totalTokensCombined)} tok</span>
           </div>
+
+          {(findingsCount > 0 || driftCount > 0) && (
+            <Button
+              size="xs"
+              variant="ghost"
+              className="text-[#92400E]"
+              leadingIcon={
+                auditExpanded ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />
+              }
+              onClick={() => setAuditExpanded((v) => !v)}
+            >
+              {tx(
+                `提醒 (${findingsCount + driftCount})`,
+                `Alerts (${findingsCount + driftCount})`,
+              )}
+            </Button>
+          )}
         </div>
 
         {auditExpanded && (findingsCount > 0 || driftCount > 0) && (
-          <div className="space-y-2 border-t border-[#EEF2F7] pt-2.5 text-[12px]">
+          <div className="space-y-2 border-t border-[#EEF2F7] pt-2 text-[12px]">
             {(instructionAudit?.findings ?? []).map((f, idx) => (
               <div
                 key={`finding-${idx}`}
@@ -713,8 +770,8 @@ export function AgentsWorkbenchPanel({
                 }`}
               >
                 <div className="min-w-0 flex-1">
-                  <span className="font-semibold">{f.title}</span>
-                  <span className="ml-2 opacity-85">{f.detail}</span>
+                  <span className="font-semibold">{localizeAgentWarning(f.title, tx)}</span>
+                  <span className="ml-2 opacity-85">{localizeAgentWarning(f.detail, tx)}</span>
                 </div>
                 {f.client && (
                   <Button
@@ -722,7 +779,7 @@ export function AgentsWorkbenchPanel({
                     variant="secondary"
                     onClick={() => requestSelectTarget({ scope: 'global', client: f.client! })}
                   >
-                    {tx('定位编辑', 'Inspect')}
+                    {tx('查看', 'Inspect')}
                   </Button>
                 )}
               </div>
@@ -734,7 +791,7 @@ export function AgentsWorkbenchPanel({
               >
                 <span className="truncate font-mono">{row.rule_excerpt}</span>
                 <span className="shrink-0 text-[#64748B]">
-                  {tx('缺失端：', 'Missing: ')}
+                  {tx('缺失: ', 'Missing: ')}
                   {row.missing_in.map((c) => clientLabel(c)).join(', ')}
                 </span>
               </div>
@@ -752,10 +809,10 @@ export function AgentsWorkbenchPanel({
             <input
               type="search"
               data-testid="agents-search-input"
-              aria-label={tx('搜索 Agents 指令文件', 'Search agent instruction files')}
+              aria-label={tx('搜索指令', 'Search instructions')}
               value={searchQ}
               onChange={(e) => setSearchQ(e.target.value)}
-              placeholder={tx('搜索端名、项目或路径…', 'Filter clients, projects, paths...')}
+              placeholder={tx('搜索…', 'Search…')}
               className="wf-input"
             />
           </div>
@@ -763,20 +820,30 @@ export function AgentsWorkbenchPanel({
           {/* Group 1: Global Client Instructions */}
           <div className="space-y-1">
             <div className="px-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#64748B]">
-              {tx('全局客户端指令', 'Global Client Instructions')}
+              {tx('全局指令', 'Global')}
             </div>
             <div className="space-y-1">
-              {filteredGlobals.map((item) => {
+              {filteredGlobals.map(({ kind, dto: item }) => {
                 const isActive =
-                  selected?.scope === 'global' && selected.client === item.client;
-                const health = healthByClient.get(item.client);
+                  selected?.scope === kind && selected.client === item.client;
+                const health =
+                  kind === 'global' ? healthByClient.get(item.client as ClientSource) : null;
+                const tokEst =
+                  health?.estimated_tokens ??
+                  (item.exists ? estimateTokensFromText(item.raw_content) : 0);
                 return (
                   <button
-                    key={item.client}
+                    key={`${kind}:${item.client}`}
                     type="button"
                     data-testid={`agent-global-item-${item.client}`}
                     data-active={isActive || undefined}
-                    onClick={() => requestSelectTarget({ scope: 'global', client: item.client })}
+                    onClick={() =>
+                      requestSelectTarget(
+                        kind === 'global'
+                          ? { scope: 'global', client: item.client as ClientSource }
+                          : { scope: 'extra', client: item.client },
+                      )
+                    }
                     className={`wf-agents-nav-item flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border px-2.5 py-2 text-left transition-colors ${
                       isActive
                         ? 'border-[#93C5FD] bg-[#EFF6FF] text-[#0F172A]'
@@ -802,14 +869,14 @@ export function AgentsWorkbenchPanel({
                       <div className="flex items-center gap-1.5 text-[10.5px] text-[#64748B] tabular-nums">
                         <span>
                           {item.exists
-                            ? tx(`${item.line_count} 行 · ~${health?.estimated_tokens ?? 0} tok`, `${item.line_count}L · ~${health?.estimated_tokens ?? 0} tok`)
-                            : tx('尚未创建', 'Not created')}
+                            ? tx(`${item.line_count} 行 · ~${tokEst} tok`, `${item.line_count}L · ~${tokEst} tok`)
+                            : tx('未创建', 'Missing')}
                         </span>
                       </div>
                     </div>
                     {isActive && isDirty && (
                       <span
-                        title={tx('有未保存修改', 'Unsaved changes')}
+                        title={tx('未保存', 'Unsaved')}
                         className="h-2 w-2 rounded-full bg-[#2563EB] shrink-0"
                       />
                     )}
@@ -850,7 +917,7 @@ export function AgentsWorkbenchPanel({
                   type="text"
                   value={newProjectName}
                   onChange={(e) => setNewProjectName(e.target.value)}
-                  placeholder={tx('项目名称（选填，默认取目录名）', 'Project name (optional)')}
+                  placeholder={tx('名称（选填）', 'Name (optional)')}
                   className="wf-input !py-1 text-[11.5px]"
                   data-testid="agent-add-project-name"
                 />
@@ -858,16 +925,10 @@ export function AgentsWorkbenchPanel({
                   type="text"
                   value={newProjectPath}
                   onChange={(e) => setNewProjectPath(e.target.value)}
-                  placeholder={tx('本地项目目录路径（如 ~/Projects/my-app）', 'Local folder path (e.g. /path/to/repo)')}
+                  placeholder={tx('~/Projects/my-app', '/path/to/repo')}
                   className="wf-input !py-1 text-[11.5px] font-mono"
                   data-testid="agent-add-project-path"
                 />
-                <div className="text-[10.5px] text-[#64748B]">
-                  {tx(
-                    '添加后将同步登记到 Work Flow 主项目列表并自动扫描指令文件。',
-                    'Syncs with main Work Flow projects and scans instruction files.',
-                  )}
-                </div>
                 <div className="flex items-center justify-end gap-1.5">
                   <Button
                     size="xs"
@@ -946,7 +1007,7 @@ export function AgentsWorkbenchPanel({
                                 setNewSubdir('');
                                 setNewFileName('AGENTS.md');
                               }}
-                              title={tx('在该项目新建 AGENTS/CLAUDE/GEMINI 指令文件', 'Create new agent instruction file')}
+                              title={tx('新建指令', 'New instruction')}
                               className="inline-flex cursor-pointer items-center gap-0.5 rounded-md border border-[#CBD5E1] bg-white px-1.5 py-0.5 text-[10.5px] font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
                             >
                               <Plus className="h-2.5 w-2.5" />
@@ -1103,8 +1164,8 @@ export function AgentsWorkbenchPanel({
                         ) : (
                           <div className="px-1 text-[11px] text-[#94A3B8]">
                             {grp.exists_on_disk
-                              ? tx('暂无 AGENTS.md，可点击上方「新建」', 'No agent files yet; click New')
-                              : tx('克隆到本地后可管理项目级指令', 'Clone locally to manage agent files')}
+                              ? tx('无指令文件', 'No files')
+                              : tx('未克隆', 'Not cloned')}
                           </div>
                         ))}
                     </div>
@@ -1120,11 +1181,7 @@ export function AgentsWorkbenchPanel({
           {!selected ? (
             <EmptyState
               icon={<FileText size={18} />}
-              title={tx('选择左侧指令文件开始查看或编辑', 'Select an instruction file')}
-              description={tx(
-                '支持管理 4 端全局指令文件以及各本地项目内的 AGENTS.md / CLAUDE.md / GEMINI.md。',
-                'Manage global client instructions and project-level AGENTS.md / CLAUDE.md / GEMINI.md files.',
-              )}
+              title={tx('选择文件', 'Select a file')}
             />
           ) : (
             <>
@@ -1162,6 +1219,15 @@ export function AgentsWorkbenchPanel({
                           {activeGlobal?.label ?? clientLabel(selected.client)}
                         </h3>
                       </>
+                    ) : selected.scope === 'extra' ? (
+                      <>
+                        <span className="rounded-full border border-[#C7D2FE] bg-[#EEF2FF] px-2 py-0.5 text-[10.5px] font-semibold text-[#4338CA]">
+                          {activeGlobal?.label ?? selected.client}
+                        </span>
+                        <h3 className="text-[15px] font-semibold text-[#0F172A]">
+                          {activeGlobal?.label ?? selected.client}
+                        </h3>
+                      </>
                     ) : (
                       <>
                         <span className="rounded-full border border-[#DBEAFE] bg-[#EFF6FF] px-2 py-0.5 text-[10.5px] font-semibold text-[#1D4ED8]">
@@ -1191,7 +1257,7 @@ export function AgentsWorkbenchPanel({
                   {activeFilePath && (
                     <div className="flex items-center gap-1.5 text-[11.5px] text-[#64748B] min-w-0">
                       <span className="truncate font-mono" title={activeFilePath}>
-                        {activeFilePath}
+                        {formatShortPath(activeFilePath)}
                       </span>
                       <IconButton
                         size="xs"
@@ -1200,7 +1266,7 @@ export function AgentsWorkbenchPanel({
                         onClick={() =>
                           void navigator.clipboard
                             ?.writeText(activeFilePath)
-                            .then(() => toast.success(tx('已复制文件路径', 'Copied path')))
+                            .then(() => toast.success(tx('已复制路径', 'Copied path')))
                         }
                       />
                     </div>
@@ -1264,18 +1330,23 @@ export function AgentsWorkbenchPanel({
               {activeWarnings.length > 0 && (
                 <div className="rounded-xl border border-[#FCD34D] bg-[#FFFBEB] px-3 py-2 text-[11.5px] text-[#92400E] flex flex-wrap items-center gap-2">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
-                  <span>{activeWarnings.join(' · ')}</span>
+                  <span>
+                    {activeWarnings.map((w) => localizeAgentWarning(w, tx)).join(' · ')}
+                  </span>
                 </div>
               )}
 
               {/* Global Managed-Block Mode Notice */}
-              {selected.scope === 'global' && activeGlobal?.managed_content && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-[11.5px] text-[#475569]">
-                  <span>
-                    {tx(
-                      '检测到 Work Flow 托管区块：默认仅编辑个人指令区并保留托管块。',
-                      'Managed block detected: editing user section preserves managed blocks by default.',
+              {(selected.scope === 'global' || selected.scope === 'extra') && activeGlobal?.managed_content && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-[11.5px] text-[#475569]">
+                  <span
+                    title={tx(
+                      '默认仅编辑个人指令区并保留 Work Flow 托管块',
+                      'Editing user section preserves managed blocks by default',
                     )}
+                    className="rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-medium text-[#1D4ED8]"
+                  >
+                    {tx('含托管块', 'Managed block')}
                   </span>
                   <select
                     aria-label={tx('写入模式', 'Write mode')}
@@ -1286,7 +1357,7 @@ export function AgentsWorkbenchPanel({
                     className="wf-input !py-1 text-[11.5px] w-auto"
                   >
                     <option value="user_preserve_managed">
-                      {tx('保留托管块（推荐）', 'Preserve managed block')}
+                      {tx('保留托管块', 'Preserve managed')}
                     </option>
                     <option value="full">{tx('全文编辑', 'Full file')}</option>
                   </select>
@@ -1303,10 +1374,7 @@ export function AgentsWorkbenchPanel({
                   onChange={(e) => setDraftContent(e.target.value)}
                   spellCheck={false}
                   rows={18}
-                  placeholder={tx(
-                    '在此编写 Markdown 指令规则…（支持 Ctrl/Cmd+S 快速保存）',
-                    'Write Markdown agent instructions here... (Ctrl/Cmd+S to save)',
-                  )}
+                  placeholder={tx('Markdown…', 'Markdown…')}
                   className="wf-input wf-agents-textarea w-full min-h-[380px] resize-y font-mono text-[12.5px] leading-relaxed"
                 />
               ) : viewMode === 'preview' ? (
@@ -1316,7 +1384,7 @@ export function AgentsWorkbenchPanel({
                 >
                   {!draftContent.trim() ? (
                     <p className="text-[#94A3B8] italic">
-                      {tx('当前文件为空。', 'File is currently empty.')}
+                      {tx('文件为空', 'Empty')}
                     </p>
                   ) : MarkdownComp ? (
                     <MarkdownComp>{draftContent}</MarkdownComp>
@@ -1336,7 +1404,7 @@ export function AgentsWorkbenchPanel({
                   {!isDirty ? (
                     <div className="flex items-center gap-2 text-[#059669] p-2">
                       <Check className="h-4 w-4" />
-                      <span>{tx('当前没有未保存的改动。', 'No unsaved changes.')}</span>
+                      <span>{tx('无改动', 'No changes')}</span>
                     </div>
                   ) : !diffLinesFn ? (
                     <Skeleton className="h-32 w-full" rounded="lg" />
@@ -1367,24 +1435,26 @@ export function AgentsWorkbenchPanel({
               )}
 
               {/* Global Cross-Client Sync Popover Panel */}
-              {selected.scope === 'global' && syncOpen && (
+              {(selected.scope === 'global' || selected.scope === 'extra') && syncOpen && (
                 <div
                   data-testid="agents-global-sync-panel"
                   className="rounded-xl border border-[#BFDBFE] bg-[#F5F9FF] p-3 space-y-2.5 text-[12px]"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#0F172A]">
-                      {tx('将当前指令同步到其他客户端', 'Sync instructions to other clients')}
+                      {tx('同步到其他端', 'Sync to other clients')}
                     </span>
                     <IconButton
                       size="xs"
-                      label={tx('关闭同步面板', 'Close sync panel')}
+                      label={tx('关闭', 'Close')}
                       icon={<X />}
                       onClick={() => setSyncOpen(false)}
                     />
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
-                    {SYNC_CLIENTS.filter((c) => c !== selected.client).map((targetClient) => {
+                    {SYNC_CLIENTS.filter(
+                      (c) => !(selected.scope === 'global' && c === selected.client),
+                    ).map((targetClient) => {
                       const checked = syncTargets.includes(targetClient);
                       return (
                         <label
@@ -1407,6 +1477,31 @@ export function AgentsWorkbenchPanel({
                         </label>
                       );
                     })}
+                    {extraInstructions
+                      .filter((ec) => !(selected.scope === 'extra' && ec.client === selected.client))
+                      .map((ec) => {
+                        const checked = extraSyncTargets.includes(ec.client);
+                        return (
+                          <label
+                            key={ec.client}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 font-medium text-[#0F172A]"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setExtraSyncTargets((prev) =>
+                                  prev.includes(ec.client)
+                                    ? prev.filter((x) => x !== ec.client)
+                                    : [...prev, ec.client],
+                                )
+                              }
+                              className="accent-[#2563EB]"
+                            />
+                            <span>{ec.label}</span>
+                          </label>
+                        );
+                      })}
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <select
@@ -1420,16 +1515,16 @@ export function AgentsWorkbenchPanel({
                       className="wf-input !py-1 w-auto text-[12px]"
                     >
                       <option value="replace_user_section">
-                        {tx('替换用户区并保留托管块（推荐）', 'Replace user section (preserve managed)')}
+                        {tx('仅替换用户区', 'Replace user section only')}
                       </option>
-                      <option value="append">{tx('追加到末尾', 'Append to end')}</option>
-                      <option value="overwrite_full">{tx('覆盖整个文件', 'Overwrite entire file')}</option>
+                      <option value="append">{tx('追加', 'Append')}</option>
+                      <option value="overwrite_full">{tx('全文覆盖', 'Overwrite full')}</option>
                     </select>
                     <Button
                       size="xs"
                       variant="primary"
                       loading={syncing}
-                      disabled={syncTargets.length === 0}
+                      disabled={syncTargets.length + extraSyncTargets.length === 0}
                       leadingIcon={<ArrowRightLeft className="h-3 w-3" />}
                       onClick={() => void handleSyncGlobal()}
                     >
@@ -1447,8 +1542,8 @@ export function AgentsWorkbenchPanel({
                 >
                   <span>
                     {tx(
-                      `确认删除 ${selected.relativePath}？（删除前会在 backups/project_agents/ 自动留存备份）`,
-                      `Delete ${selected.relativePath}? A timestamped backup is created before deletion.`,
+                      `删除 ${selected.relativePath}？（自动备份）`,
+                      `Delete ${selected.relativePath}? (Auto-backed up)`,
                     )}
                   </span>
                   <div className="flex items-center gap-1.5">
@@ -1487,7 +1582,7 @@ export function AgentsWorkbenchPanel({
                       {tx('插入护栏模板', 'Guardrail Template')}
                     </Button>
                   )}
-                  {selected.scope === 'global' && (
+                  {(selected.scope === 'global' || selected.scope === 'extra') && (
                     <Button
                       size="xs"
                       variant="secondary"
@@ -1534,7 +1629,7 @@ export function AgentsWorkbenchPanel({
                   >
                     {selected.scope === 'project' && !activeProjectFile
                       ? tx('创建并保存', 'Create & Save')
-                      : tx('保存 (Ctrl+S)', 'Save (Ctrl+S)')}
+                      : tx('保存', 'Save')}
                   </Button>
                 </div>
               </div>

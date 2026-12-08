@@ -202,7 +202,7 @@ export function WorkflowEditorForm({
     if (draft.bound_project_ids.length > 0) {
       return tx(`已绑定 ${draft.bound_project_ids.length} 个项目`, `${draft.bound_project_ids.length} bound`);
     }
-    return tx('点击选择适用项目（支持多选）', 'Select projects for this workflow');
+    return tx('选择项目', 'Select projects');
   }, [boundProjects, draft.bound_project_ids.length, tx]);
 
   const allSubagentsExpanded =
@@ -364,7 +364,7 @@ export function WorkflowEditorForm({
     }));
     onClearNameError();
     setExpandedSubagents(new Set());
-    toast(tx('已清空当前工作流表单', 'Cleared workflow editor'), {
+    toast(tx('已清空', 'Cleared'), {
       duration: 5000,
       action: {
         label: tx('撤销', 'Undo'),
@@ -382,7 +382,7 @@ export function WorkflowEditorForm({
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F7] pb-2.5">
         <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           <h2 className="text-[14.5px] font-semibold text-[#0F172A]">
-            {isNew ? tx('新建工作流', 'New Workflow') : tx('工作流配置', 'Workflow Editor')}
+            {isNew ? tx('新建工作流', 'New') : tx('工作流配置', 'Editor')}
           </h2>
           <span
             data-testid="workflow-slash-badge"
@@ -458,7 +458,7 @@ export function WorkflowEditorForm({
               aria-expanded={templateDropdownOpen}
               onClick={() => setTemplateDropdownOpen((v) => !v)}
             >
-              <span>{tx('模板一键填写', 'Fill Template')}</span>
+              <span>{tx('模板', 'Template')}</span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0" />
             </Button>
             {templateDropdownOpen && (
@@ -466,9 +466,6 @@ export function WorkflowEditorForm({
                 data-testid="workflow-template-picker-menu"
                 className="absolute right-0 top-full z-40 mt-1 w-80 rounded-xl border border-[#CBD5E1] bg-white p-1.5 shadow-xl space-y-1"
               >
-                <div className="px-2 py-1 text-[10.5px] font-semibold text-[#64748B]">
-                  {tx('选择模板后自动填入名称、职责与子代理', 'Auto-fill workflow structure & subagents')}
-                </div>
                 {WORKFLOW_TEMPLATES.map((tpl) => (
                   <button
                     key={tpl.id}
@@ -505,10 +502,7 @@ export function WorkflowEditorForm({
             disabled={!canClearEditor}
             leadingIcon={<RotateCcw className="h-3.5 w-3.5" />}
             onClick={handleClearEditor}
-            title={tx(
-              '清空名称、简述、规划者职责、子代理和执行规则（保留主控客户端）',
-              'Clear name, summary, planner prompt, subagents, and rules (keeps lead client)',
-            )}
+            title={tx('清空表单', 'Clear form')}
           >
             {tx('清空', 'Clear')}
           </Button>
@@ -520,7 +514,7 @@ export function WorkflowEditorForm({
             leadingIcon={<Save className="h-3.5 w-3.5" />}
             onClick={onSave}
           >
-            {tx('保存工作流', 'Save')}
+            {tx('保存', 'Save')}
           </Button>
           {!isNew && draft.id && (
             <Button
@@ -543,7 +537,7 @@ export function WorkflowEditorForm({
               leadingIcon={<RotateCcw className="h-3.5 w-3.5" />}
               onClick={onResetBuiltin}
             >
-              {tx('恢复默认模板', 'Reset')}
+              {tx('重置', 'Reset')}
             </Button>
           )}
           {!isNew && draft.id && (
@@ -555,8 +549,8 @@ export function WorkflowEditorForm({
               disabled={draft.is_builtin}
               title={
                 draft.is_builtin
-                  ? tx('内置模板受保护，不可删除', 'Built-in template cannot be deleted')
-                  : tx('删除此工作流', 'Delete workflow')
+                  ? tx('内置不可删', 'Built-in')
+                  : tx('删除', 'Delete')
               }
               leadingIcon={<Trash2 className="h-3.5 w-3.5" />}
               onClick={onDelete}
@@ -564,16 +558,6 @@ export function WorkflowEditorForm({
               {tx('删除', 'Delete')}
             </Button>
           )}
-          <Button
-            size="xs"
-            variant="ghost"
-            data-testid="workflow-refresh-btn"
-            loading={refreshing}
-            leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
-            onClick={onRefresh}
-          >
-            {tx('刷新探测', 'Refresh')}
-          </Button>
         </div>
       </div>
 
@@ -581,7 +565,7 @@ export function WorkflowEditorForm({
       <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
         <label className="block space-y-1 min-w-0">
           <span className="text-[11.5px] font-semibold text-[#334155]">
-            {tx('工作流名称', 'Workflow Name')} <span className="text-[#BE123C]">*</span>
+            {tx('名称', 'Name')} <span className="text-[#BE123C]">*</span>
           </span>
           <input
             type="text"
@@ -595,7 +579,7 @@ export function WorkflowEditorForm({
               onChangeDraft((prev) => ({ ...prev, name: e.target.value }));
               if (nameError) onClearNameError();
             }}
-            placeholder={tx('例如：全栈开发与双端复核流程', 'e.g. Fullstack + Cross-Model Review')}
+            placeholder={tx('名称', 'Name')}
             className="wf-input"
           />
           {nameError && (
@@ -613,7 +597,7 @@ export function WorkflowEditorForm({
 
         <label className="block space-y-1 min-w-0">
           <span className="text-[11.5px] font-semibold text-[#334155]">
-            {tx('用途简述', 'Description')}
+            {tx('简述', 'Summary')}
           </span>
           <input
             type="text"
@@ -623,7 +607,7 @@ export function WorkflowEditorForm({
             onChange={(e) =>
               onChangeDraft((prev) => ({ ...prev, description: e.target.value }))
             }
-            placeholder={tx('一句话说明这套工作流适合什么开发场景', 'When to use this workflow')}
+            placeholder={tx('选填', 'Optional')}
             className="wf-input"
           />
         </label>
@@ -631,22 +615,14 @@ export function WorkflowEditorForm({
 
       {/* Planner Config + Inline Bound Projects Slot */}
       <div className="rounded-xl border border-[#DCE4F0] bg-[#FAFBFD] p-3 space-y-2.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-1.5">
-          <h3 className="text-[13px] font-semibold text-[#0F172A]">
-            {tx('整体规划者（主控）', 'Planner Configuration')}
-          </h3>
-          <span className="text-[11px] text-[#64748B]">
-            {tx(
-              '负责拆解任务、调度子代理、验证交付结果并统筹收尾合并。',
-              'Task planning, subagent coordination, and final verification.',
-            )}
-          </span>
-        </div>
+        <h3 className="text-[13px] font-semibold text-[#0F172A]">
+          {tx('主控', 'Planner')}
+        </h3>
 
         <div className="grid grid-cols-1 gap-2.5 md:grid-cols-4">
           <label className="block space-y-1 min-w-0">
             <span className="text-[11.5px] font-medium text-[#475569]">
-              {tx('使用客户端', 'Client')}
+              {tx('客户端', 'Client')}
             </span>
             <select
               data-testid="planner-client-select"
@@ -699,9 +675,19 @@ export function WorkflowEditorForm({
           </label>
 
           <div className="space-y-1 min-w-0">
-            <span className="block text-[11.5px] font-medium text-[#475569]">
-              {tx('使用模型', 'Model')}
-            </span>
+            <div className="flex items-center justify-between gap-1">
+              <span className="block text-[11.5px] font-medium text-[#475569]">
+                {tx('模型', 'Model')}
+              </span>
+              {plannerModels.length > 0 && (
+                <span
+                  title={activeDiscoveredClient?.runtimeSources?.join(' · ') || undefined}
+                  className="rounded bg-[#EFF6FF] px-1.5 py-0 text-[10px] font-medium text-[#1D4ED8] tabular-nums"
+                >
+                  {plannerModels.length}
+                </span>
+              )}
+            </div>
             <WorkflowModelSelect
               label={tx('规划者模型', 'Planner model')}
               value={draft.planner.model_id}
@@ -757,7 +743,7 @@ export function WorkflowEditorForm({
             }}
           >
             <span className="block text-[11.5px] font-medium text-[#475569]">
-              {tx('适用项目绑定', 'Bound Projects')}
+              {tx('项目', 'Projects')}
             </span>
             <Button
               ref={projectTriggerRef}
@@ -844,27 +830,9 @@ export function WorkflowEditorForm({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
-          <span>
-            {activeDiscoveredClient && plannerModels.length > 0
-              ? tx(
-                  `当前主控客户端已探测 ${plannerModels.length} 个模型（来源：${
-                    activeDiscoveredClient.runtimeSources?.join(' · ') || '本地配置'
-                  }），所有子代理将统一继承该客户端与模型目录。`,
-                  `Detected ${plannerModels.length} models (${
-                    activeDiscoveredClient.runtimeSources?.join(' · ') || 'local config'
-                  }); subagents inherit this client.`,
-                )
-              : tx(
-                  '子代理统一继承整体规划者选择的客户端与该客户端模型目录。',
-                  'All subagents inherit the planner client and its discovered model catalog.',
-                )}
-          </span>
-        </div>
-
         <label className="block space-y-1">
           <span className="text-[11.5px] font-medium text-[#475569]">
-            {tx('规划者职责说明', 'Planner Responsibility')}
+            {tx('职责', 'Responsibility')}
           </span>
           <textarea
             rows={2}
@@ -877,7 +845,7 @@ export function WorkflowEditorForm({
                 planner: { ...prev.planner, responsibility: e.target.value },
               }))
             }
-            placeholder={tx('说明规划者负责拆解哪些步骤、如何分配隔离分支与验收标准…', 'Describe planner duties...')}
+            placeholder={tx('职责（选填）', 'Role (optional)')}
             className="wf-input"
           />
         </label>
@@ -888,7 +856,7 @@ export function WorkflowEditorForm({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <h3 className="text-[13px] font-semibold text-[#0F172A]">
-              {tx('子代理分工设置', 'Subagents')}
+              {tx('子代理', 'Subagents')}
             </h3>
             <span className="rounded-full bg-[#F1F5F9] px-2 py-0.2 text-[11px] font-medium text-[#475569] tabular-nums">
               {draft.subagents.length}
@@ -928,8 +896,8 @@ export function WorkflowEditorForm({
         </div>
 
         {draft.subagents.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFD] p-3 text-center text-[12px] text-[#64748B]">
-            {tx('尚未添加子代理，点击上方「添加子代理」配置执行与审核角色。', 'No subagents yet. Click Add Subagent.')}
+          <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFD] py-2 text-center text-[11.5px] text-[#64748B]">
+            {tx('暂无', 'None')}
           </div>
         ) : (
           <div className="space-y-1.5">
@@ -966,7 +934,7 @@ export function WorkflowEditorForm({
                         data-testid={`subagent-toggle-${idx}`}
                         aria-expanded={isExpanded}
                         aria-controls={isExpanded ? `${subagentContentId}-${idx}` : undefined}
-                        title={sub.name.trim() || tx('展开或收起子代理配置', 'Toggle subagent details')}
+                        title={sub.name.trim() || undefined}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleToggleSubagent(idx);
@@ -1046,7 +1014,7 @@ export function WorkflowEditorForm({
                           onChange={(e) =>
                             handleUpdateSubagent(idx, { name: e.target.value })
                           }
-                          placeholder={tx('子代理名称（如：前端只读复核）', 'Subagent name')}
+                          placeholder={tx('角色名', 'Role')}
                           className="wf-input min-w-[min(100%,10rem)] flex-1"
                         />
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-[#FAFBFD] px-2.5 py-1 text-[11.5px] text-[#334155] select-none shrink-0">
@@ -1121,7 +1089,7 @@ export function WorkflowEditorForm({
                           onChange={(e) =>
                             handleUpdateSubagent(idx, { responsibility: e.target.value })
                           }
-                          placeholder={tx('描述这个子代理具体干什么、交付什么证据…', 'What this subagent does...')}
+                          placeholder={tx('职责', 'Role')}
                           className="wf-input"
                         />
                       </label>
@@ -1139,7 +1107,7 @@ export function WorkflowEditorForm({
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <span className="text-[12.5px] font-semibold text-[#0F172A] shrink-0">
-              {tx('工作流执行规则与协同要求', 'Execution Rules')}
+              {tx('执行规则', 'Rules')}
             </span>
             <span className="rounded bg-white border border-[#E2E8F0] px-1.5 py-0.2 text-[10.5px] text-[#64748B] tabular-nums shrink-0">
               {tx(`${rulesSummary.count} 行`, `${rulesSummary.count} lines`)}
@@ -1173,26 +1141,17 @@ export function WorkflowEditorForm({
         </div>
 
         {rulesExpanded && (
-          <div id={rulesId} className="border-t border-[#E3E8F0] bg-white rounded-b-xl p-3 space-y-1.5">
-            <div className="text-[11px] text-[#64748B]">
-              {tx(
-                '同步到客户端时会自动带上这些协同规则。',
-                'Included automatically when synced to clients.',
-              )}
-            </div>
+          <div id={rulesId} className="border-t border-[#E3E8F0] bg-white rounded-b-xl p-3">
             <textarea
-              rows={5}
+              rows={3}
               name="execution_rules"
-              aria-label={tx('工作流执行规则', 'Workflow execution rules')}
+              aria-label={tx('执行规则', 'Execution rules')}
               data-testid="workflow-rules-input"
               value={draft.execution_rules}
               onChange={(e) =>
                 onChangeDraft((prev) => ({ ...prev, execution_rules: e.target.value }))
               }
-              placeholder={tx(
-                '例如：先提交计划到主分支；在隔离工作副本和临时分支开发；交付附实测命令与结果…',
-                'e.g. Commit plan to main; develop in isolated worktrees; attach test evidence...',
-              )}
+              placeholder={tx('规则（每行一条）', 'Rules (one per line)')}
               className="wf-input leading-relaxed"
             />
           </div>

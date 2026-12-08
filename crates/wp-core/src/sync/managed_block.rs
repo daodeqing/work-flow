@@ -274,3 +274,74 @@ pub fn upsert_managed_block(
     }
     Ok(joined)
 }
+
+pub fn remove_managed_block(existing: &str, scope: ManagedScope) -> String {
+    let (has_bom, content) = match existing.strip_prefix('\u{feff}') {
+        Some(rest) => (true, rest),
+        None => (false, existing),
+    };
+    let eol = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let (lines, had_trailing) = split_lines_exact(content);
+
+    let mut open_block: Option<(ManagedScope, usize)> = None;
+    let mut blocks: Vec<BlockSpan> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if let Ok(Some(parsed_scope)) = parse_start_marker(trimmed) {
+            if open_block.is_none() {
+                open_block = Some((parsed_scope, idx));
+            }
+            continue;
+        }
+        if matches!(is_end_marker(trimmed), Ok(true)) {
+            if let Some((start_scope, start_idx)) = open_block.take() {
+                blocks.push(BlockSpan {
+                    scope: start_scope,
+                    start_line: start_idx,
+                    end_line: idx,
+                });
+            }
+        }
+    }
+
+    let targets: Vec<BlockSpan> = blocks.into_iter().filter(|b| b.scope == scope).collect();
+    if targets.is_empty() {
+        return existing.to_string();
+    }
+
+    let mut out_lines: Vec<String> = Vec::new();
+    for (idx, line) in lines.iter().enumerate() {
+        if targets
+            .iter()
+            .any(|b| idx >= b.start_line && idx <= b.end_line)
+        {
+            continue;
+        }
+        out_lines.push((*line).to_string());
+    }
+
+    while out_lines.last().is_some_and(|l| l.trim().is_empty()) {
+        out_lines.pop();
+    }
+    while out_lines.first().is_some_and(|l| l.trim().is_empty()) {
+        out_lines.remove(0);
+    }
+
+    if out_lines.is_empty() {
+        return String::new();
+    }
+
+    let mut joined = if has_bom {
+        format!("\u{feff}{}", out_lines.join(eol))
+    } else {
+        out_lines.join(eol)
+    };
+    if had_trailing || !out_lines.is_empty() {
+        joined.push_str(eol);
+    }
+    joined
+}

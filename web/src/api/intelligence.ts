@@ -33,9 +33,13 @@ import type {
   SkillRoutingMode,
   SkillRoutingPolicyDto,
   SkillUserReviewDto,
+  SyncWfSkillRouterRequest,
+  SyncWfSkillRouterResponse,
   UpsertExperienceCardRequest,
   UpsertSkillReviewRequest,
   UpsertWorkModeRequest,
+  WfSkillRouteResponse,
+  WfSkillRouterStatusResponse,
   WorkModeProfileDto,
   WorkflowHabitsDto,
 } from '../types/api';
@@ -280,6 +284,21 @@ export const intelligenceApi = {
 
   probeMcpServer: (body: import('../types/intelligence').McpProbeRequest) =>
     requestJson<import('../types/intelligence').McpProbeResultDto>('/api/v1/mcp/probe', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  getSkillRouterStatus: () =>
+    requestJson<WfSkillRouterStatusResponse>('/api/v1/skills/router-status'),
+
+  syncSkillRouter: (body: SyncWfSkillRouterRequest = {}) =>
+    requestJson<SyncWfSkillRouterResponse>('/api/v1/skills/sync-router', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  routeSkill: (body: { task: string; client?: string | null; limit?: number; include_pinned?: boolean }) =>
+    requestJson<WfSkillRouteResponse>('/api/v1/skills/route', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

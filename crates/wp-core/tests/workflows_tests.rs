@@ -2131,7 +2131,8 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
         assert!(cr.slash_commands.contains(&"/workflow".to_string()));
         assert!(cr.slash_commands.contains(&"/wf-快修".to_string()));
         assert!(cr.slash_commands.contains(&"/wf-hotfix-qa".to_string()));
-        assert_eq!(cr.slash_commands.len(), 3);
+        assert!(cr.slash_commands.contains(&"/wf-skill".to_string()));
+        assert_eq!(cr.slash_commands.len(), 4);
     }
     assert!(!gemini_root
         .join("config")
@@ -2158,10 +2159,11 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
     let mut native_paths = Vec::new();
     for cr in &applied.clients {
         assert_eq!(cr.status, "applied");
-        assert_eq!(cr.slash_commands.len(), 3);
+        assert_eq!(cr.slash_commands.len(), 4);
         assert_eq!(cr.slash_commands[0], "/workflow");
         assert!(cr.slash_commands.contains(&"/wf-快修".to_string()));
         assert!(cr.slash_commands.contains(&"/wf-hotfix-qa".to_string()));
+        assert!(cr.slash_commands.contains(&"/wf-skill".to_string()));
         for np in &cr.native_agent_paths {
             let p = PathBuf::from(np);
             assert!(p.is_file(), "expected native agent file at {}", p.display());
@@ -2181,7 +2183,7 @@ fn workflow_sync_generates_option_b_slash_commands_and_rolls_back_cleanly() {
         cindy_global_home.join("skills"),
         t3_dir.join("skills"),
     ];
-    let expected_slugs = ["workflow", "wf-快修", "wf-hotfix-qa"];
+    let expected_slugs = ["workflow", "wf-快修", "wf-hotfix-qa", "wf-skill"];
     for root in &skill_roots {
         for slug in expected_slugs {
             let file = root.join(slug).join("SKILL.md");
@@ -2370,4 +2372,138 @@ fn custom_client_override_validation_and_multi_client_sync() {
     assert!(custom_skills.join("workflow").join("SKILL.md").is_file());
     assert!(t3_rule.is_file());
     assert!(t3_skills.join("workflow").join("SKILL.md").is_file());
+}
+
+#[test]
+fn sync_wf_skill_router_guards_self_recursion_and_clear_all_preserves_wf_skill_and_mcp() {
+    let tmp = TempDir::new().unwrap();
+    let (roots, gemini_root, codex_home, claude_home, t3_dir, _, _) = {
+        let (r, g, c, cl, _, _, t3, _) = isolated_roots(tmp.path());
+        (r, g, c, cl, t3, (), ())
+    };
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+
+    // Seed an existing user skill + user rule
+    let user_skill_dir = codex_home.join("skills").join("omarchy-make-plugin");
+    std::fs::create_dir_all(&user_skill_dir).unwrap();
+    std::fs::write(
+        user_skill_dir.join("SKILL.md"),
+        "---\nname: omarchy-make-plugin\ndescription: Build an Omarchy shell plugin in QML\n---\n# Omarchy Plugin\n",
+    )
+    .unwrap();
+    std::fs::write(
+        codex_home.join("AGENTS.md"),
+        "# My Personal Codex Rules\n\n- Keep things simple.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        gemini_root.join("GEMINI.md"),
+        "# My Personal Gemini Rules\n",
+    )
+    .unwrap();
+
+    // 1. Sync /wf-skill router independently (antigravity + codex + claude)
+    let router_sync = core
+        .sync_wf_skill_router(wp_core::dto::intelligence::SyncWfSkillRouterRequest {
+            client_ids: vec![
+                "antigravity".to_string(),
+                "codex".to_string(),
+                "claude".to_string(),
+            ],
+            dry_run: false,
+            command_path: Some("/usr/local/bin/wp-mcp".to_string()),
+        })
+        .unwrap();
+    assert!(!router_sync.backup_id.is_empty());
+    assert!(gemini_root
+        .join("config")
+        .join("skills")
+        .join("wf-skill")
+        .join("SKILL.md")
+        .is_file());
+    assert!(gemini_root.join("config").join("mcp_config.json").is_file());
+    assert!(t3_dir
+        .join("skills")
+        .join("wf-skill")
+        .join("SKILL.md")
+        .is_file());
+    assert!(codex_home
+        .join("skills")
+        .join("wf-skill")
+        .join("SKILL.md")
+        .is_file());
+    assert!(codex_home.join("config.toml").is_file());
+    assert!(claude_home.join("commands").join("wf-skill.md").is_file());
+
+    let status = core.get_wf_skill_router_status().unwrap();
+    let ag_status = status
+        .clients
+        .iter()
+        .find(|c| c.client_id == "antigravity")
+        .unwrap();
+    assert!(ag_status.command_installed);
+    assert!(ag_status.mcp_registered);
+
+    // 2. collect_routable_skills MUST exclude /wf-skill and /workflow (self-recursion guard)
+    let cands = core.collect_routable_skills(true).unwrap();
+    assert!(cands.iter().any(|c| c.slug == "omarchy-make-plugin"));
+    assert!(!cands.iter().any(|c| c.slug == "wf-skill"));
+    assert!(!cands.iter().any(|c| c.slug == "workflow"));
+
+    // 3. Create & sync a workflow, then clear_all_workflows -> removes workflow artifacts & DB rows
+    // while keeping user rules, user skills, /wf-skill, and MCP configs intact!
+    let wf = create_sample_workflow(&core);
+    core.sync_workflow(
+        &wf.id,
+        SyncWorkflowRequest {
+            client_ids: vec![
+                "antigravity".to_string(),
+                "codex".to_string(),
+                "claude".to_string(),
+                "t3".to_string(),
+            ],
+            dry_run: false,
+            register_mcp: Some(true),
+            command_path: Some("/usr/local/bin/wp-mcp".to_string()),
+        },
+    )
+    .unwrap();
+    assert!(codex_home
+        .join("skills")
+        .join("workflow")
+        .join("SKILL.md")
+        .is_file());
+    assert!(codex_home
+        .join("skills")
+        .join(&wf.command_slug)
+        .join("SKILL.md")
+        .is_file());
+
+    let cleared = core.clear_all_workflows().unwrap();
+    assert_eq!(cleared.deleted_workflows, 1);
+    assert!(core.list_workflows(None).unwrap().is_empty());
+
+    // Workflow artifacts removed
+    assert!(!codex_home.join("skills").join("workflow").exists());
+    assert!(!codex_home.join("skills").join(&wf.command_slug).exists());
+    assert!(!claude_home.join("commands").join("workflow.md").exists());
+    assert!(!t3_dir.join("work-platform-rules.md").exists());
+
+    // User rules, /wf-skill, and MCP configs preserved
+    let codex_agents = std::fs::read_to_string(codex_home.join("AGENTS.md")).unwrap();
+    assert!(codex_agents.contains("My Personal Codex Rules"));
+    assert!(!codex_agents.contains("WORK_PLATFORM:MANAGED"));
+    assert!(codex_home
+        .join("skills")
+        .join("wf-skill")
+        .join("SKILL.md")
+        .is_file());
+    assert!(gemini_root
+        .join("config")
+        .join("skills")
+        .join("wf-skill")
+        .join("SKILL.md")
+        .is_file());
+    assert!(gemini_root.join("config").join("mcp_config.json").is_file());
+    assert!(codex_home.join("config.toml").is_file());
 }

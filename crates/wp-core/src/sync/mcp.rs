@@ -340,3 +340,126 @@ pub(crate) fn render_toml_mcp_config(
     }
     Ok(out)
 }
+
+pub(crate) fn render_opencode_mcp_config(
+    existing_bytes: Option<&[u8]>,
+    command: &str,
+    args: &[String],
+) -> WpResult<String> {
+    let mut root_val = match existing_bytes {
+        None => Value::Object(Map::new()),
+        Some(bytes) => {
+            let text = std::str::from_utf8(bytes).map_err(|err| {
+                WpError::Config(format!("OpenCode JSON config is not valid UTF-8: {err}"))
+            })?;
+            let stripped = text.strip_prefix('\u{feff}').unwrap_or(text);
+            if stripped.trim().is_empty() {
+                Value::Object(Map::new())
+            } else {
+                serde_json::from_str::<Value>(stripped)?
+            }
+        }
+    };
+
+    let root_obj = root_val
+        .as_object_mut()
+        .ok_or_else(|| WpError::Config("OpenCode JSON root must be a JSON object".to_string()))?;
+
+    let mcp_entry = root_obj
+        .entry("mcp".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    let mcp_obj = mcp_entry.as_object_mut().ok_or_else(|| {
+        WpError::Config("OpenCode JSON 'mcp' field must be an object".to_string())
+    })?;
+
+    let mut full_cmd = Vec::with_capacity(1 + args.len());
+    full_cmd.push(Value::String(command.to_string()));
+    for a in args {
+        full_cmd.push(Value::String(a.clone()));
+    }
+
+    let mut server_obj = Map::new();
+    server_obj.insert("type".to_string(), Value::String("local".to_string()));
+    server_obj.insert("command".to_string(), Value::Array(full_cmd));
+    server_obj.insert("enabled".to_string(), Value::Bool(true));
+    mcp_obj.insert("work-platform".to_string(), Value::Object(server_obj));
+
+    let mut out = serde_json::to_string_pretty(&root_val)?;
+    out.push('\n');
+    Ok(out)
+}
+
+pub(crate) fn is_mcp_registered_in_file(
+    path: &std::path::Path,
+    is_toml: bool,
+    is_opencode: bool,
+) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(raw) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    let text = raw.strip_prefix('\u{feff}').unwrap_or(raw).trim();
+    if text.is_empty() {
+        return false;
+    }
+    if is_toml {
+        let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+            return false;
+        };
+        return doc
+            .get("mcp_servers")
+            .and_then(|v| v.as_table())
+            .is_some_and(|tbl| tbl.contains_key("work-platform"));
+    }
+    let Ok(val) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    if is_opencode {
+        val.get("mcp")
+            .and_then(|v| v.as_object())
+            .and_then(|m| m.get("work-platform"))
+            .is_some_and(|entry| {
+                entry.get("command").is_some()
+                    && entry
+                        .get("enabled")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(true)
+            })
+    } else {
+        val.get("mcpServers")
+            .and_then(|v| v.as_object())
+            .is_some_and(|m| m.contains_key("work-platform"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn opencode_mcp_render_preserves_keys_and_uses_mcp_local_schema() {
+        let existing = br#"{"$schema":"https://opencode.ai/config.json","update":"disable"}"#;
+        let args = vec!["--data-dir".to_string(), "/tmp/wp-data".to_string()];
+        let rendered =
+            render_opencode_mcp_config(Some(existing), "/usr/local/bin/wp-mcp", &args).unwrap();
+        let parsed: Value = serde_json::from_str(&rendered).unwrap();
+        assert_eq!(parsed["$schema"], "https://opencode.ai/config.json");
+        assert_eq!(parsed["update"], "disable");
+        assert!(parsed.get("mcpServers").is_none());
+        let wp = &parsed["mcp"]["work-platform"];
+        assert_eq!(wp["type"], "local");
+        assert_eq!(wp["enabled"], true);
+        assert_eq!(
+            wp["command"],
+            serde_json::json!(["/usr/local/bin/wp-mcp", "--data-dir", "/tmp/wp-data"])
+        );
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("opencode.json");
+        std::fs::write(&path, rendered.as_bytes()).unwrap();
+        assert!(is_mcp_registered_in_file(&path, false, true));
+    }
+}

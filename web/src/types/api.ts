@@ -610,8 +610,22 @@ export interface ClientInstructionDto {
   updated_at: string | null;
 }
 
+export interface ExtraClientInstructionDto {
+  client: string;
+  label: string;
+  file_path: string;
+  exists: boolean;
+  raw_content: string;
+  user_content: string;
+  managed_content: string | null;
+  char_count: number;
+  line_count: number;
+  updated_at: string | null;
+}
+
 export interface InstructionsOverviewResponse {
   clients: ClientInstructionDto[];
+  extra_clients?: ExtraClientInstructionDto[];
   shared_prompts: PromptPresetDto[];
 }
 
@@ -622,13 +636,16 @@ export interface UpdateClientInstructionRequest {
 
 export interface SyncInstructionsRequest {
   source_client?: ClientSource;
+  source_extra_client?: string;
   content?: string;
   target_clients: ClientSource[];
+  extra_target_clients?: string[];
   strategy?: 'replace_user_section' | 'append' | 'overwrite_full';
 }
 
 export interface SyncInstructionsResponse {
   updated: ClientInstructionDto[];
+  extra_updated?: ExtraClientInstructionDto[];
   backup_paths: string[];
 }
 
@@ -932,6 +949,7 @@ export interface SkillInstallCandidateDto {
   rel_dir: string;
   file_count: number;
   total_bytes: number;
+  content_sha256: string;
   file_paths: string[];
   skill_md_preview: string;
 }
@@ -948,6 +966,7 @@ export interface PreviewSkillInstallResponse {
 export interface ExecuteSkillInstallRequest {
   source: string;
   skill_slug?: string;
+  expected_content_sha256: string;
   target_clients: string[];
   target_project_ids: string[];
 }

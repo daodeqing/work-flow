@@ -1,5 +1,6 @@
 import { requestJson, resolveHubBaseUrl } from './client';
 import type {
+  ClearAllWorkflowsResponse,
   CloneWorkflowRequest,
   CreateWorkflowRequest,
   CustomClientEntry,
@@ -78,6 +79,11 @@ export const workflowsApi = {
     requestJson<WorkflowSyncRollbackResponse>('/api/v1/workflows/sync/rollback', {
       method: 'POST',
       body: JSON.stringify(backupId ? { backup_id: backupId } : {}),
+    }),
+
+  clearAll: () =>
+    requestJson<ClearAllWorkflowsResponse>('/api/v1/workflows/clear-all', {
+      method: 'POST',
     }),
 
   verify: (id: string) =>

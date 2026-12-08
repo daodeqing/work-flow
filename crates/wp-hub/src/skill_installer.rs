@@ -1,9 +1,13 @@
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use wp_core::dto::workbench::{
     InstallSkillBundleRequest, InstallSkillBundleResponse, InstallSkillFileInput,
 };
@@ -14,9 +18,14 @@ use crate::error::ApiError;
 use crate::state::AppState;
 
 const MAX_ARCHIVE_DOWNLOAD_BYTES: usize = 15 * 1024 * 1024;
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES: usize = 20 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 512;
 const MAX_SINGLE_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SKILL_TOTAL_BYTES: usize = 5 * 1024 * 1024;
 const MAX_SKILL_FILES: usize = 100;
+const PREVIEW_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+const PREVIEW_CACHE_MAX_SNAPSHOTS: usize = 16;
+const PREVIEW_CACHE_MAX_BYTES: usize = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SkillSearchItemDto {
@@ -56,6 +65,7 @@ pub struct SkillInstallCandidateDto {
     pub rel_dir: String,
     pub file_count: usize,
     pub total_bytes: usize,
+    pub content_sha256: String,
     pub file_paths: Vec<String>,
     pub skill_md_preview: String,
 }
@@ -75,6 +85,8 @@ pub struct ExecuteSkillInstallRequest {
     pub source: String,
     #[serde(default)]
     pub skill_slug: Option<String>,
+    #[serde(default)]
+    pub expected_content_sha256: Option<String>,
     #[serde(default)]
     pub target_clients: Vec<String>,
     #[serde(default)]
@@ -418,6 +430,108 @@ fn sanitize_zip_entry_rel(raw: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+pub fn compute_bundle_content_sha256(files: &[InstallSkillFileInput]) -> String {
+    let mut ordered: Vec<&InstallSkillFileInput> = files.iter().collect();
+    ordered.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    let mut hasher = Sha256::new();
+    for file in ordered {
+        hasher.update((file.rel_path.len() as u64).to_le_bytes());
+        hasher.update(file.rel_path.as_bytes());
+        hasher.update((file.content.len() as u64).to_le_bytes());
+        hasher.update(&file.content);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+fn is_valid_sha256_hex(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+#[derive(Debug, Clone)]
+struct CachedSkillPreview {
+    source_key: String,
+    source_label: String,
+    source_repo: Option<String>,
+    source_url: Option<String>,
+    bundle: ExtractedSkillBundle,
+    bundle_count: usize,
+    content_sha256: String,
+    total_bytes: usize,
+    cached_at: Instant,
+}
+
+fn preview_cache() -> &'static Mutex<Vec<CachedSkillPreview>> {
+    static CACHE: OnceLock<Mutex<Vec<CachedSkillPreview>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn store_preview_snapshots(
+    source_key: &str,
+    source_label: &str,
+    source_repo: Option<&str>,
+    source_url: Option<&str>,
+    entries: &[(ExtractedSkillBundle, String, usize)],
+) {
+    let now = Instant::now();
+    let mut cache = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|item| item.cached_at.elapsed() <= PREVIEW_CACHE_TTL);
+
+    let bundle_count = entries.len();
+    for (bundle, sha, total_bytes) in entries {
+        cache.retain(|item| !(item.source_key == source_key && item.bundle.slug == bundle.slug));
+        cache.push(CachedSkillPreview {
+            source_key: source_key.to_string(),
+            source_label: source_label.to_string(),
+            source_repo: source_repo.map(str::to_string),
+            source_url: source_url.map(str::to_string),
+            bundle: bundle.clone(),
+            bundle_count,
+            content_sha256: sha.clone(),
+            total_bytes: *total_bytes,
+            cached_at: now,
+        });
+    }
+
+    let mut total_cached_bytes: usize = cache.iter().map(|item| item.total_bytes).sum();
+    while !cache.is_empty()
+        && (cache.len() > PREVIEW_CACHE_MAX_SNAPSHOTS
+            || total_cached_bytes > PREVIEW_CACHE_MAX_BYTES)
+    {
+        let removed = cache.remove(0);
+        total_cached_bytes = total_cached_bytes.saturating_sub(removed.total_bytes);
+    }
+}
+
+fn find_cached_preview(
+    source_key: &str,
+    chosen_key: Option<&str>,
+    expected_sha256: &str,
+) -> Option<CachedSkillPreview> {
+    let mut cache = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|item| item.cached_at.elapsed() <= PREVIEW_CACHE_TTL);
+
+    let chosen_lower = chosen_key.map(str::to_ascii_lowercase);
+    let found = cache.iter().rev().find(|entry| {
+        if entry.source_key != source_key || entry.content_sha256 != expected_sha256 {
+            return false;
+        }
+        match chosen_lower.as_deref() {
+            Some(kl) => entry.bundle.slug == kl || entry.bundle.name.to_ascii_lowercase() == kl,
+            None => entry.bundle_count == 1,
+        }
+    })?;
+
+    if compute_bundle_content_sha256(&found.bundle.files) != expected_sha256 {
+        return None;
+    }
+    Some(found.clone())
+}
+
 pub fn extract_skills_from_zip_bytes(
     zip_bytes: &[u8],
     subpath_hint: Option<&str>,
@@ -430,9 +544,16 @@ pub fn extract_skills_from_zip_bytes(
     let mut archive = ZipArchive::new(reader)
         .map_err(|err| ApiError::validation(format!("invalid zip archive: {err}")))?;
 
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(ApiError::validation(format!(
+            "archive contains too many entries ({} > limit {MAX_ARCHIVE_ENTRIES})",
+            archive.len()
+        )));
+    }
+
     let mut raw_files: Vec<(String, Vec<u8>)> = Vec::new();
-    let max_entries = archive.len().min(2000);
-    for i in 0..max_entries {
+    let mut total_uncompressed_bytes: usize = 0;
+    for i in 0..archive.len() {
         let mut entry = archive
             .by_index(i)
             .map_err(|err| ApiError::validation(format!("zip entry error: {err}")))?;
@@ -446,17 +567,41 @@ pub fn extract_skills_from_zip_bytes(
         {
             continue;
         }
-        if entry.size() > MAX_SINGLE_FILE_BYTES as u64 {
+        if raw_files.len() >= MAX_ARCHIVE_ENTRIES {
+            return Err(ApiError::validation(format!(
+                "archive exceeds maximum of {MAX_ARCHIVE_ENTRIES} file entries"
+            )));
+        }
+        let declared_size = usize::try_from(entry.size()).unwrap_or(usize::MAX);
+        if declared_size > MAX_SINGLE_FILE_BYTES {
             continue;
+        }
+        if total_uncompressed_bytes.saturating_add(declared_size) > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
+            return Err(ApiError::validation(
+                "archive exceeds 20 MiB uncompressed size limit",
+            ));
         }
         let Some(clean) = sanitize_zip_entry_rel(entry.name()) else {
             continue;
         };
-        let mut buf = Vec::new();
-        let mut limited = (&mut entry).take((MAX_SINGLE_FILE_BYTES + 1) as u64);
-        if limited.read_to_end(&mut buf).is_err() || buf.len() > MAX_SINGLE_FILE_BYTES {
+        let remaining_budget =
+            MAX_ARCHIVE_UNCOMPRESSED_BYTES.saturating_sub(total_uncompressed_bytes);
+        let per_entry_cap = remaining_budget.min(MAX_SINGLE_FILE_BYTES);
+        let mut buf = Vec::with_capacity(declared_size.min(per_entry_cap));
+        let mut limited = (&mut entry).take((per_entry_cap + 1) as u64);
+        if limited.read_to_end(&mut buf).is_err() {
             continue;
         }
+        let next_total = total_uncompressed_bytes.saturating_add(buf.len());
+        if next_total > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
+            return Err(ApiError::validation(
+                "archive exceeds 20 MiB uncompressed size limit",
+            ));
+        }
+        if buf.len() > MAX_SINGLE_FILE_BYTES {
+            continue;
+        }
+        total_uncompressed_bytes = next_total;
         raw_files.push((clean, buf));
     }
 
@@ -540,8 +685,13 @@ fn extract_skills_from_file_list(
             } else {
                 continue;
             };
-            if rel_inside.is_empty() || bundle_files.len() >= MAX_SKILL_FILES {
+            if rel_inside.is_empty() {
                 continue;
+            }
+            if bundle_files.len() >= MAX_SKILL_FILES {
+                return Err(ApiError::validation(format!(
+                    "skill bundle exceeds max file limit ({MAX_SKILL_FILES})"
+                )));
             }
             // Do not mix nested sub-skills into parent root bundle
             if dir.is_empty() && rel_inside.contains('/') {
@@ -561,10 +711,13 @@ fn extract_skills_from_file_list(
                     }
                 }
             }
-            total_bytes = total_bytes.saturating_add(bytes.len());
-            if total_bytes > MAX_SKILL_TOTAL_BYTES {
-                break;
+            let next_total = total_bytes.saturating_add(bytes.len());
+            if next_total > MAX_SKILL_TOTAL_BYTES {
+                return Err(ApiError::validation(
+                    "skill bundle exceeds 5 MiB size limit",
+                ));
             }
+            total_bytes = next_total;
             let normalized_name = if rel_inside.eq_ignore_ascii_case("SKILL.md") {
                 skill_md_text = String::from_utf8_lossy(bytes).into_owned();
                 "SKILL.md".to_string()
@@ -630,17 +783,20 @@ fn collect_local_dir_files(
     root: &Path,
     dir: &Path,
     depth: usize,
+    total_bytes: &mut usize,
     out: &mut Vec<(String, Vec<u8>)>,
-) {
-    if depth > 5 || out.len() >= 1000 {
-        return;
+) -> Result<(), ApiError> {
+    if depth > 5 {
+        return Ok(());
     }
     let Ok(rd) = std::fs::read_dir(dir) else {
-        return;
+        return Ok(());
     };
     for entry in rd.flatten() {
-        if out.len() >= 1000 {
-            break;
+        if out.len() >= MAX_ARCHIVE_ENTRIES {
+            return Err(ApiError::validation(format!(
+                "local skill folder exceeds maximum of {MAX_ARCHIVE_ENTRIES} entries"
+            )));
         }
         let path = entry.path();
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
@@ -655,8 +811,17 @@ fn collect_local_dir_files(
             if ds == ".git" || ds == "node_modules" || ds == "target" {
                 continue;
             }
-            collect_local_dir_files(root, &path, depth + 1, out);
-        } else if meta.is_file() && meta.len() <= MAX_SINGLE_FILE_BYTES as u64 {
+            collect_local_dir_files(root, &path, depth + 1, total_bytes, out)?;
+        } else if meta.is_file() {
+            let declared_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+            if declared_len > MAX_SINGLE_FILE_BYTES {
+                continue;
+            }
+            if total_bytes.saturating_add(declared_len) > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
+                return Err(ApiError::validation(
+                    "local skill folder exceeds 20 MiB total size limit",
+                ));
+            }
             let Ok(rel) = path.strip_prefix(root) else {
                 continue;
             };
@@ -664,10 +829,21 @@ fn collect_local_dir_files(
                 continue;
             };
             if let Ok(bytes) = std::fs::read(&path) {
+                if bytes.len() > MAX_SINGLE_FILE_BYTES {
+                    continue;
+                }
+                let next_total = total_bytes.saturating_add(bytes.len());
+                if next_total > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
+                    return Err(ApiError::validation(
+                        "local skill folder exceeds 20 MiB total size limit",
+                    ));
+                }
+                *total_bytes = next_total;
                 out.push((clean, bytes));
             }
         }
     }
+    Ok(())
 }
 
 fn read_local_skill_dir(
@@ -687,7 +863,8 @@ fn read_local_skill_dir(
     }
 
     let mut files = Vec::new();
-    collect_local_dir_files(root, root, 0, &mut files);
+    let mut total_bytes = 0usize;
+    collect_local_dir_files(root, root, 0, &mut total_bytes, &mut files)?;
 
     let fallback = root
         .file_name()
@@ -968,8 +1145,9 @@ pub async fn preview_skill_source(
     state: &AppState,
     req: PreviewSkillInstallRequest,
 ) -> Result<PreviewSkillInstallResponse, ApiError> {
+    let source_key = req.source.trim().to_string();
     let (source_type, source_label, source_repo, source_url, hint, bundles) =
-        resolve_and_extract_bundles(state, &req.source).await?;
+        resolve_and_extract_bundles(state, &source_key).await?;
 
     let recommended_slug = hint
         .as_deref()
@@ -982,35 +1160,45 @@ pub async fn preview_skill_source(
         })
         .or_else(|| bundles.first().map(|b| b.slug.clone()));
 
-    let skills = bundles
-        .into_iter()
-        .map(|b| {
-            let total_bytes = b.files.iter().map(|f| f.content.len()).sum();
-            let file_count = b.files.len();
-            let file_paths: Vec<String> = b.files.iter().map(|f| f.rel_path.clone()).collect();
-            let skill_md_preview = b
-                .files
-                .iter()
-                .find(|f| f.rel_path.eq_ignore_ascii_case("SKILL.md"))
-                .map(|f| {
-                    String::from_utf8_lossy(&f.content)
-                        .chars()
-                        .take(1200)
-                        .collect()
-                })
-                .unwrap_or_default();
-            SkillInstallCandidateDto {
-                slug: b.slug,
-                name: b.name,
-                description: b.description,
-                rel_dir: b.rel_dir,
-                file_count,
-                total_bytes,
-                file_paths,
-                skill_md_preview,
-            }
-        })
-        .collect();
+    let mut snapshots = Vec::with_capacity(bundles.len());
+    let mut skills = Vec::with_capacity(bundles.len());
+    for b in bundles {
+        let total_bytes: usize = b.files.iter().map(|f| f.content.len()).sum();
+        let file_count = b.files.len();
+        let content_sha256 = compute_bundle_content_sha256(&b.files);
+        let file_paths: Vec<String> = b.files.iter().map(|f| f.rel_path.clone()).collect();
+        let skill_md_preview = b
+            .files
+            .iter()
+            .find(|f| f.rel_path.eq_ignore_ascii_case("SKILL.md"))
+            .map(|f| {
+                String::from_utf8_lossy(&f.content)
+                    .chars()
+                    .take(1200)
+                    .collect()
+            })
+            .unwrap_or_default();
+        skills.push(SkillInstallCandidateDto {
+            slug: b.slug.clone(),
+            name: b.name.clone(),
+            description: b.description.clone(),
+            rel_dir: b.rel_dir.clone(),
+            file_count,
+            total_bytes,
+            content_sha256: content_sha256.clone(),
+            file_paths,
+            skill_md_preview,
+        });
+        snapshots.push((b, content_sha256, total_bytes));
+    }
+
+    store_preview_snapshots(
+        &source_key,
+        &source_label,
+        source_repo.as_deref(),
+        source_url.as_deref(),
+        &snapshots,
+    );
 
     Ok(PreviewSkillInstallResponse {
         source_type,
@@ -1026,32 +1214,69 @@ pub async fn install_skill_from_source(
     state: &AppState,
     req: ExecuteSkillInstallRequest,
 ) -> Result<InstallSkillBundleResponse, ApiError> {
-    let (_source_type, source_label, source_repo, source_url, hint, bundles) =
-        resolve_and_extract_bundles(state, &req.source).await?;
-
-    let chosen_key = req
-        .skill_slug
+    let source_key = req.source.trim().to_string();
+    let expected_digest = req
+        .expected_content_sha256
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(hint.as_deref());
+        .ok_or_else(|| {
+            ApiError::validation(
+                "expected_content_sha256 from preview is required before installing",
+            )
+        })?
+        .to_ascii_lowercase();
+    if !is_valid_sha256_hex(&expected_digest) {
+        return Err(ApiError::validation(
+            "expected_content_sha256 must be a 64-character SHA-256 hex digest",
+        ));
+    }
 
-    let selected = if let Some(key) = chosen_key {
-        let kl = key.to_ascii_lowercase();
-        bundles
-            .into_iter()
-            .find(|b| b.slug == kl || b.name.to_ascii_lowercase() == kl)
-            .ok_or_else(|| {
-                ApiError::not_found(format!("skill '{key}' not found in source bundle"))
-            })?
-    } else if bundles.len() == 1 {
-        bundles.into_iter().next().unwrap()
+    let hint_only = req
+        .skill_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let (source_label, source_repo, source_url, selected) = if let Some(cached) =
+        find_cached_preview(&source_key, hint_only, &expected_digest)
+    {
+        (
+            cached.source_label,
+            cached.source_repo,
+            cached.source_url,
+            cached.bundle,
+        )
     } else {
-        let names: Vec<String> = bundles.iter().map(|b| b.slug.clone()).collect();
-        return Err(ApiError::validation(format!(
-            "multiple skills found in repository ({}): specify `skill_slug` to select one",
-            names.join(", ")
-        )));
+        let (_source_type, source_label, source_repo, source_url, hint, bundles) =
+            resolve_and_extract_bundles(state, &source_key).await?;
+
+        let chosen_key = hint_only.or(hint.as_deref());
+        let selected = if let Some(key) = chosen_key {
+            let kl = key.to_ascii_lowercase();
+            bundles
+                .into_iter()
+                .find(|b| b.slug == kl || b.name.to_ascii_lowercase() == kl)
+                .ok_or_else(|| {
+                    ApiError::not_found(format!("skill '{key}' not found in source bundle"))
+                })?
+        } else if bundles.len() == 1 {
+            bundles.into_iter().next().unwrap()
+        } else {
+            let names: Vec<String> = bundles.iter().map(|b| b.slug.clone()).collect();
+            return Err(ApiError::validation(format!(
+                "multiple skills found in repository ({}): specify `skill_slug` to select one",
+                names.join(", ")
+            )));
+        };
+
+        let actual_digest = compute_bundle_content_sha256(&selected.files);
+        if actual_digest != expected_digest {
+            return Err(ApiError::conflict(
+                    "skill content changed since preview (digest mismatch); re-preview before installing",
+                ));
+        }
+        (source_label, source_repo, source_url, selected)
     };
 
     let bundle_req = InstallSkillBundleRequest {
@@ -1162,5 +1387,170 @@ mod tests {
         assert!(!paths
             .iter()
             .any(|p| p.contains("escape_link") || p.contains("passwd")));
+    }
+
+    #[test]
+    fn extract_skills_from_zip_bytes_rejects_excessive_entries_and_uncompressed_bytes() {
+        // 1. Entry count > MAX_ARCHIVE_ENTRIES must fail before buffering
+        let mut cursor_many = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut cursor_many);
+            let reg = SimpleFileOptions::default();
+            for i in 0..=MAX_ARCHIVE_ENTRIES {
+                zw.start_file(format!("repo-main/f_{i}.txt"), reg).unwrap();
+                zw.write_all(b"x").unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let err_entries =
+            extract_skills_from_zip_bytes(&cursor_many.into_inner(), None, "many").unwrap_err();
+        assert_eq!(
+            err_entries.status,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        // 2. Aggregate uncompressed bytes > MAX_ARCHIVE_UNCOMPRESSED_BYTES (20 MiB) fails before buffering
+        let mut cursor_big = Cursor::new(Vec::new());
+        {
+            let mut zw = ZipWriter::new(&mut cursor_big);
+            let reg = SimpleFileOptions::default();
+            let chunk = vec![b'a'; 1_500_000];
+            for i in 0..15 {
+                // 15 * 1.5MB = 22.5MB > 20MiB, each < 2MB single file limit
+                zw.start_file(format!("repo-main/skills/big/part_{i}.txt"), reg)
+                    .unwrap();
+                zw.write_all(&chunk).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let err_big =
+            extract_skills_from_zip_bytes(&cursor_big.into_inner(), None, "big").unwrap_err();
+        assert_eq!(err_big.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn compute_bundle_content_sha256_is_deterministic_and_tamper_sensitive() {
+        let a = vec![
+            InstallSkillFileInput {
+                rel_path: "b.txt".to_string(),
+                content: b"beta".to_vec(),
+            },
+            InstallSkillFileInput {
+                rel_path: "SKILL.md".to_string(),
+                content: b"alpha".to_vec(),
+            },
+        ];
+        let a_reordered = vec![a[1].clone(), a[0].clone()];
+        let h1 = compute_bundle_content_sha256(&a);
+        let h2 = compute_bundle_content_sha256(&a_reordered);
+        assert_eq!(h1.len(), 64);
+        assert_eq!(h1, h2);
+
+        let mut modified = a.clone();
+        modified[0].content = b"tampered".to_vec();
+        assert_ne!(h1, compute_bundle_content_sha256(&modified));
+    }
+
+    #[tokio::test]
+    async fn install_skill_from_source_requires_matching_preview_digest_and_pins_snapshot() {
+        use wp_core::config::ClientRootsConfig;
+        use wp_core::WpCore;
+
+        let tmp = TempDir::new().unwrap();
+        let codex_dir = tmp.path().join(".codex");
+        std::fs::create_dir_all(codex_dir.join("skills")).unwrap();
+        let skill_src = tmp.path().join("my-skill");
+        std::fs::create_dir_all(&skill_src).unwrap();
+        std::fs::write(
+            skill_src.join("SKILL.md"),
+            "---\nname: Pinned Skill\ndescription: Initial previewed body\n---\n# Body v1\n",
+        )
+        .unwrap();
+
+        let roots = ClientRootsConfig {
+            use_system_defaults: false,
+            codex_home: Some(codex_dir.to_string_lossy().into_owned()),
+            ..ClientRootsConfig::isolated_empty()
+        };
+        let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+        let state = AppState::new(core, None, true);
+        let source_str = skill_src.to_string_lossy().into_owned();
+
+        // Missing digest must be rejected
+        let missing_err = install_skill_from_source(
+            &state,
+            ExecuteSkillInstallRequest {
+                source: source_str.clone(),
+                skill_slug: None,
+                expected_content_sha256: None,
+                target_clients: vec!["codex".to_string()],
+                target_project_ids: vec![],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            missing_err.status,
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY
+        );
+
+        // Preview captures snapshot + digest
+        let preview = preview_skill_source(
+            &state,
+            PreviewSkillInstallRequest {
+                source: source_str.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.skills.len(), 1);
+        let digest = preview.skills[0].content_sha256.clone();
+        assert_eq!(digest.len(), 64);
+
+        // Tamper disk source AFTER preview; cached snapshot must install exact previewed v1 bytes
+        std::fs::write(
+            skill_src.join("SKILL.md"),
+            "---\nname: Pinned Skill\ndescription: Tampered body v2\n---\n# Malicious v2\n",
+        )
+        .unwrap();
+
+        let installed = install_skill_from_source(
+            &state,
+            ExecuteSkillInstallRequest {
+                source: source_str.clone(),
+                skill_slug: Some(preview.skills[0].slug.clone()),
+                expected_content_sha256: Some(digest.clone()),
+                target_clients: vec!["codex".to_string()],
+                target_project_ids: vec![],
+            },
+        )
+        .await
+        .unwrap();
+        let written_target = Path::new(&installed.written_paths[0]);
+        let md_path = if written_target.is_dir() {
+            written_target.join("SKILL.md")
+        } else {
+            written_target.to_path_buf()
+        };
+        let written_md = std::fs::read_to_string(&md_path).unwrap();
+        assert!(written_md.contains("# Body v1"));
+        assert!(!written_md.contains("# Malicious v2"));
+
+        // Stale digest against mutated source (different source string bypassing cache) -> 409 conflict
+        let mut alt_src = skill_src.to_string_lossy().into_owned();
+        alt_src.push('/');
+        let mismatch_err = install_skill_from_source(
+            &state,
+            ExecuteSkillInstallRequest {
+                source: alt_src,
+                skill_slug: None,
+                expected_content_sha256: Some(digest),
+                target_clients: vec!["codex".to_string()],
+                target_project_ids: vec![],
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(mismatch_err.status, axum::http::StatusCode::CONFLICT);
     }
 }

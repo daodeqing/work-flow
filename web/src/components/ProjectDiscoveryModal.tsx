@@ -168,7 +168,7 @@ function ProjectDiscoveryDialog({
       setScanError(
         err instanceof Error
           ? err.message
-          : tx('扫描本地客户端项目失败', 'Failed to scan local client projects'),
+          : tx('扫描失败', 'Scan failed'),
       );
     } finally {
       setLoading(false);
@@ -297,7 +297,7 @@ function ProjectDiscoveryDialog({
   const handleImportSelectedGitHub = async (): Promise<boolean> => {
     const picked = untrackGhRepos.filter((r) => ghSelected.has(r.full_name));
     if (picked.length === 0) {
-      toast.error(tx('请先勾选要导入的 GitHub 仓库', 'Select at least one GitHub repository'));
+      toast.error(tx('请先勾选', 'Select items first'));
       return false;
     }
     try {
@@ -326,7 +326,7 @@ function ProjectDiscoveryDialog({
         );
         onImported();
       } else if (res.skipped.length > 0) {
-        onNotice(tx('所选仓库已在追踪列表中', 'Selected repositories are already tracked'));
+        onNotice(tx('已追踪', 'Already tracked'));
       }
       if (res.errors.length > 0) {
         toast.error(res.errors[0].message);
@@ -404,7 +404,7 @@ function ProjectDiscoveryDialog({
       (p) => !p.already_tracked && selectedPaths.has(p.root_path),
     );
     if (picked.length === 0) {
-      toast.error(tx('请先选择要导入的项目', 'Select at least one project'));
+      toast.error(tx('请先勾选', 'Select items first'));
       return false;
     }
     try {
@@ -503,17 +503,6 @@ function ProjectDiscoveryDialog({
                   ? tx('导入 GitHub 仓库', 'Import GitHub Repositories')
                   : tx('发现本地项目', 'Discover Local Projects')}
               </h2>
-              <p className="text-[11.5px] text-[#64748B]">
-                {sourceTab === 'github'
-                  ? tx(
-                      '从已连接的 GitHub 账号勾选仓库加入工作台（无需本地 clone，自动同步 PR / Issue / Star）',
-                      'Select GitHub repositories to track remotely without requiring a local clone',
-                    )
-                  : tx(
-                      '扫描本机 AI 对话记录与代码目录，一键导入工作台管理',
-                      'Scan local AI sessions and folders to import into Work Flow',
-                    )}
-              </p>
               {sourceTab === 'local' && watcherStatus && (
                 <div className="flex items-center gap-1.5 text-[11.5px] text-[#64748B]">
                   <span
@@ -667,7 +656,7 @@ function ProjectDiscoveryDialog({
                     aria-label={tx('搜索 GitHub 仓库', 'Search GitHub repositories')}
                     value={ghSearch}
                     onChange={(e) => setGhSearch(e.target.value)}
-                    placeholder={tx('搜索仓库名、语言或描述…', 'Search repo, language...')}
+                    placeholder={tx('搜索…', 'Search…')}
                     className="wf-input"
                   />
                 </div>
@@ -710,11 +699,7 @@ function ProjectDiscoveryDialog({
                 <div className="flex flex-col items-center gap-3 py-4">
                   <EmptyState
                     icon={<GitBranch size={18} />}
-                    title={tx('尚未连接 GitHub 账号', 'GitHub not connected')}
-                    description={tx(
-                      '请先在「连接」页授权登录 GitHub，然后即可在此勾选导入全部远程仓库。',
-                      'Connect your GitHub account in Connections first to import remote repositories.',
-                    )}
+                    title={tx('请先连接 GitHub', 'Connect GitHub first')}
                   />
                   {onOpenConnections && (
                     <Button
@@ -732,11 +717,7 @@ function ProjectDiscoveryDialog({
               ) : filteredGhRepos.length === 0 ? (
                 <EmptyState
                   icon={<SearchX size={18} />}
-                  title={tx('没有匹配的仓库', 'No matching repositories')}
-                  description={tx(
-                    '试试更换搜索词或关闭「仅未导入」筛选。',
-                    'Try another search term or show tracked repos.',
-                  )}
+                  title={tx('无匹配', 'No matches')}
                 />
               ) : (
                 filteredGhRepos.map((repo) => {
@@ -1060,8 +1041,7 @@ function ProjectDiscoveryDialog({
           ) : !result && scanError ? null : filteredProjects.length === 0 ? (
             <EmptyState
               icon={allProjects.length === 0 ? <Radar size={17} /> : <SearchX size={17} />}
-              title={allProjects.length === 0 ? tx('未发现项目', 'No projects found') : tx('无匹配项目', 'No matches')}
-              description={allProjects.length > 0 ? tx('清除筛选条件可查看其他项目。', 'Clear the filters to see other projects.') : undefined}
+              title={allProjects.length === 0 ? tx('未发现项目', 'No projects found') : tx('无匹配', 'No matches')}
             />
           ) : (
             filteredProjects.map((proj) => {
