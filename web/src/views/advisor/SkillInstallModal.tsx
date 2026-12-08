@@ -105,7 +105,7 @@ export function SkillInstallModal({
   const handlePreviewSource = async (src: string) => {
     const clean = src.trim();
     if (!clean) {
-      toast.error(tx('请输入仓库、链接、npx 命令或本地路径', 'Enter a skill source first'));
+      toast.error(tx('请输入来源', 'Enter a source'));
       return;
     }
     setSourceInput(clean);
@@ -151,26 +151,23 @@ export function SkillInstallModal({
 
   const scopeHint = useMemo(() => {
     if (selectedProjectIds.length === 0 && selectedClientIds.length === 0) {
-      return tx(
-        '未选择客户端与项目 → 默认安装到全局共享目录 (~/.agents/skills) 及所有已检测与自定义客户端。',
-        'No client/project selected -> Installs globally to ~/.agents/skills and all detected/custom clients.',
-      );
+      return tx('全局 · 全部端', 'Global · All clients');
     }
     if (selectedProjectIds.length === 0) {
       return tx(
-        `将全局安装到选中的 ${selectedClientIds.length} 个客户端全局 Skills 目录。`,
-        `Installs globally into ${selectedClientIds.length} selected client(s).`,
+        `全局 · ${selectedClientIds.length} 端`,
+        `Global · ${selectedClientIds.length} client(s)`,
       );
     }
     if (selectedClientIds.length === 0) {
       return tx(
-        `将安装到选中的 ${selectedProjectIds.length} 个项目的 .agents/skills 目录。`,
-        `Installs into .agents/skills of ${selectedProjectIds.length} selected project(s).`,
+        `${selectedProjectIds.length} 项目`,
+        `${selectedProjectIds.length} project(s)`,
       );
     }
     return tx(
-      `将安装到选中的 ${selectedProjectIds.length} 个项目的 .agents/skills 及选中客户端的项目级目录。`,
-      `Installs into ${selectedProjectIds.length} project(s) (.agents/skills + selected client subdirs).`,
+      `${selectedProjectIds.length} 项目 · ${selectedClientIds.length} 端`,
+      `${selectedProjectIds.length} project(s) · ${selectedClientIds.length} client(s)`,
     );
   }, [selectedClientIds.length, selectedProjectIds.length, tx]);
 
@@ -184,6 +181,7 @@ export function SkillInstallModal({
       const res = await hubApi.executeSkillInstall({
         source: sourceInput.trim(),
         skill_slug: selectedCandidate.slug,
+        expected_content_sha256: selectedCandidate.content_sha256,
         target_clients: selectedClientIds,
         target_project_ids: selectedProjectIds,
       });
@@ -265,7 +263,7 @@ export function SkillInstallModal({
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') void handleSearch();
                     }}
-                    placeholder={tx('输入关键词搜索 GitHub Skill 仓库（如 react, tdd, playwright）', 'Search GitHub skill repositories...')}
+                    placeholder={tx('搜索 GitHub…', 'Search GitHub…')}
                     className="wf-input !pl-8 text-[12.5px]"
                     data-testid="skill-search-input"
                   />
@@ -333,10 +331,7 @@ export function SkillInstallModal({
           ) : (
             <div className="space-y-2">
               <label className="block text-[12px] font-medium text-[#334155]">
-                {tx(
-                  '支持 owner/repo、GitHub URL、raw SKILL.md 链接、npx skills add 命令、或本地文件夹路径',
-                  'Supports owner/repo, GitHub URL, raw SKILL.md URL, npx skills add command, or local path',
-                )}
+                {tx('仓库 / URL / npx / 路径', 'Repo / URL / npx / Path')}
               </label>
               <div className="flex items-center gap-2">
                 <input
@@ -365,7 +360,7 @@ export function SkillInstallModal({
           {previewing && (
             <div className="flex items-center gap-2 rounded-xl border border-[#DCE4F0] bg-[#F8FAFC] px-3 py-2.5 text-[12px] text-[#475569]">
               <Loader2 className="h-4 w-4 animate-spin text-[#2563EB]" />
-              <span>{tx('正在安全下载并扫描 SKILL.md 清单…', 'Downloading and scanning SKILL.md manifest...')}</span>
+              <span>{tx('扫描中…', 'Scanning…')}</span>
             </div>
           )}
 
@@ -450,7 +445,7 @@ export function SkillInstallModal({
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="text-[12px] font-medium text-[#334155]">
-                    {tx('目标客户端（可多选，留空则默认安装到全局客户端）', 'Target Clients (optional; empty = global detected + custom)')}
+                    {tx('客户端（选填）', 'Clients (optional)')}
                   </span>
                   {selectedClientIds.length > 0 && (
                     <button
@@ -489,7 +484,7 @@ export function SkillInstallModal({
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
                     <span className="text-[12px] font-medium text-[#334155]">
-                      {tx('目标项目（可多选，留空则安装为全局 Skill）', 'Target Projects (optional; empty = global)')}
+                      {tx('项目（选填）', 'Projects (optional)')}
                     </span>
                     {selectedProjectIds.length > 0 && (
                       <button

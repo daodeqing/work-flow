@@ -173,8 +173,9 @@
 }
 
 :root[data-omarchy-theme='active'] .wf-flow-map__stage {
-  background-color: var(--bg-subtle);
-  border-radius: var(--radius-node);
+  background: transparent;
+  border: 0;
+  border-radius: 0;
 }
 
 :root[data-omarchy-theme='active'] .wf-flow-map__node {
@@ -302,6 +303,10 @@
 }
 
 :root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-white,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-white\/90,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-white\/80,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-white\/70,
+:root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-white\/60,
 :root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .bg-\[\#FFFFFF\],
 :root[data-omarchy-theme='active'][data-omarchy-mode='dark'] .hover\:bg-white:hover {
   background-color: var(--omarchy-sunken) !important;

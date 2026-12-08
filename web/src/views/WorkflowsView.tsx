@@ -40,7 +40,7 @@ export function WorkflowsView({
             data-testid="workflows-count-badge"
             className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] font-medium text-[#475569] tabular-nums"
           >
-            {tx(`${workflowCount} 套`, `${workflowCount}`)}
+            {workflowCount}
           </span>
         </div>
 
@@ -52,7 +52,7 @@ export function WorkflowsView({
           leadingIcon={<RefreshCw className="h-3.5 w-3.5" />}
           onClick={() => setManualRefreshTick((n) => n + 1)}
         >
-          {tx('刷新探测', 'Refresh')}
+          {tx('刷新', 'Refresh')}
         </Button>
       </header>
 

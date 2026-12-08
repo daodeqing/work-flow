@@ -22,6 +22,18 @@ use crate::skills::{copy_dir_lossless, is_reparse_or_symlink};
 use crate::workspace::{strip_verbatim_prefix, validate_slug};
 
 const MAX_SKILL_CONTENT_BYTES: usize = 24 * 1024;
+pub const MANAGED_COMMAND_MARKER: &str = "<!-- work-flow:managed-command -->";
+
+fn is_managed_command_skill(slug: &str, dir_path: &Path) -> bool {
+    let lower = slug.trim().to_ascii_lowercase();
+    if lower == "wf-skill" || lower == "workflow" {
+        return true;
+    }
+    let skill_md = dir_path.join("SKILL.md");
+    std::fs::read_to_string(&skill_md)
+        .map(|s| s.contains(MANAGED_COMMAND_MARKER))
+        .unwrap_or(false)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DetachedSkillTarget {
@@ -574,6 +586,9 @@ pub fn collect_routable_skills(
             continue;
         }
         if let Some(loc) = select_preferred_location(&item.raw_locations, None) {
+            if is_managed_command_skill(&slug, &loc.dir_path) {
+                continue;
+            }
             by_slug.insert(
                 slug.clone(),
                 RoutableSkillCandidate {
@@ -595,6 +610,9 @@ pub fn collect_routable_skills(
         let Some(dir) = pol.effective_dir() else {
             continue;
         };
+        if is_managed_command_skill(slug, &dir) {
+            continue;
+        }
         let (name, description) = match parse_skill_document(&dir.join("SKILL.md")) {
             Ok((fm_name, fm_desc, _, _, _)) => (
                 fm_name

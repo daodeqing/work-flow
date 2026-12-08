@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   Copy,
   Download,
@@ -97,6 +99,7 @@ export function RemoteServersCard({
 }: RemoteServersCardProps): ReactElement {
   const { tx } = useI18n();
   const supported = remoteServersApi.isSupported();
+  const [expanded, setExpanded] = useState(false);
   const [servers, setServers] = useState<RemoteServerSummaryDto[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -334,7 +337,7 @@ export function RemoteServersCard({
       triggerError('password', m);
       errs.push(m);
     } else if (authMode === 'key_file' && !keyPath.trim()) {
-      const m = tx('请输入或选择私钥文件路径', 'Private key path is required');
+      const m = tx('私钥路径', 'Private key path');
       triggerError('keyPath', m);
       errs.push(m);
     } else if (
@@ -372,7 +375,7 @@ export function RemoteServersCard({
       await loadServers();
       setFormOpen(false);
       resetForm();
-      notifySuccess(tx('已加密保存服务器凭据', 'Saved server profile'));
+      notifySuccess(tx('已保存', 'Saved'));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : tx('保存失败', 'Save failed'));
     } finally {
@@ -411,7 +414,7 @@ export function RemoteServersCard({
         toast.error(
           err instanceof Error
             ? err.message
-            : tx('删除服务器失败，已恢复', 'Delete failed; restored'),
+            : tx('删除失败', 'Delete failed'),
         );
       });
     }, UNDO_DELETE_DELAY_MS);
@@ -485,7 +488,7 @@ export function RemoteServersCard({
       const res = await withTimeout(
         remoteServersApi.probeServer(serverId, trustHostKey),
         PROBE_TIMEOUT_MS,
-        tx('连接测试超时（25s），请检查主机网络与 SSH 端口', 'Connection probe timed out (25s)'),
+        tx('连接超时 (25s)', 'Timed out (25s)'),
       );
       await handleOpOutcome(serverId, 'probe', res);
     } catch (err) {
@@ -679,84 +682,83 @@ export function RemoteServersCard({
     >
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 space-y-1">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          data-testid="remote-servers-toggle-btn"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex cursor-pointer flex-wrap items-center gap-2 text-left min-w-0"
+        >
+          {expanded ? (
+            <ChevronDown className="h-4 w-4 shrink-0 text-[#64748B]" />
+          ) : (
+            <ChevronRight className="h-4 w-4 shrink-0 text-[#64748B]" />
+          )}
+          <Cloud className="h-4.5 w-4.5 shrink-0 text-[#2563EB]" />
+          <h2 className="text-[16px] font-semibold text-[#0F172A]">
+            {tx('远程服务器', 'Remote Servers')}
+          </h2>
+          {supported && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-semibold text-[#047857]">
+              <Lock className="h-3 w-3" />
+              <span>{tx('本机加密保存', 'OS-Encrypted')}</span>
+            </span>
+          )}
+          {supported && servers.length > 0 && (
+            <span className="rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] tabular-nums">
+              {servers.length}
+            </span>
+          )}
+        </button>
+
+        {expanded && (
           <div className="flex flex-wrap items-center gap-2">
-            <Cloud className="h-4.5 w-4.5 shrink-0 text-[#2563EB]" />
-            <h2 className="text-[16px] font-semibold text-[#0F172A]">
-              {tx('服务器连接', 'Remote Servers')}
-            </h2>
             {supported && (
-              <span className="inline-flex items-center gap-1 rounded-full border border-[#A7F3D0] bg-[#ECFDF5] px-2.5 py-0.5 text-[11px] font-semibold text-[#047857]">
-                <Lock className="h-3 w-3" />
-                <span>{tx('本机加密保存', 'OS-Encrypted')}</span>
-              </span>
-            )}
-            {supported && servers.length > 0 && (
-              <span className="rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11.5px] font-medium text-[#475569] tabular-nums">
-                {servers.length}
-              </span>
+              <>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  leadingIcon={<Download className="h-3.5 w-3.5" />}
+                  onClick={() => void handleImportSshConfig()}
+                >
+                  {tx('导入 SSH', 'Import SSH')}
+                </Button>
+                <Button
+                  type="button"
+                  data-testid="remote-server-add-btn"
+                  variant="primary"
+                  size="sm"
+                  leadingIcon={<Plus className="h-3.5 w-3.5" />}
+                  onClick={() => {
+                    if (formOpen && !editingId) {
+                      setFormOpen(false);
+                    } else {
+                      resetForm();
+                      setFormOpen(true);
+                    }
+                  }}
+                >
+                  {tx('新增节点', 'Add Node')}
+                </Button>
+              </>
             )}
           </div>
-          <p className="text-[12.5px] text-[#64748B]">
-            {tx(
-              '绑定远程编译机或边缘节点，支持 SSH 探活、一键安装 Runner 与云端构建。',
-              'Bind remote build or relay servers for SSH probing, Runner setup, and cloud builds.',
-            )}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {supported && (
-            <>
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                leadingIcon={<Download className="h-3.5 w-3.5" />}
-                onClick={() => void handleImportSshConfig()}
-              >
-                {tx('导入 SSH', 'Import SSH')}
-              </Button>
-              <Button
-                type="button"
-                data-testid="remote-server-add-btn"
-                variant="primary"
-                size="sm"
-                leadingIcon={<Plus className="h-3.5 w-3.5" />}
-                onClick={() => {
-                  if (formOpen && !editingId) {
-                    setFormOpen(false);
-                  } else {
-                    resetForm();
-                    setFormOpen(true);
-                  }
-                }}
-              >
-                {tx('新增节点', 'Add Node')}
-              </Button>
-            </>
-          )}
-        </div>
+        )}
       </div>
 
+      {expanded && (
+        <>
       {/* Browser preview graceful degradation banner */}
       {!supported && (
         <div
           data-testid="remote-servers-browser-banner"
-          className="flex items-start gap-2.5 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-3 text-[12.5px] text-[#92400E]"
+          className="flex items-center gap-2.5 rounded-xl border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 text-[12.5px] font-medium text-[#92400E]"
         >
-          <Server className="mt-0.5 h-4 w-4 shrink-0 text-[#D97706]" />
-          <div className="min-w-0 space-y-0.5">
-            <div className="font-semibold">
-              {tx('仅桌面端支持 SSH 与远程 Runner 编排', 'Desktop app required for SSH & remote Runner orchestration')}
-            </div>
-            <div className="text-[#92400E]/85">
-              {tx(
-                '当前为浏览器预览模式，凭据加密与 SSH 连接仅在 Work Flow 桌面端可用；下方仍可按需触发 GitHub 云端构建。',
-                'Browser preview cannot access local DPAPI secrets or SSH sockets. GitHub cloud builds remain available below.',
-              )}
-            </div>
-          </div>
+          <Server className="h-4 w-4 shrink-0 text-[#D97706]" />
+          <span>
+            {tx('仅桌面端支持 SSH', 'SSH requires desktop app')}
+          </span>
         </div>
       )}
 
@@ -805,7 +807,7 @@ export function RemoteServersCard({
           <div className="min-w-0 space-y-1">
             <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#92400E]">
               <ShieldAlert className="h-4 w-4 shrink-0 text-[#D97706]" />
-              <span>{tx('首次连接：确认服务器指纹', 'Confirm SSH Host Key (TOFU)')}</span>
+              <span>{tx('确认指纹', 'Verify Host Key')}</span>
             </div>
             <div className="break-all font-mono text-[12px] text-[#78350F]">
               {pendingTrust.keyType} · {pendingTrust.fingerprint}
@@ -996,8 +998,8 @@ export function RemoteServersCard({
                   }}
                   placeholder={
                     activeEditingHasSavedSecret?.hasPassword
-                      ? tx('已加密保存（留空沿用）', 'Saved encrypted (leave blank to keep)')
-                      : tx('输入密码，保存即本机加密', 'Enter password')
+                      ? tx('已加密保存（留空沿用）', 'Saved (leave blank to keep)')
+                      : tx('密码', 'Password')
                   }
                   className={fieldClass(
                     'password',
@@ -1143,7 +1145,7 @@ export function RemoteServersCard({
           {loading ? (
             <div
               role="status"
-              aria-label={tx('正在读取服务器列表…', 'Loading servers...')}
+              aria-label={tx('加载中…', 'Loading…')}
               className="space-y-3"
             >
               {[0, 1].map((idx) => (
@@ -1151,15 +1153,9 @@ export function RemoteServersCard({
               ))}
             </div>
           ) : servers.length === 0 ? (
-            <div className="space-y-2 rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFD] px-4 py-5 text-center">
-              <div className="text-[13.5px] font-semibold text-[#334155]">
-                {tx('尚未绑定远程服务器', 'No remote servers yet')}
-              </div>
-              <div className="text-[12px] text-[#64748B]">
-                {tx(
-                  '点击右上角「新增节点」或「导入 SSH」，即可配置远程编译机与边缘节点。',
-                  'Click Add Node or Import SSH above to connect your build or relay servers.',
-                )}
+            <div className="rounded-xl border border-dashed border-[#CBD5E1] bg-[#FAFBFD] px-4 py-4 text-center">
+              <div className="text-[13px] font-medium text-[#334155]">
+                {tx('暂无服务器', 'No remote servers')}
               </div>
             </div>
           ) : (
@@ -1382,7 +1378,7 @@ export function RemoteServersCard({
                         </label>
                         <label className="space-y-1">
                           <span className="text-[11.5px] font-semibold text-[#334155]">
-                            {tx('注册令牌（留空自动换取）', 'Runner Token (optional)')}
+                            {tx('令牌（选填）', 'Token (optional)')}
                           </span>
                           <input
                             type="password"
@@ -1742,6 +1738,8 @@ export function RemoteServersCard({
           </div>
         )}
       </div>
+      </>
+      )}
     </section>
   );
 }

@@ -12,10 +12,10 @@ use crate::dto::common::{ClientSource, ProjectStatus};
 use crate::dto::projects::ProjectDto;
 use crate::dto::workbench::{
     ClientInstructionDto, DeleteProjectAgentFileRequest, DeleteProjectAgentFileResponse,
-    InstructionSyncStrategy, InstructionWriteMode, InstructionsOverviewResponse,
-    ProjectAgentFileDto, ProjectAgentGroupDto, ProjectAgentsOverviewResponse,
-    SyncInstructionsRequest, SyncInstructionsResponse, UpdateClientInstructionRequest,
-    UpdateProjectAgentFileRequest,
+    ExtraClientInstructionDto, InstructionSyncStrategy, InstructionWriteMode,
+    InstructionsOverviewResponse, ProjectAgentFileDto, ProjectAgentGroupDto,
+    ProjectAgentsOverviewResponse, SyncInstructionsRequest, SyncInstructionsResponse,
+    UpdateClientInstructionRequest, UpdateProjectAgentFileRequest,
 };
 use crate::error::{WpError, WpResult};
 use crate::instruction_audit::contains_secret_like_token;
@@ -79,19 +79,123 @@ fn instruction_target_spec(
     Ok(spec)
 }
 
+struct ExtraInstructionTargetSpec {
+    client_id: String,
+    label: String,
+    path: PathBuf,
+}
+
+enum InstructionTarget {
+    Primary(InstructionTargetSpec),
+    Extra(ExtraInstructionTargetSpec),
+}
+
+impl InstructionTarget {
+    fn client_id(&self) -> &str {
+        match self {
+            Self::Primary(s) => s.client.as_str(),
+            Self::Extra(s) => &s.client_id,
+        }
+    }
+
+    fn path(&self) -> &PathBuf {
+        match self {
+            Self::Primary(s) => &s.path,
+            Self::Extra(s) => &s.path,
+        }
+    }
+}
+
+fn resolve_extra_instruction_targets(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    primary_specs: &[InstructionTargetSpec],
+) -> Vec<ExtraInstructionTargetSpec> {
+    let primary_path_keys: HashSet<String> = primary_specs
+        .iter()
+        .map(|s| crate::projects::normalize_path_key(&strip_verbatim_prefix(&s.path)))
+        .collect();
+    let adapters =
+        crate::client_registry::resolve_all_client_adapters(Some(conn), data_root, roots);
+    let mut extras = Vec::new();
+    for adapter in adapters {
+        if adapter.is_primary || !adapter.detected {
+            continue;
+        }
+        let Some(ref rpath) = adapter.rule_file_path else {
+            continue;
+        };
+        let key = crate::projects::normalize_path_key(&strip_verbatim_prefix(rpath));
+        if primary_path_keys.contains(&key) {
+            continue;
+        }
+        let fname = rpath
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("AGENTS.md");
+        extras.push(ExtraInstructionTargetSpec {
+            client_id: adapter.id,
+            label: format!("{} ({fname})", adapter.name),
+            path: rpath.clone(),
+        });
+    }
+    extras
+}
+
+fn find_extra_instruction_target(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    client_id: &str,
+) -> WpResult<ExtraInstructionTargetSpec> {
+    let lower = crate::client_registry::normalize_builtin_alias(client_id);
+    let adapters =
+        crate::client_registry::resolve_all_client_adapters(Some(conn), data_root, roots);
+    let adapter = adapters
+        .into_iter()
+        .find(|a| !a.is_primary && a.id.eq_ignore_ascii_case(&lower))
+        .ok_or_else(|| {
+            WpError::Validation(format!("unsupported instruction client '{client_id}'"))
+        })?;
+    let rpath = adapter.rule_file_path.ok_or_else(|| {
+        WpError::Validation(format!(
+            "client '{}' has no rule file path configured",
+            adapter.name
+        ))
+    })?;
+    let fname = rpath
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("AGENTS.md");
+    Ok(ExtraInstructionTargetSpec {
+        client_id: adapter.id,
+        label: format!("{} ({fname})", adapter.name),
+        path: rpath,
+    })
+}
+
 pub fn get_instructions_overview(
     conn: &Connection,
     data_root: &Path,
     roots: &ResolvedClientRoots,
 ) -> WpResult<InstructionsOverviewResponse> {
+    let mut primary_specs = Vec::with_capacity(PRIMARY_CLIENTS.len());
     let mut clients = Vec::with_capacity(PRIMARY_CLIENTS.len());
     for &cs in &PRIMARY_CLIENTS {
         let spec = instruction_target_spec(data_root, roots, cs)?;
         clients.push(read_client_instruction_dto(&spec)?);
+        primary_specs.push(spec);
+    }
+    let extra_specs = resolve_extra_instruction_targets(conn, data_root, roots, &primary_specs);
+    let mut extra_clients = Vec::with_capacity(extra_specs.len());
+    for espec in &extra_specs {
+        extra_clients.push(read_extra_instruction_dto(espec)?);
     }
     let shared_prompts = list_prompt_presets(conn)?;
     Ok(InstructionsOverviewResponse {
         clients,
+        extra_clients,
         shared_prompts,
     })
 }
@@ -104,35 +208,57 @@ pub fn update_client_instruction(
     req: UpdateClientInstructionRequest,
 ) -> WpResult<ClientInstructionDto> {
     let spec = instruction_target_spec(data_root, roots, client)?;
-    validate_writable_file_target(&spec.path)?;
+    write_instruction_with_backup(conn, data_root, spec.client.as_str(), &spec.path, &req)?;
+    read_client_instruction_dto(&spec)
+}
 
-    let existing_raw = if spec.path.is_file() {
-        std::fs::read_to_string(&spec.path)?
+pub fn update_extra_client_instruction(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    client_id: &str,
+    req: UpdateClientInstructionRequest,
+) -> WpResult<ExtraClientInstructionDto> {
+    let spec = find_extra_instruction_target(conn, data_root, roots, client_id)?;
+    write_instruction_with_backup(conn, data_root, &spec.client_id, &spec.path, &req)?;
+    read_extra_instruction_dto(&spec)
+}
+
+fn write_instruction_with_backup(
+    conn: &Connection,
+    data_root: &Path,
+    client_id: &str,
+    path: &Path,
+    req: &UpdateClientInstructionRequest,
+) -> WpResult<()> {
+    validate_writable_file_target(path)?;
+
+    let existing_raw = if path.is_file() {
+        std::fs::read_to_string(path)?
     } else {
         String::new()
     };
 
     let desired = compose_updated_file(&existing_raw, &req.content, req.mode)?;
-    enforce_antigravity_cap(&spec.path, &desired)?;
+    enforce_antigravity_cap(path, &desired)?;
 
-    // 1. Always create a timestamped backup under <data_dir>/backups/instructions/ AND sync_backups
-    let _ = create_instruction_snapshot_files(data_root, "write", &[(&spec.client, &spec.path)])?;
+    let _ = create_instruction_snapshot_files_labeled(data_root, "write", &[(client_id, path)])?;
     let batch_id = create_backup_batch(
         conn,
         data_root,
         "instruction_write",
         &[BackupTargetSpec {
-            client: spec.client.as_str().to_string(),
-            target_path: spec.path.clone(),
+            client: client_id.to_string(),
+            target_path: path.to_path_buf(),
         }],
     )?;
 
-    if let Err(err) = atomic_write_bytes(&spec.path, desired.as_bytes()) {
+    if let Err(err) = atomic_write_bytes(path, desired.as_bytes()) {
         let _ = rollback_partial_batch(conn, &batch_id, 0);
         return Err(err);
     }
 
-    read_client_instruction_dto(&spec)
+    Ok(())
 }
 
 pub fn sync_client_instructions(
@@ -141,11 +267,18 @@ pub fn sync_client_instructions(
     roots: &ResolvedClientRoots,
     req: SyncInstructionsRequest,
 ) -> WpResult<SyncInstructionsResponse> {
-    if req.target_clients.is_empty() {
+    if req.target_clients.is_empty() && req.extra_target_clients.is_empty() {
         return Err(WpError::Validation(
             "target_clients must specify at least one client".to_string(),
         ));
     }
+
+    let source_extra_clean = req
+        .source_extra_client
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
 
     let source_text = if let Some(ref explicit_content) = req.content {
         explicit_content.clone()
@@ -164,6 +297,21 @@ pub fn sync_client_instructions(
         } else {
             src_dto.user_content
         }
+    } else if let Some(ref extra_src) = source_extra_clean {
+        let src_spec = find_extra_instruction_target(conn, data_root, roots, extra_src)?;
+        let src_dto = read_extra_instruction_dto(&src_spec)?;
+        if !src_dto.exists {
+            return Err(WpError::NotFound(format!(
+                "source client '{}' instruction file does not exist yet",
+                extra_src
+            )));
+        }
+        if req.strategy == InstructionSyncStrategy::OverwriteFull && src_dto.user_content.is_empty()
+        {
+            src_dto.raw_content
+        } else {
+            src_dto.user_content
+        }
     } else {
         return Err(WpError::Validation(
             "either source_client or content must be provided".to_string(),
@@ -174,79 +322,112 @@ pub fn sync_client_instructions(
         validate_no_managed_markers(&source_text, "personal instructions")?;
     }
 
-    let mut seen = HashSet::new();
-    let mut target_specs: Vec<InstructionTargetSpec> = Vec::new();
+    let mut seen_primary = HashSet::new();
+    let mut seen_extra = HashSet::new();
+    let mut target_specs: Vec<InstructionTarget> = Vec::new();
     for &tc in &req.target_clients {
         validate_primary_client(tc)?;
         if req.content.is_none() && req.source_client == Some(tc) {
             continue;
         }
-        if seen.insert(tc) {
-            target_specs.push(instruction_target_spec(data_root, roots, tc)?);
+        if seen_primary.insert(tc) {
+            target_specs.push(InstructionTarget::Primary(instruction_target_spec(
+                data_root, roots, tc,
+            )?));
+        }
+    }
+    for raw_extra in &req.extra_target_clients {
+        let norm = crate::client_registry::normalize_builtin_alias(raw_extra);
+        if norm.is_empty() {
+            continue;
+        }
+        if req.content.is_none() && source_extra_clean.as_deref() == Some(norm.as_str()) {
+            continue;
+        }
+        if seen_extra.insert(norm.clone()) {
+            target_specs.push(InstructionTarget::Extra(find_extra_instruction_target(
+                conn, data_root, roots, &norm,
+            )?));
         }
     }
 
     if target_specs.is_empty() {
         return Ok(SyncInstructionsResponse {
             updated: Vec::new(),
+            extra_updated: Vec::new(),
             backup_paths: Vec::new(),
         });
     }
 
     // Pre-validate & pre-compute all target payloads atomically before touching disk
-    let mut prepared: Vec<(InstructionTargetSpec, Vec<u8>)> =
-        Vec::with_capacity(target_specs.len());
-    for spec in target_specs {
-        validate_writable_file_target(&spec.path)?;
-        let existing_raw = if spec.path.is_file() {
-            std::fs::read_to_string(&spec.path)?
+    let mut prepared: Vec<(InstructionTarget, Vec<u8>)> = Vec::with_capacity(target_specs.len());
+    for target in target_specs {
+        validate_writable_file_target(target.path())?;
+        let existing_raw = if target.path().is_file() {
+            std::fs::read_to_string(target.path())?
         } else {
             String::new()
         };
         let desired = compose_synced_file(&existing_raw, &source_text, req.strategy)?;
-        enforce_antigravity_cap(&spec.path, &desired)?;
-        prepared.push((spec, desired.into_bytes()));
+        enforce_antigravity_cap(target.path(), &desired)?;
+        prepared.push((target, desired.into_bytes()));
     }
 
-    let snap_refs: Vec<(&ClientSource, &PathBuf)> =
-        prepared.iter().map(|(s, _)| (&s.client, &s.path)).collect();
-    let backup_paths = create_instruction_snapshot_files(data_root, "sync", &snap_refs)?;
+    let snap_refs: Vec<(&str, &Path)> = prepared
+        .iter()
+        .map(|(t, _)| (t.client_id(), t.path().as_path()))
+        .collect();
+    let backup_paths = create_instruction_snapshot_files_labeled(data_root, "sync", &snap_refs)?;
 
     let backup_specs: Vec<BackupTargetSpec> = prepared
         .iter()
-        .map(|(s, _)| BackupTargetSpec {
-            client: s.client.as_str().to_string(),
-            target_path: s.path.clone(),
+        .map(|(t, _)| BackupTargetSpec {
+            client: t.client_id().to_string(),
+            target_path: t.path().clone(),
         })
         .collect();
     let batch_id = create_backup_batch(conn, data_root, "instruction_sync", &backup_specs)?;
 
-    for (written_count, (spec, bytes)) in prepared.iter().enumerate() {
-        if let Err(err) = atomic_write_bytes(&spec.path, bytes) {
+    for (written_count, (target, bytes)) in prepared.iter().enumerate() {
+        if let Err(err) = atomic_write_bytes(target.path(), bytes) {
             let _ = rollback_partial_batch(conn, &batch_id, written_count);
             return Err(err);
         }
     }
 
-    let mut updated = Vec::with_capacity(prepared.len());
-    for (spec, _) in &prepared {
-        updated.push(read_client_instruction_dto(spec)?);
+    let mut updated = Vec::new();
+    let mut extra_updated = Vec::new();
+    for (target, _) in &prepared {
+        match target {
+            InstructionTarget::Primary(spec) => updated.push(read_client_instruction_dto(spec)?),
+            InstructionTarget::Extra(spec) => extra_updated.push(read_extra_instruction_dto(spec)?),
+        }
     }
 
     Ok(SyncInstructionsResponse {
         updated,
+        extra_updated,
         backup_paths,
     })
 }
 
 // --- Parsing & Composition Helpers ---
 
-fn read_client_instruction_dto(spec: &InstructionTargetSpec) -> WpResult<ClientInstructionDto> {
-    let file_path = strip_verbatim_prefix(&spec.path);
-    if !spec.path.is_file() {
-        return Ok(ClientInstructionDto {
-            client: spec.client,
-            label: spec.label.to_string(),
+struct ParsedInstructionFile {
+    file_path: String,
+    exists: bool,
+    raw_content: String,
+    user_content: String,
+    managed_content: Option<String>,
+    char_count: usize,
+    line_count: usize,
+    updated_at: Option<String>,
+}
+
+fn read_parsed_instruction_file(path: &Path) -> WpResult<ParsedInstructionFile> {
+    let file_path = strip_verbatim_prefix(path);
+    if !path.is_file() {
+        return Ok(ParsedInstructionFile {
             file_path,
             exists: false,
             raw_content: String::new(),
@@ -258,7 +439,7 @@ fn read_client_instruction_dto(spec: &InstructionTargetSpec) -> WpResult<ClientI
         });
     }
 
-    let raw_bytes = std::fs::read(&spec.path)?;
+    let raw_bytes = std::fs::read(path)?;
     let raw_lossy = String::from_utf8_lossy(&raw_bytes).into_owned();
     let raw_content = raw_lossy
         .strip_prefix('\u{feff}')
@@ -280,14 +461,12 @@ fn read_client_instruction_dto(spec: &InstructionTargetSpec) -> WpResult<ClientI
         meaningful.lines().count()
     };
 
-    let updated_at = std::fs::metadata(&spec.path)
+    let updated_at = std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
         .map(|t| DateTime::<Utc>::from(t).to_rfc3339());
 
-    Ok(ClientInstructionDto {
-        client: spec.client,
-        label: spec.label.to_string(),
+    Ok(ParsedInstructionFile {
         file_path,
         exists: true,
         raw_content,
@@ -296,6 +475,40 @@ fn read_client_instruction_dto(spec: &InstructionTargetSpec) -> WpResult<ClientI
         char_count,
         line_count,
         updated_at,
+    })
+}
+
+fn read_client_instruction_dto(spec: &InstructionTargetSpec) -> WpResult<ClientInstructionDto> {
+    let parsed = read_parsed_instruction_file(&spec.path)?;
+    Ok(ClientInstructionDto {
+        client: spec.client,
+        label: spec.label.to_string(),
+        file_path: parsed.file_path,
+        exists: parsed.exists,
+        raw_content: parsed.raw_content,
+        user_content: parsed.user_content,
+        managed_content: parsed.managed_content,
+        char_count: parsed.char_count,
+        line_count: parsed.line_count,
+        updated_at: parsed.updated_at,
+    })
+}
+
+fn read_extra_instruction_dto(
+    spec: &ExtraInstructionTargetSpec,
+) -> WpResult<ExtraClientInstructionDto> {
+    let parsed = read_parsed_instruction_file(&spec.path)?;
+    Ok(ExtraClientInstructionDto {
+        client: spec.client_id.clone(),
+        label: spec.label.clone(),
+        file_path: parsed.file_path,
+        exists: parsed.exists,
+        raw_content: parsed.raw_content,
+        user_content: parsed.user_content,
+        managed_content: parsed.managed_content,
+        char_count: parsed.char_count,
+        line_count: parsed.line_count,
+        updated_at: parsed.updated_at,
     })
 }
 
@@ -463,13 +676,13 @@ fn validate_writable_file_target(target_path: &Path) -> WpResult<()> {
     Ok(())
 }
 
-fn create_instruction_snapshot_files(
+fn create_instruction_snapshot_files_labeled(
     data_root: &Path,
     op: &str,
-    targets: &[(&ClientSource, &PathBuf)],
+    targets: &[(&str, &Path)],
 ) -> WpResult<Vec<String>> {
     let mut saved = Vec::new();
-    let existing: Vec<(&ClientSource, &PathBuf)> = targets
+    let existing: Vec<(&str, &Path)> = targets
         .iter()
         .copied()
         .filter(|(_, p)| p.is_file())
@@ -486,13 +699,13 @@ fn create_instruction_snapshot_files(
         .join(format!("{stamp}_{op}_{short_id}"));
     std::fs::create_dir_all(&dir)?;
 
-    for (idx, (client, path)) in existing.into_iter().enumerate() {
+    for (idx, (client_id, path)) in existing.into_iter().enumerate() {
         let bytes = std::fs::read(path)?;
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("INSTRUCTIONS.md");
-        let bak_path = dir.join(format!("{idx:02}_{}_{fname}.bak", client.as_str()));
+        let bak_path = dir.join(format!("{idx:02}_{client_id}_{fname}.bak"));
         atomic_write_bytes(&bak_path, &bytes)?;
         saved.push(strip_verbatim_prefix(&bak_path));
     }

@@ -1368,7 +1368,7 @@ pub async fn discover_workflow_clients(
             client_id: adapter.id.clone(),
             name: adapter.name.clone(),
             kind: "extended".to_string(),
-            installed: has_bin || path_exists,
+            installed: adapter.detected || has_bin,
             detected: adapter.detected,
             binary_path: adapter.binary_path.clone(),
             config_path: opt_dir(adapter.rule_file_path.as_ref())
@@ -1493,4 +1493,34 @@ pub async fn discover_workflow_clients(
     }
 
     Ok(results)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+    use wp_core::config::ClientRootsConfig;
+    use wp_core::WpCore;
+
+    #[tokio::test]
+    async fn gemini_cli_not_marked_installed_from_shared_gemini_dir_alone() {
+        let tmp = TempDir::new().unwrap();
+        let gemini_dir = tmp.path().join(".gemini");
+        std::fs::create_dir_all(gemini_dir.join("config")).unwrap();
+
+        let roots = ClientRootsConfig {
+            use_system_defaults: false,
+            gemini_root: Some(gemini_dir.to_string_lossy().into_owned()),
+            ..ClientRootsConfig::isolated_empty()
+        };
+        let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+        let state = AppState::new(core, None, true);
+        let clients = discover_workflow_clients(&state).await.unwrap();
+        if let Some(gcli) = clients.iter().find(|c| c.client_id == "gemini_cli") {
+            assert!(
+                !gcli.installed,
+                "gemini_cli must not be marked installed without detected flag or binary"
+            );
+        }
+    }
 }

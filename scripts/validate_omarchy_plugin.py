@@ -220,18 +220,34 @@ const graphPopulated = ctx.buildFlowGraph(
     },
     stats: { merged_prs_14d: 3, releases_14d: 1, milestones_done_14d: 0 },
   },
-  { client_activity_14d: [{ client_source: "codex", sessions: 8 }], total_ideas: 2 },
+  { client_activity_14d: [{ client_source: "codex", sessions: 8 }], inbox_ideas: 1, total_ideas: 2 },
   [{ clientId: "codex", installed: true, detected: true, discoveredModels: ["gpt-5.4"] }],
   5,
   "all"
 );
-assert.ok(graphPopulated.clients.length >= 4);
+assert.equal(graphPopulated.clients.length, 1);
+assert.ok(graphPopulated.hiddenClientsCount >= 3);
 assert.equal(graphPopulated.clients.find((c) => c.id === "codex").sessions, 8);
 assert.equal(graphPopulated.clients.find((c) => c.id === "codex").projectCount, 1);
+assert.equal(graphPopulated.statusCounts.ideas, 1);
+const graphExpanded = ctx.buildFlowGraph(
+  [
+    { id: "p1", name: "Alpha", status: "in_progress", stale_days: 0, client_sources: ["codex"], recent_activity_14d: [12] },
+    { id: "p2", name: "Beta", status: "incubating", stale_days: 15, client_sources: ["t3"], recent_activity_14d: [0] },
+  ],
+  { open_prs: [], project_summaries: {}, stats: {} },
+  { client_activity_14d: [{ client_source: "codex", sessions: 8 }], total_ideas: 2 },
+  [{ clientId: "codex", installed: true, detected: true, discoveredModels: ["gpt-5.4"] }],
+  5,
+  "all",
+  "",
+  true
+);
+assert.ok(graphExpanded.clients.length >= 4);
+assert.equal(graphExpanded.statusCounts.ideas, 2);
 assert.equal(graphPopulated.projects.length, 2);
 assert.equal(graphPopulated.projects.find((p) => p.id === "p1").percent, 85);
 assert.equal(graphPopulated.projects.find((p) => p.id === "p1").subtitle, "feat: build map");
-assert.equal(graphPopulated.statusCounts.ideas, 2);
 assert.equal(graphPopulated.statusCounts.incubating, 1);
 assert.equal(graphPopulated.statusCounts.inProgress, 1);
 assert.equal(graphPopulated.outputs.length, 3);

@@ -1,6 +1,6 @@
 .wf-flow-map {
   min-inline-size: 0;
-  padding: 1.25rem;
+  padding: 0.85rem 1rem;
   border: 1px solid var(--border-hairline);
   border-radius: 16px;
   background: var(--bg-surface);
@@ -63,12 +63,43 @@
 .wf-flow-map__stage {
   position: relative;
   min-inline-size: 0;
-  margin-block-start: 0.9rem;
-  padding: 0.95rem;
-  border: 1px solid var(--border-hairline);
-  border-radius: 12px;
-  background: var(--bg-subtle);
+  margin-block-start: 0.65rem;
+  padding: 0.35rem 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
   overflow: hidden;
+}
+
+.wf-flow-map__grid {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  max-inline-size: 1120px;
+  margin-inline: auto;
+}
+
+@media (min-width: 64rem) {
+  .wf-flow-map__grid {
+    grid-template-columns: 132px minmax(220px, 310px) 148px;
+    justify-content: space-between;
+    align-items: stretch;
+    column-gap: clamp(4.5rem, 10vw, 10rem);
+    row-gap: 0;
+  }
+}
+
+@media (min-width: 80rem) {
+  .wf-flow-map__grid {
+    grid-template-columns: 144px minmax(250px, 350px) 162px;
+    justify-content: space-between;
+    column-gap: clamp(5.5rem, 11vw, 11.5rem);
+  }
+}
+
+.wf-flow-map__port {
+  border: 2px solid var(--bg-surface);
 }
 
 .wf-flow-map__stage-heading {
@@ -134,9 +165,9 @@
   position: relative;
   display: flex;
   min-inline-size: 0;
-  min-block-size: 2.6rem;
+  min-block-size: 2.1rem;
   inline-size: 100%;
-  padding: 0.52rem 0.7rem;
+  padding: 0.36rem 0.58rem;
   border: 1px solid var(--wf-map-node-border);
   border-radius: 12px;
   background: var(--wf-map-node-bg);
@@ -387,11 +418,11 @@
 
 @media (max-width: 40rem) {
   .wf-flow-map {
-    padding: 0.95rem;
+    padding: 0.75rem;
   }
 
   .wf-flow-map__stage {
-    padding: 0.68rem;
+    padding: 0.25rem 0;
   }
 }
 

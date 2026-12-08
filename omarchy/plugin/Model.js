@@ -205,7 +205,9 @@ var CLIENT_DISPLAY_NAMES = {
   codex: "Codex",
   antigravity: "Antigravity",
   claude: "Claude",
-  t3: "T3"
+  t3: "T3",
+  chatgpt: "ChatGPT",
+  opencode: "OpenCode"
 };
 var CLIENT_BRAND_COLORS = {
   antigravity: "#3B82F6",
@@ -255,8 +257,11 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
   var visProjects = filteredRows.slice(0, limit);
   var counts = summarizeHealthCounts(allRows);
 
+  var rawInbox = analytics && analytics.inbox_ideas !== undefined
+    ? analytics.inbox_ideas
+    : (analytics && analytics.total_ideas);
   var statusCounts = {
-    ideas: Math.max(0, Number((analytics && analytics.total_ideas) || 0)),
+    ideas: Math.max(0, Number(rawInbox || 0)),
     incubating: 0,
     inProgress: 0,
     completed: 0
@@ -387,10 +392,19 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
     if (b.detected !== a.detected) return (b.detected ? 1 : 0) - (a.detected ? 1 : 0);
     return b.modelCount - a.modelCount;
   });
-  var maxClientsToShow = showAllClients ? clientList.length : Math.min(6, clientList.length);
+  var activeOnly = [];
+  var detectedOnly = [];
+  for (var ci0 = 0; ci0 < clientList.length; ci0++) {
+    if (clientList[ci0].sessions > 0) activeOnly.push(clientList[ci0]);
+    if (clientList[ci0].detected) detectedOnly.push(clientList[ci0]);
+  }
+  var defaultClients = activeOnly.length > 0
+    ? activeOnly
+    : (detectedOnly.length > 0 ? detectedOnly : clientList.slice(0, Math.min(3, clientList.length)));
+  var visibleSource = showAllClients ? clientList : defaultClients;
   var clients = [];
-  for (var cf = 0; cf < maxClientsToShow; cf++) {
-    var item = clientList[cf];
+  for (var cf = 0; cf < visibleSource.length; cf++) {
+    var item = visibleSource[cf];
     clients.push({
       id: item.id,
       label: item.label,
@@ -403,7 +417,7 @@ function buildFlowGraph(projects, pulse, analytics, discoveredClients, maxProjec
     });
   }
   var totalClientsCount = clientList.length;
-  var hiddenClientsCount = Math.max(0, clientList.length - 6);
+  var hiddenClientsCount = Math.max(0, clientList.length - defaultClients.length);
   var activeClientIds = {};
   var topClientId = clients.length > 0 ? clients[0].id : "codex";
   var topSessions = -1;

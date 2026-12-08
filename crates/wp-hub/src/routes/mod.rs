@@ -182,6 +182,12 @@ pub fn api_v1_router() -> Router<AppState> {
             post(sync_skills::preview_skill_install),
         )
         .route("/skills/install", post(sync_skills::execute_skill_install))
+        .route("/skills/route", post(sync_skills::route_skill))
+        .route(
+            "/skills/router-status",
+            get(sync_skills::get_skill_router_status),
+        )
+        .route("/skills/sync-router", post(sync_skills::sync_skill_router))
         .route("/skills", get(sync_skills::list_skills))
         .route(
             "/prompts",
@@ -331,6 +337,7 @@ pub fn api_v1_router() -> Router<AppState> {
             "/workflows/sync/rollback",
             post(workflows::sync_workflow_rollback),
         )
+        .route("/workflows/clear-all", post(workflows::clear_all_workflows))
         .route(
             "/workflows/{id}/launch-prompt",
             post(workflows::launch_prompt),

@@ -294,14 +294,14 @@ export function CustomClientPathModal({
   const effectiveTitle = useMemo(() => {
     if (activeBuiltinOverride) {
       return tx(
-        `配置或覆写客户端路径：${overrideBuiltinName || name || activeBuiltinOverride}`,
-        `Configure Paths: ${overrideBuiltinName || name || activeBuiltinOverride}`,
+        `路径：${overrideBuiltinName || name || activeBuiltinOverride}`,
+        `Paths: ${overrideBuiltinName || name || activeBuiltinOverride}`,
       );
     }
     if (editingId) {
-      return tx(`编辑自定义客户端：${name}`, `Edit Custom Client: ${name}`);
+      return tx(`编辑：${name}`, `Edit: ${name}`);
     }
-    return tx('添加自定义客户端 / 覆写路径', 'Add Custom Client / Override Paths');
+    return tx('自定义客户端', 'Custom Client');
   }, [activeBuiltinOverride, editingId, name, overrideBuiltinName, tx]);
 
   const handleSubmit = async () => {
@@ -315,12 +315,7 @@ export function CustomClientPathModal({
       !sessionsDir.trim() &&
       !mcpConfigPath.trim()
     ) {
-      toast.error(
-        tx(
-          '至少填写规则路径、Skills 目录、会话目录或 MCP 配置路径中的一项',
-          'Provide at least one path (rules, skills, sessions, or MCP)',
-        ),
-      );
+      toast.error(tx('至少填一项路径', 'Provide at least one path'));
       return;
     }
 
@@ -340,10 +335,10 @@ export function CustomClientPathModal({
       };
       if (editingId) {
         await workflowsApi.updateCustomClient(editingId, payload);
-        toast.success(tx('客户端路径配置已更新', 'Client paths updated'));
+        toast.success(tx('已保存', 'Saved'));
       } else {
         await workflowsApi.createCustomClient(payload);
-        toast.success(tx('已添加客户端路径配置', 'Custom client saved'));
+        toast.success(tx('已保存', 'Saved'));
       }
       onSaved();
       onClose();
@@ -405,7 +400,7 @@ export function CustomClientPathModal({
           {!initialEntry && !overrideBuiltinId && (
             <div className="space-y-1.5">
               <div className="text-[11.5px] font-medium text-[#475569]">
-                {tx('一键填充常见客户端预设（也可直接自定义）：', 'Quick Client Presets:')}
+                {tx('预设', 'Presets')}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {CLIENT_PRESETS.map((preset) => {
@@ -431,11 +426,8 @@ export function CustomClientPathModal({
           )}
 
           {activeBuiltinOverride && (
-            <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-[11.5px] text-[#1D4ED8]">
-              {tx(
-                `当前配置将覆写内置客户端 "${activeBuiltinOverride}" 的默认路径，驱动工作流同步、Skill 安装与会话采集。`,
-                `Overrides default paths for built-in client "${activeBuiltinOverride}" across sync, skill install, and session indexing.`,
-              )}
+            <div className="inline-flex items-center rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[11px] font-medium text-[#1D4ED8]">
+              {tx('覆写内置路径', 'Override built-in paths')}
             </div>
           )}
 
@@ -471,7 +463,7 @@ export function CustomClientPathModal({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2 space-y-1">
               <label className="text-[11.5px] font-medium text-[#334155]">
-                {tx('工作流规则文件路径（AGENTS.md / RULES.md 等）', 'Rule File Path')}
+                {tx('规则文件', 'Rule File')}
               </label>
               <input
                 type="text"
@@ -500,7 +492,7 @@ export function CustomClientPathModal({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <label className="text-[11.5px] font-medium text-[#334155]">
-                {tx('Skills 目录（用于下载安装与 /wf-* 斜杠命令）', 'Skills Directory (for Skill install & slash commands)')}
+                {tx('Skills 目录', 'Skills Directory')}
               </label>
               <input
                 type="text"
@@ -514,7 +506,7 @@ export function CustomClientPathModal({
 
             <div className="space-y-1">
               <label className="text-[11.5px] font-medium text-[#334155]">
-                {tx('本地会话 / 对话日志目录（支持 ~/ 与绝对路径）', 'Sessions / History Directory')}
+                {tx('会话目录', 'Sessions Directory')}
               </label>
               <input
                 type="text"
@@ -563,7 +555,7 @@ export function CustomClientPathModal({
               type="text"
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder={tx('简短描述用途或特殊安装位置', 'Optional notes about installation path')}
+              placeholder={tx('备注（选填）', 'Notes (optional)')}
               className="wf-input text-[12px]"
             />
           </div>

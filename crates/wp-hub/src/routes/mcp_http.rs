@@ -289,6 +289,7 @@ pub async fn exec_wf_skill(
     }
     let limit = input.limit.unwrap_or(2).clamp(1, 5);
     let include_pinned = input.include_pinned.unwrap_or(true);
+    let client_filter = wp_core::WpCore::parse_client_source_opt(input.client.as_deref());
 
     let (dec_cfg, candidates, sanitized_task) = state
         .run_core({
@@ -303,9 +304,25 @@ pub async fn exec_wf_skill(
         .await?;
 
     let (dec_url, dec_model, dec_key_opt) = dec_cfg;
+    let mut fallback_error: Option<String> = None;
     if let Some(ref api_key) = dec_key_opt {
-        if !candidates.is_empty() {
-            let candidate_tuples: Vec<(String, String, String)> = candidates
+        let filtered_candidates: Vec<_> = match client_filter {
+            Some(cf) => {
+                let matched: Vec<_> = candidates
+                    .iter()
+                    .filter(|c| c.installed_clients.contains(&cf))
+                    .cloned()
+                    .collect();
+                if matched.is_empty() {
+                    candidates.clone()
+                } else {
+                    matched
+                }
+            }
+            None => candidates.clone(),
+        };
+        if !filtered_candidates.is_empty() {
+            let candidate_tuples: Vec<(String, String, String)> = filtered_candidates
                 .iter()
                 .map(|c| (c.slug.clone(), c.name.clone(), c.description.clone()))
                 .collect();
@@ -322,49 +339,60 @@ pub async fn exec_wf_skill(
             if let Some(rec) = rec_opt {
                 crate::decisions_client::record_usage(state, rec).await;
             }
-            if let Ok(ranked) = ranked_res {
-                let ranked_items: Vec<(String, f64, Vec<String>)> = ranked
-                    .into_iter()
-                    .filter(|(_, prob, _)| *prob >= 0.25)
-                    .map(|(slug, prob, _conf)| {
-                        (
-                            slug,
-                            (prob * 100.0).round() / 100.0,
-                            vec!["semantic".to_string()],
-                        )
-                    })
-                    .collect();
-                if ranked_items.is_empty() {
-                    return Ok(wp_core::dto::mcp::WfSkillOutput {
-                        engine: "gemini-decisions".to_string(),
-                        reason: "No skills matched task above threshold via Gemini Decisions."
-                            .to_string(),
-                        matches: Vec::new(),
-                    });
+            match ranked_res {
+                Ok(ranked) => {
+                    let ranked_items: Vec<(String, f64, Vec<String>)> = ranked
+                        .into_iter()
+                        .filter(|(_, prob, _)| *prob >= 0.25)
+                        .map(|(slug, prob, _conf)| {
+                            (
+                                slug,
+                                (prob * 100.0).round() / 100.0,
+                                vec!["semantic".to_string()],
+                            )
+                        })
+                        .collect();
+                    if ranked_items.is_empty() {
+                        return Ok(wp_core::dto::mcp::WfSkillOutput {
+                            engine: "gemini-decisions".to_string(),
+                            reason: "No skills matched task above threshold via Gemini Decisions."
+                                .to_string(),
+                            matches: Vec::new(),
+                            fallback_error: None,
+                        });
+                    }
+                    let reason = format!(
+                        "Selected top {} skill(s) via Gemini Decisions ({dec_model}).",
+                        ranked_items.len().min(limit)
+                    );
+                    let out = state
+                        .run_core(move |core| {
+                            Ok(core.materialize_wf_skill_matches(
+                                "gemini-decisions",
+                                reason,
+                                ranked_items,
+                                &filtered_candidates,
+                                limit,
+                            ))
+                        })
+                        .await?;
+                    return Ok(out);
                 }
-                let reason = format!(
-                    "Selected top {} skill(s) via Gemini Decisions ({dec_model}).",
-                    ranked_items.len().min(limit)
-                );
-                let out = state
-                    .run_core(move |core| {
-                        Ok(core.materialize_wf_skill_matches(
-                            "gemini-decisions",
-                            reason,
-                            ranked_items,
-                            &candidates,
-                            limit,
-                        ))
-                    })
-                    .await?;
-                return Ok(out);
+                Err(err) => {
+                    fallback_error = Some(err);
+                }
             }
         }
     }
 
-    state
+    let mut out = state
         .run_core(move |core| core.mcp_wf_skill_local(input))
-        .await
+        .await?;
+    if let Some(err) = fallback_error {
+        out.reason = format!("{} (fallback after Decisions API error)", out.reason);
+        out.fallback_error = Some(err);
+    }
+    Ok(out)
 }
 
 pub async fn exec_wf_context(

@@ -12,6 +12,7 @@ import type {
   DeleteProjectAgentFileRequest,
   DeleteProjectAgentFileResponse,
   ExecuteSkillInstallRequest,
+  ExtraClientInstructionDto,
   GitHubAccountStatusDto,
   GitHubAuthOptionsDto,
   GitHubAutoMatchResponse,
@@ -311,6 +312,16 @@ function normalizeInstructionClient(
   };
 }
 
+function normalizeExtraInstructionClient(
+  raw: Partial<ExtraClientInstructionDto>,
+): ExtraClientInstructionDto {
+  const base = normalizeInstructionClient(raw as Partial<ClientInstructionDto>);
+  return {
+    ...base,
+    client: String(raw.client || ''),
+  };
+}
+
 export const hubApi = {
   getHealth: () => requestJson<HealthResponse>('/api/v1/health'),
 
@@ -529,11 +540,15 @@ export const hubApi = {
   getInstructions: async (): Promise<InstructionsOverviewResponse> => {
     const raw = await requestJson<{
       clients?: Partial<ClientInstructionDto>[];
+      extra_clients?: Partial<ExtraClientInstructionDto>[];
       shared_prompts?: PromptPresetDto[];
     }>('/api/v1/instructions');
     return {
       clients: Array.isArray(raw?.clients)
         ? raw.clients.map(normalizeInstructionClient)
+        : [],
+      extra_clients: Array.isArray(raw?.extra_clients)
+        ? raw.extra_clients.map(normalizeExtraInstructionClient)
         : [],
       shared_prompts: Array.isArray(raw?.shared_prompts)
         ? raw.shared_prompts
@@ -552,6 +567,19 @@ export const hubApi = {
     });
     const inner = raw?.instruction ?? raw;
     return normalizeInstructionClient({ ...inner, client });
+  },
+  updateExtraClientInstruction: async (
+    clientId: string,
+    body: UpdateClientInstructionRequest,
+  ): Promise<ExtraClientInstructionDto> => {
+    const raw = await requestJson<
+      Partial<ExtraClientInstructionDto> & { instruction?: Partial<ExtraClientInstructionDto> }
+    >(`/api/v1/instructions/${encodeURIComponent(clientId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    });
+    const inner = raw?.instruction ?? raw;
+    return normalizeExtraInstructionClient({ ...inner, client: clientId });
   },
   syncInstructions: (body: SyncInstructionsRequest) =>
     requestJson<SyncInstructionsResponse>('/api/v1/instructions/sync', {

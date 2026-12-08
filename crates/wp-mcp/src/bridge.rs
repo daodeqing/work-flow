@@ -127,7 +127,12 @@ impl McpBridge {
     }
 
     pub fn execute_wf_skill(&mut self, input: wp_core::dto::mcp::WfSkillInput) -> ToolCallOutcome {
-        self.dispatch_tool("wf_skill", input, |core, req| core.mcp_wf_skill_local(req))
+        self.dispatch_tool_with_timeout(
+            "wf_skill",
+            input,
+            std::time::Duration::from_secs(15),
+            |core, req| core.mcp_wf_skill_local(req),
+        )
     }
 
     pub fn execute_wf_context(
@@ -163,6 +168,12 @@ impl McpBridge {
                     std::time::Duration::from_secs(timeout_secs),
                 )
             }
+            "route" => self.dispatch_tool_with_timeout(
+                "wf_workflow",
+                input,
+                std::time::Duration::from_secs(15),
+                |core, req| core.mcp_wf_workflow_sync(req),
+            ),
             _ => self.dispatch_tool("wf_workflow", input, |core, req| {
                 core.mcp_wf_workflow_sync(req)
             }),
@@ -211,6 +222,26 @@ impl McpBridge {
         Resp: Serialize,
         F: FnOnce(&WpCore, Req) -> wp_core::WpResult<Resp>,
     {
+        self.dispatch_tool_with_timeout(
+            tool_name,
+            req,
+            std::time::Duration::from_secs(10),
+            fallback_fn,
+        )
+    }
+
+    fn dispatch_tool_with_timeout<Req, Resp, F>(
+        &mut self,
+        tool_name: &str,
+        req: Req,
+        timeout: std::time::Duration,
+        fallback_fn: F,
+    ) -> ToolCallOutcome
+    where
+        Req: Serialize,
+        Resp: Serialize,
+        F: FnOnce(&WpCore, Req) -> wp_core::WpResult<Resp>,
+    {
         let payload = match serde_json::to_vec(&req) {
             Ok(bytes) => bytes,
             Err(err) => {
@@ -219,7 +250,7 @@ impl McpBridge {
         };
 
         let endpoint = format!("/api/v1/internal/mcp/{tool_name}");
-        match http_client::post_json(&self.hub_url, &endpoint, &payload) {
+        match http_client::post_json_with_timeout(&self.hub_url, &endpoint, &payload, timeout) {
             Ok(resp) if (200..300).contains(&resp.status) => {
                 match serde_json::from_slice::<Value>(&resp.body) {
                     Ok(val) => ToolCallOutcome::Success(val),

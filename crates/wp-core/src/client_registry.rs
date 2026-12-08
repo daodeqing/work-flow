@@ -605,7 +605,7 @@ pub fn resolve_all_client_adapters(
                 if let Some(ref g) = g_base {
                     rule_file_path = Some(g.join("GEMINI.md"));
                     skills_dir = Some(g.join("config").join("skills"));
-                    mcp_config_path = Some(g.join("antigravity").join("mcp_config.json"));
+                    mcp_config_path = Some(g.join("config").join("mcp_config.json"));
                     mcp_config_format = Some("json_mcp_servers".to_string());
                 }
                 if let Some(ref ag) = roots.antigravity_root {
@@ -738,7 +738,7 @@ pub fn resolve_all_client_adapters(
                     rule_file_path = Some(b.join("AGENTS.md"));
                     skills_dir = Some(b.join("skills"));
                     mcp_config_path = Some(b.join("opencode.json"));
-                    mcp_config_format = Some("json_mcp_servers".to_string());
+                    mcp_config_format = Some("opencode_mcp".to_string());
                     if b.is_dir() {
                         detected = true;
                     }
@@ -1154,6 +1154,7 @@ pub fn compute_client_diagnostics(
     session_counts: &BTreeMap<String, u32>,
 ) -> ClientDiagnosticsOverviewDto {
     let adapters = resolve_all_client_adapters(Some(conn), data_root, roots);
+    let codex_detected = adapters.iter().any(|a| a.id == "codex" && a.detected);
     let dismissed = load_dismissed_diagnostics(conn);
 
     let mut client_dtos = Vec::with_capacity(adapters.len());
@@ -1235,14 +1236,18 @@ pub fn compute_client_diagnostics(
                     code: code.to_string(),
                     severity: "warn".to_string(),
                     title: if unreadable {
-                        format!("{} 会话库无法打开（权限或锁定）", adapter.name)
+                        format!("{} 无法读取", adapter.name)
                     } else {
-                        format!("{} 检测到会话数据但未能解析（0 条）", adapter.name)
+                        format!("{} 解析 0 条", adapter.name)
                     },
-                    detail: format!(
-                        "在 '{}' 检测到活跃数据文件，但当前解析器提取出 0 条有效会话；可能是客户端版本升级更改了存储结构或格式。",
-                        strip_verbatim_prefix(&art_path)
-                    ),
+                    detail: if unreadable {
+                        "权限或锁定".to_string()
+                    } else {
+                        format!(
+                            "数据文件 {} 解析为空，存储格式可能已变",
+                            strip_verbatim_prefix(&art_path)
+                        )
+                    },
                     inspected_paths: inspected_strings.clone(),
                     dismissed: dismissed.contains(&(adapter.id.clone(), code.to_string())),
                     suggested_action: "rescan_or_override".to_string(),
@@ -1254,28 +1259,26 @@ pub fn compute_client_diagnostics(
                     client_name: adapter.name.clone(),
                     code: code.to_string(),
                     severity: "warn".to_string(),
-                    title: format!("已检测到 {} 但会话数为 0", adapter.name),
-                    detail: "如果该客户端安装在非默认目录，请为其指定自定义会话路径；若暂未使用本地对话可忽略此提醒。".to_string(),
+                    title: format!("{} 会话 0", adapter.name),
+                    detail: "可配置自定义会话路径".to_string(),
                     inspected_paths: inspected_strings.clone(),
                     dismissed: dismissed.contains(&(adapter.id.clone(), code.to_string())),
                     suggested_action: "configure_path".to_string(),
                 });
             }
-        } else if adapter.detected && !adapter.is_primary && !adapter.is_custom {
+        } else if adapter.detected
+            && !adapter.is_primary
+            && !adapter.is_custom
+            && (adapter.id != "chatgpt" || !codex_detected)
+        {
             let code = "UNTRACKED_CLIENTS_FOUND";
             warnings.push(ClientDiagnosticWarningDto {
                 client_id: adapter.id.clone(),
                 client_name: adapter.name.clone(),
                 code: code.to_string(),
                 severity: "info".to_string(),
-                title: format!("检测到扩展客户端 {}，尚未配置自定义接入", adapter.name),
-                detail: if adapter.supports_local_sessions {
-                    "已检测到该客户端安装，可一键配置其规则、Skills 与会话目录以同步工作流。"
-                        .to_string()
-                } else {
-                    "已检测到该客户端；若需向其同步工作流规则或 Skills，可点击配置自定义路径。"
-                        .to_string()
-                },
+                title: format!("{} 未配置路径", adapter.name),
+                detail: "可配置自定义路径".to_string(),
                 inspected_paths: inspected_strings.clone(),
                 dismissed: dismissed.contains(&(adapter.id.clone(), code.to_string())),
                 suggested_action: "configure_path".to_string(),

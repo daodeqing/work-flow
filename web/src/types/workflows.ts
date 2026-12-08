@@ -285,6 +285,13 @@ export interface DispatchWorkflowSubagentResponse {
   duration_ms: number;
 }
 
+export interface ClearAllWorkflowsResponse {
+  deleted_workflows: number;
+  modified_files: string[];
+  removed_files: string[];
+  backup_id: string;
+}
+
 export interface WorkflowLaunchClientRequest {
   clientId: string;
   projectId?: string | null;

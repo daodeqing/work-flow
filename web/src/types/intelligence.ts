@@ -289,7 +289,7 @@ export interface BatchUpdateSkillRoutingRequest {
 
 export interface BatchUpdateSkillRoutingResponse {
   updated: SkillRoutingPolicyDto[];
-  errors: string[];
+  failed: string[];
 }
 
 export interface SkillAuditItemDto {
@@ -355,6 +355,56 @@ export interface SimulateSkillTriggerResponse {
   matches: SkillTriggerMatchDto[];
   ambiguity_warning: string | null;
   engine?: string | null;
+  fallback_error?: string | null;
+}
+
+export interface WfSkillClientStatusDto {
+  client_id: string;
+  name: string;
+  detected: boolean;
+  command_installed: boolean;
+  mcp_registered: boolean;
+  command_paths: string[];
+  mcp_config_path?: string | null;
+}
+
+export interface WfSkillRouterStatusResponse {
+  decisions_configured: boolean;
+  decisions_model: string;
+  clients: WfSkillClientStatusDto[];
+}
+
+export interface SyncWfSkillRouterRequest {
+  client_ids?: string[];
+  dry_run?: boolean;
+  command_path?: string;
+}
+
+export interface SyncWfSkillRouterResponse {
+  dry_run: boolean;
+  backup_id: string;
+  synced_clients: string[];
+  applied_files: string[];
+  status: WfSkillRouterStatusResponse;
+}
+
+export interface WfSkillMatchDto {
+  slug: string;
+  name: string;
+  description: string;
+  routing_mode: string;
+  score: number;
+  matched_terms: string[];
+  skill_md?: string | null;
+  companion_files: string[];
+  skill_path: string;
+}
+
+export interface WfSkillRouteResponse {
+  engine: string;
+  reason: string;
+  matches: WfSkillMatchDto[];
+  fallback_error?: string | null;
 }
 
 // ---------------------------------------------------------------------------

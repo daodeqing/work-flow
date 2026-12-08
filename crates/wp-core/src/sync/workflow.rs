@@ -4,22 +4,30 @@ use std::path::{Component, Path, PathBuf};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::config::{path_or_ancestor_is_non_dir, system_home_dir, ResolvedClientRoots};
+use crate::dto::intelligence::{
+    SyncWfSkillRouterRequest, SyncWfSkillRouterResponse, WfSkillClientStatusDto,
+    WfSkillRouterStatusResponse,
+};
 use crate::dto::sync::{SyncRollbackRequest, SyncRollbackResponse};
 use crate::dto::workflows::{
-    SyncWorkflowClientResultDto, SyncWorkflowRequest, SyncWorkflowResponse, WorkflowConfig,
+    ClearAllWorkflowsResponse, SyncWorkflowClientResultDto, SyncWorkflowRequest,
+    SyncWorkflowResponse, WorkflowConfig,
 };
 use crate::error::{WpError, WpResult};
 use crate::projects::{canonicalize_best_effort, get_project_by_id, normalize_path_key};
+use crate::skill_routing::MANAGED_COMMAND_MARKER;
 use crate::skill_workbench::effective_t3_root;
 use crate::sync::backup::{
     create_backup_batch, rollback_batch_with_id, rollback_partial_batch, BackupTargetSpec,
 };
 use crate::sync::managed_block::{
     enforce_antigravity_cap, is_antigravity_rule_path, is_xdt_managed_marker_file,
-    upsert_managed_block, validate_no_managed_markers, ManagedScope, ANTIGRAVITY_MAX_RULE_BYTES,
+    remove_managed_block, upsert_managed_block, validate_no_managed_markers, ManagedScope,
+    ANTIGRAVITY_MAX_RULE_BYTES,
 };
 use crate::sync::mcp::{
-    render_json_mcp_config, render_toml_mcp_config, resolve_default_mcp_command,
+    is_mcp_registered_in_file, render_json_mcp_config, render_opencode_mcp_config,
+    render_toml_mcp_config, resolve_default_mcp_command,
 };
 use crate::workflows::{get_custom_client, get_workflow, list_custom_clients, list_workflows};
 use crate::workspace::{
@@ -36,6 +44,7 @@ enum RuleSyncFormat {
 enum WorkflowMcpFormat {
     Json,
     Toml,
+    OpenCodeJson,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +220,7 @@ pub fn sync_workflow(
             &all_workflows,
             &project_slug_map,
             register_mcp,
+            &command,
         )?;
 
         let mut rule_target_paths = Vec::new();
@@ -337,6 +347,9 @@ pub fn sync_workflow(
                 }
                 WorkflowMcpFormat::Toml => {
                     render_toml_mcp_config(existing_bytes.as_deref(), &command, &args)?
+                }
+                WorkflowMcpFormat::OpenCodeJson => {
+                    render_opencode_mcp_config(existing_bytes.as_deref(), &command, &args)?
                 }
             };
             let new_bytes = rendered.into_bytes();
@@ -1358,12 +1371,50 @@ fn build_antigravity_native_workflows(
     }]
 }
 
+fn render_wf_skill_command(
+    format: SlashCommandFormat,
+    client_id: &str,
+    mcp_command: &str,
+) -> String {
+    let desc = "Call Work Flow routing API (MCP wf_skill or wp-mcp skill) to select and load the best matching skill for the task.";
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("---".to_string());
+    if format == SlashCommandFormat::SkillMarkdown {
+        lines.push("name: wf-skill".to_string());
+    }
+    lines.push(format!("description: {}", yaml_double_quoted(desc, 180)));
+    lines.push("---".to_string());
+    lines.push(MANAGED_COMMAND_MARKER.to_string());
+    lines.push("# Work Flow Skill Router (`/wf-skill`)".to_string());
+    lines.push(String::new());
+    if format == SlashCommandFormat::ClaudeCommandMarkdown {
+        lines.push("## Task".to_string());
+        lines.push("$ARGUMENTS".to_string());
+        lines.push(String::new());
+    }
+    lines.push(format!(
+        "1. If MCP tool `wf_skill` is available, call `wf_skill(task=\"<task>\", client=\"{client_id}\", limit=2)`."
+    ));
+    lines.push(format!(
+        "2. Otherwise run: `{mcp_command} skill \"<task>\" --client {client_id} --limit 2`"
+    ));
+    lines.push("3. For each returned match, follow `skill_md` directly if inline, else read `skill_path/SKILL.md`.".to_string());
+    lines.push(
+        "4. If `matches` is empty, proceed directly without forcing an unrelated skill."
+            .to_string(),
+    );
+    lines.push(String::new());
+    lines.join("\n")
+}
+
 fn build_skill_slash_specs(
     skills_root: &Path,
     all_workflows: &[WorkflowConfig],
     project_slug_map: &HashMap<String, String>,
+    client_id: &str,
+    mcp_command: &str,
 ) -> Vec<SlashCommandTargetSpec> {
-    let mut specs = Vec::with_capacity(1 + all_workflows.len());
+    let mut specs = Vec::with_capacity(2 + all_workflows.len());
     specs.push(SlashCommandTargetSpec {
         command_name: "/workflow".to_string(),
         target_path: skills_root.join("workflow").join("SKILL.md"),
@@ -1386,6 +1437,12 @@ fn build_skill_slash_specs(
             ),
         });
     }
+    specs.push(SlashCommandTargetSpec {
+        command_name: "/wf-skill".to_string(),
+        target_path: skills_root.join("wf-skill").join("SKILL.md"),
+        format: SlashCommandFormat::SkillMarkdown,
+        content: render_wf_skill_command(SlashCommandFormat::SkillMarkdown, client_id, mcp_command),
+    });
     specs
 }
 
@@ -1393,8 +1450,10 @@ fn build_claude_slash_specs(
     commands_root: &Path,
     all_workflows: &[WorkflowConfig],
     project_slug_map: &HashMap<String, String>,
+    client_id: &str,
+    mcp_command: &str,
 ) -> Vec<SlashCommandTargetSpec> {
-    let mut specs = Vec::with_capacity(1 + all_workflows.len());
+    let mut specs = Vec::with_capacity(2 + all_workflows.len());
     specs.push(SlashCommandTargetSpec {
         command_name: "/workflow".to_string(),
         target_path: commands_root.join("workflow.md"),
@@ -1417,6 +1476,16 @@ fn build_claude_slash_specs(
             ),
         });
     }
+    specs.push(SlashCommandTargetSpec {
+        command_name: "/wf-skill".to_string(),
+        target_path: commands_root.join("wf-skill.md"),
+        format: SlashCommandFormat::ClaudeCommandMarkdown,
+        content: render_wf_skill_command(
+            SlashCommandFormat::ClaudeCommandMarkdown,
+            client_id,
+            mcp_command,
+        ),
+    });
     specs
 }
 
@@ -1434,6 +1503,8 @@ fn apply_custom_overrides_to_specs(
     all_workflows: &[WorkflowConfig],
     project_slug_map: &HashMap<String, String>,
     register_mcp: bool,
+    client_id: &str,
+    mcp_command: &str,
     rules: &mut Vec<RuleTargetSpec>,
     mcp: &mut Option<McpTargetSpec>,
     slash_specs: &mut Vec<SlashCommandTargetSpec>,
@@ -1463,6 +1534,7 @@ fn apply_custom_overrides_to_specs(
             )?;
             let fmt = match ov.mcp_config_format.as_deref() {
                 Some("toml_mcp_servers") => WorkflowMcpFormat::Toml,
+                Some("opencode_mcp") => WorkflowMcpFormat::OpenCodeJson,
                 _ => WorkflowMcpFormat::Json,
             };
             *mcp = Some(McpTargetSpec {
@@ -1474,7 +1546,13 @@ fn apply_custom_overrides_to_specs(
     if !ov.skills_dir.trim().is_empty() {
         let sdir =
             resolve_custom_target_path(&ov.skills_dir, roots.use_system_defaults, "skills_dir")?;
-        *slash_specs = build_skill_slash_specs(&sdir, all_workflows, project_slug_map);
+        *slash_specs = build_skill_slash_specs(
+            &sdir,
+            all_workflows,
+            project_slug_map,
+            client_id,
+            mcp_command,
+        );
     }
     Ok(())
 }
@@ -1503,6 +1581,7 @@ fn resolve_client_targets(
     all_workflows: &[WorkflowConfig],
     project_slug_map: &HashMap<String, String>,
     register_mcp: bool,
+    mcp_command: &str,
 ) -> WpResult<ClientTargetSpecs> {
     let lower = crate::client_registry::normalize_builtin_alias(client_id);
     let builtin_ov = find_builtin_override(conn, &lower);
@@ -1534,6 +1613,8 @@ fn resolve_client_targets(
                     &gemini_root.join("config").join("skills"),
                     all_workflows,
                     project_slug_map,
+                    "antigravity",
+                    mcp_command,
                 );
                 let native_agents =
                     build_antigravity_native_workflows(gemini_root, wf, project_slug_map);
@@ -1544,6 +1625,8 @@ fn resolve_client_targets(
                         all_workflows,
                         project_slug_map,
                         register_mcp,
+                        "antigravity",
+                        mcp_command,
                         &mut rules,
                         &mut mcp,
                         &mut slash_specs,
@@ -1560,6 +1643,8 @@ fn resolve_client_targets(
                     all_workflows,
                     project_slug_map,
                     register_mcp,
+                    "antigravity",
+                    mcp_command,
                     &mut rules,
                     &mut mcp,
                     &mut slash_specs,
@@ -1589,6 +1674,8 @@ fn resolve_client_targets(
                     &codex_home.join("skills"),
                     all_workflows,
                     project_slug_map,
+                    "codex",
+                    mcp_command,
                 );
                 let native_agents = build_codex_native_agents(codex_home, wf);
                 if let Some(ref ov) = builtin_ov {
@@ -1598,6 +1685,8 @@ fn resolve_client_targets(
                         all_workflows,
                         project_slug_map,
                         register_mcp,
+                        "codex",
+                        mcp_command,
                         &mut rules,
                         &mut mcp,
                         &mut slash_specs,
@@ -1614,6 +1703,8 @@ fn resolve_client_targets(
                     all_workflows,
                     project_slug_map,
                     register_mcp,
+                    "codex",
+                    mcp_command,
                     &mut rules,
                     &mut mcp,
                     &mut slash_specs,
@@ -1648,6 +1739,8 @@ fn resolve_client_targets(
                     &claude_home.join("commands"),
                     all_workflows,
                     project_slug_map,
+                    "claude",
+                    mcp_command,
                 );
                 let native_agents = build_claude_native_agents(claude_home, wf);
                 if let Some(ref ov) = builtin_ov {
@@ -1657,6 +1750,8 @@ fn resolve_client_targets(
                         all_workflows,
                         project_slug_map,
                         register_mcp,
+                        "claude",
+                        mcp_command,
                         &mut rules,
                         &mut mcp,
                         &mut slash_specs,
@@ -1673,6 +1768,8 @@ fn resolve_client_targets(
                     all_workflows,
                     project_slug_map,
                     register_mcp,
+                    "claude",
+                    mcp_command,
                     &mut rules,
                     &mut mcp,
                     &mut slash_specs,
@@ -1691,8 +1788,13 @@ fn resolve_client_targets(
                 format: RuleSyncFormat::MarkdownManaged,
             }];
             let mut mcp = None;
-            let mut slash_specs =
-                build_skill_slash_specs(&t3_root.join("skills"), all_workflows, project_slug_map);
+            let mut slash_specs = build_skill_slash_specs(
+                &t3_root.join("skills"),
+                all_workflows,
+                project_slug_map,
+                "t3",
+                mcp_command,
+            );
             let native_agents = build_t3_native_workflows(&t3_root, roots.use_system_defaults, wf);
             if let Some(ref ov) = builtin_ov {
                 apply_custom_overrides_to_specs(
@@ -1701,6 +1803,8 @@ fn resolve_client_targets(
                     all_workflows,
                     project_slug_map,
                     register_mcp,
+                    "t3",
+                    mcp_command,
                     &mut rules,
                     &mut mcp,
                     &mut slash_specs,
@@ -1728,6 +1832,8 @@ fn resolve_client_targets(
                 &cindy_home.join("skills"),
                 all_workflows,
                 project_slug_map,
+                "cindy",
+                mcp_command,
             );
             Ok((rules, mcp, slash_specs, Vec::new()))
         }
@@ -1751,6 +1857,8 @@ fn resolve_client_targets(
                 &cindy_global.join("skills"),
                 all_workflows,
                 project_slug_map,
+                "cindy_global",
+                mcp_command,
             );
             Ok((rules, mcp, slash_specs, Vec::new()))
         }
@@ -1767,6 +1875,8 @@ fn resolve_client_targets(
                     all_workflows,
                     project_slug_map,
                     register_mcp,
+                    &custom.id,
+                    mcp_command,
                     &mut rules,
                     &mut mcp,
                     &mut slash_specs,
@@ -1799,6 +1909,7 @@ fn resolve_client_targets(
                     adapter.mcp_config_path.map(|mpath| {
                         let fmt = match adapter.mcp_config_format.as_deref() {
                             Some("toml_mcp_servers") => WorkflowMcpFormat::Toml,
+                            Some("opencode_mcp") => WorkflowMcpFormat::OpenCodeJson,
                             _ => WorkflowMcpFormat::Json,
                         };
                         McpTargetSpec {
@@ -1811,7 +1922,15 @@ fn resolve_client_targets(
                 };
                 let slash_specs = adapter
                     .skills_dir
-                    .map(|sdir| build_skill_slash_specs(&sdir, all_workflows, project_slug_map))
+                    .map(|sdir| {
+                        build_skill_slash_specs(
+                            &sdir,
+                            all_workflows,
+                            project_slug_map,
+                            &adapter.id,
+                            mcp_command,
+                        )
+                    })
                     .unwrap_or_default();
                 if rules.is_empty() && mcp.is_none() && slash_specs.is_empty() {
                     if !adapter.detected {
@@ -1959,4 +2078,701 @@ fn read_existing_bytes(target_path: &Path) -> WpResult<Option<Vec<u8>>> {
         }
         Err(err) => Err(err.into()),
     }
+}
+
+struct RouterClientTarget {
+    client_id: String,
+    name: String,
+    detected: bool,
+    command_specs: Vec<(PathBuf, SlashCommandFormat, String)>,
+    mcp_path: Option<(PathBuf, WorkflowMcpFormat)>,
+}
+
+fn resolve_router_client_targets(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+) -> Vec<RouterClientTarget> {
+    let adapters =
+        crate::client_registry::resolve_all_client_adapters(Some(conn), data_root, roots);
+    let adapter_detected = |id: &str| {
+        adapters
+            .iter()
+            .find(|a| a.id == id)
+            .is_some_and(|a| a.detected)
+    };
+    let mut out = Vec::new();
+
+    // 1. Antigravity (+ T3 skill dir when present)
+    {
+        let t3_root = effective_t3_root(data_root, roots);
+        let t3_detected = adapter_detected("t3") || t3_root.is_dir();
+        let ag_detected = adapter_detected("antigravity") || t3_detected;
+        let mut cmds = Vec::new();
+        let mut mcp_path = None;
+        if let Some(ref gemini_root) = roots.gemini_root {
+            cmds.push((
+                gemini_root
+                    .join("config")
+                    .join("skills")
+                    .join("wf-skill")
+                    .join("SKILL.md"),
+                SlashCommandFormat::SkillMarkdown,
+                "antigravity".to_string(),
+            ));
+            mcp_path = Some((
+                gemini_root.join("config").join("mcp_config.json"),
+                WorkflowMcpFormat::Json,
+            ));
+        }
+        if t3_root.is_dir() || roots.t3_export_dir.is_some() {
+            cmds.push((
+                t3_root.join("skills").join("wf-skill").join("SKILL.md"),
+                SlashCommandFormat::SkillMarkdown,
+                "t3".to_string(),
+            ));
+        }
+        out.push(RouterClientTarget {
+            client_id: "antigravity".to_string(),
+            name: "Antigravity / T3".to_string(),
+            detected: ag_detected,
+            command_specs: cmds,
+            mcp_path,
+        });
+    }
+
+    // 2. Codex
+    {
+        let mut cmds = Vec::new();
+        let mut mcp_path = None;
+        if let Some(ref codex_home) = roots.codex_home {
+            cmds.push((
+                codex_home.join("skills").join("wf-skill").join("SKILL.md"),
+                SlashCommandFormat::SkillMarkdown,
+                "codex".to_string(),
+            ));
+            mcp_path = Some((codex_home.join("config.toml"), WorkflowMcpFormat::Toml));
+        }
+        out.push(RouterClientTarget {
+            client_id: "codex".to_string(),
+            name: "Codex".to_string(),
+            detected: adapter_detected("codex"),
+            command_specs: cmds,
+            mcp_path,
+        });
+    }
+
+    // 3. OpenCode
+    {
+        let opencode_adapter = adapters.iter().find(|a| a.id == "opencode");
+        let opencode_base = opencode_adapter.and_then(|a| {
+            a.mcp_config_path
+                .as_ref()
+                .and_then(|p| p.parent())
+                .map(Path::to_path_buf)
+                .or_else(|| {
+                    a.skills_dir
+                        .as_ref()
+                        .and_then(|p| p.parent())
+                        .map(Path::to_path_buf)
+                })
+        });
+        let mut cmds = Vec::new();
+        let mut mcp_path = None;
+        if let Some(base) = opencode_base {
+            cmds.push((
+                base.join("commands").join("wf-skill.md"),
+                SlashCommandFormat::ClaudeCommandMarkdown,
+                "opencode".to_string(),
+            ));
+            cmds.push((
+                base.join("skills").join("wf-skill").join("SKILL.md"),
+                SlashCommandFormat::SkillMarkdown,
+                "opencode".to_string(),
+            ));
+            mcp_path = Some((base.join("opencode.json"), WorkflowMcpFormat::OpenCodeJson));
+        }
+        out.push(RouterClientTarget {
+            client_id: "opencode".to_string(),
+            name: "OpenCode".to_string(),
+            detected: opencode_adapter.is_some_and(|a| a.detected),
+            command_specs: cmds,
+            mcp_path,
+        });
+    }
+
+    // 4. Claude Code
+    {
+        let mut cmds = Vec::new();
+        let mut mcp_path = None;
+        if let Some(ref claude_home) = roots.claude_home {
+            cmds.push((
+                claude_home.join("commands").join("wf-skill.md"),
+                SlashCommandFormat::ClaudeCommandMarkdown,
+                "claude".to_string(),
+            ));
+            cmds.push((
+                claude_home.join("skills").join("wf-skill").join("SKILL.md"),
+                SlashCommandFormat::SkillMarkdown,
+                "claude".to_string(),
+            ));
+        }
+        if let Some(ref json_path) = roots.claude_json_path {
+            mcp_path = Some((json_path.clone(), WorkflowMcpFormat::Json));
+        }
+        out.push(RouterClientTarget {
+            client_id: "claude".to_string(),
+            name: "Claude Code".to_string(),
+            detected: adapter_detected("claude"),
+            command_specs: cmds,
+            mcp_path,
+        });
+    }
+
+    out
+}
+
+fn build_router_status_from_targets(
+    data_root: &Path,
+    targets: &[RouterClientTarget],
+) -> WpResult<WfSkillRouterStatusResponse> {
+    let cfg = crate::config::AppConfig::load_or_create(data_root)?;
+    let (_, decisions_model, key_opt) = cfg.effective_decisions_config();
+    let clients = targets
+        .iter()
+        .map(|t| {
+            let command_installed =
+                !t.command_specs.is_empty() && t.command_specs.iter().all(|(p, _, _)| p.is_file());
+            let mcp_registered = t.mcp_path.as_ref().is_some_and(|(p, fmt)| match fmt {
+                WorkflowMcpFormat::Toml => is_mcp_registered_in_file(p, true, false),
+                WorkflowMcpFormat::OpenCodeJson => is_mcp_registered_in_file(p, false, true),
+                WorkflowMcpFormat::Json => is_mcp_registered_in_file(p, false, false),
+            });
+            WfSkillClientStatusDto {
+                client_id: t.client_id.clone(),
+                name: t.name.clone(),
+                detected: t.detected,
+                command_installed,
+                mcp_registered,
+                command_paths: t
+                    .command_specs
+                    .iter()
+                    .map(|(p, _, _)| strip_verbatim_prefix(p))
+                    .collect(),
+                mcp_config_path: t.mcp_path.as_ref().map(|(p, _)| strip_verbatim_prefix(p)),
+            }
+        })
+        .collect();
+    Ok(WfSkillRouterStatusResponse {
+        decisions_configured: key_opt.is_some(),
+        decisions_model,
+        clients,
+    })
+}
+
+pub fn get_wf_skill_router_status(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+) -> WpResult<WfSkillRouterStatusResponse> {
+    let targets = resolve_router_client_targets(conn, data_root, roots);
+    build_router_status_from_targets(data_root, &targets)
+}
+
+pub fn sync_wf_skill_router(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+    req: SyncWfSkillRouterRequest,
+) -> WpResult<SyncWfSkillRouterResponse> {
+    let _sync_lock = if !req.dry_run {
+        Some(acquire_sync_file_lock(data_root)?)
+    } else {
+        None
+    };
+
+    let targets = resolve_router_client_targets(conn, data_root, roots);
+    let mut selected_ids: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in &req.client_ids {
+        let norm = crate::client_registry::normalize_builtin_alias(raw);
+        let mapped = if norm == "t3" {
+            "antigravity".to_string()
+        } else {
+            norm
+        };
+        if !mapped.is_empty() && seen.insert(mapped.clone()) {
+            selected_ids.push(mapped);
+        }
+    }
+    if selected_ids.is_empty() {
+        for t in &targets {
+            if t.detected && seen.insert(t.client_id.clone()) {
+                selected_ids.push(t.client_id.clone());
+            }
+        }
+    }
+    if selected_ids.is_empty() {
+        return Err(WpError::Validation(
+            "no detected target clients available for /wf-skill sync".to_string(),
+        ));
+    }
+
+    let command = req
+        .command_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(resolve_default_mcp_command);
+    let args = vec!["--data-dir".to_string(), strip_verbatim_prefix(data_root)];
+
+    let mut claimed: HashMap<String, ClaimedTarget> = HashMap::new();
+    let mut all_writes: Vec<PreparedFileWrite> = Vec::new();
+    let mut synced_clients = Vec::new();
+
+    for cid in &selected_ids {
+        let Some(target) = targets.iter().find(|t| t.client_id == *cid) else {
+            return Err(WpError::NotFound(format!(
+                "unsupported /wf-skill sync client '{cid}'"
+            )));
+        };
+        if target.command_specs.is_empty() && target.mcp_path.is_none() {
+            return Err(WpError::Config(format!(
+                "client '{}' has no skills or MCP path configured",
+                target.name
+            )));
+        }
+        synced_clients.push(target.client_id.clone());
+
+        for (cmd_path, fmt, cmd_client) in &target.command_specs {
+            validate_writable_target(cmd_path, "wf-skill command")?;
+            let existing = read_existing_bytes(cmd_path)?;
+            let desired = render_wf_skill_command(*fmt, cmd_client, &command).into_bytes();
+            let changed = existing.as_deref() != Some(desired.as_slice());
+            claim_target_write(
+                &mut claimed,
+                &mut all_writes,
+                &target.client_id,
+                cmd_path.clone(),
+                TargetWriteKind::SlashCommand(*fmt),
+                desired,
+                changed,
+            )?;
+        }
+
+        if let Some((ref mcp_path, fmt)) = target.mcp_path {
+            validate_writable_target(mcp_path, "MCP config")?;
+            let existing = read_existing_bytes(mcp_path)?;
+            let rendered = match fmt {
+                WorkflowMcpFormat::Json => {
+                    render_json_mcp_config(existing.as_deref(), &command, &args)?
+                }
+                WorkflowMcpFormat::Toml => {
+                    render_toml_mcp_config(existing.as_deref(), &command, &args)?
+                }
+                WorkflowMcpFormat::OpenCodeJson => {
+                    render_opencode_mcp_config(existing.as_deref(), &command, &args)?
+                }
+            };
+            let desired = rendered.into_bytes();
+            let changed = existing.as_deref() != Some(desired.as_slice());
+            claim_target_write(
+                &mut claimed,
+                &mut all_writes,
+                &target.client_id,
+                mcp_path.clone(),
+                TargetWriteKind::Mcp(fmt),
+                desired,
+                changed,
+            )?;
+        }
+    }
+
+    let mut backup_id = String::new();
+    let mut applied_files = Vec::new();
+    let pending: Vec<&PreparedFileWrite> = all_writes.iter().filter(|w| w.changed).collect();
+
+    if !req.dry_run && !pending.is_empty() {
+        let backup_specs: Vec<BackupTargetSpec> = pending
+            .iter()
+            .map(|w| BackupTargetSpec {
+                client: w.client_id.clone(),
+                target_path: w.target_path.clone(),
+            })
+            .collect();
+        backup_id = create_backup_batch(conn, data_root, "wf_skill_router", &backup_specs)?;
+        for (written_count, item) in pending.iter().enumerate() {
+            if let Err(err) = atomic_write_bytes(&item.target_path, &item.new_bytes) {
+                let _ = rollback_partial_batch(conn, &backup_id, written_count);
+                return Err(err);
+            }
+            applied_files.push(strip_verbatim_prefix(&item.target_path));
+        }
+    } else if req.dry_run {
+        applied_files = pending
+            .iter()
+            .map(|w| strip_verbatim_prefix(&w.target_path))
+            .collect();
+    }
+
+    let status = build_router_status_from_targets(data_root, &targets)?;
+    Ok(SyncWfSkillRouterResponse {
+        dry_run: req.dry_run,
+        backup_id,
+        synced_clients,
+        applied_files,
+        status,
+    })
+}
+
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    let Ok(smeta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    !smeta.is_dir() && !is_reparse_or_symlink(&smeta) && !is_protected_xdt_path(path)
+}
+
+fn file_looks_like_workflow_artifact(path: &Path, markers: &[&str]) -> bool {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    markers.iter().any(|m| text.contains(m))
+}
+
+pub fn clear_all_workflows(
+    conn: &Connection,
+    data_root: &Path,
+    roots: &ResolvedClientRoots,
+) -> WpResult<ClearAllWorkflowsResponse> {
+    let _sync_lock = acquire_sync_file_lock(data_root)?;
+    let all_workflows = list_workflows(conn, None)?;
+    let deleted_workflows = all_workflows.len();
+
+    let mut rule_candidates: Vec<(String, PathBuf, bool)> = Vec::new();
+    if let Some(ref g) = roots.gemini_root {
+        rule_candidates.push(("antigravity".to_string(), g.join("GEMINI.md"), false));
+    }
+    if let Some(ref c) = roots.codex_home {
+        rule_candidates.push(("codex".to_string(), c.join("AGENTS.md"), false));
+    }
+    if let Some(ref cl) = roots.claude_home {
+        rule_candidates.push(("claude".to_string(), cl.join("CLAUDE.md"), false));
+    }
+    let t3_root = effective_t3_root(data_root, roots);
+    rule_candidates.push((
+        "t3".to_string(),
+        t3_root.join("work-platform-rules.md"),
+        true,
+    ));
+    if let Some(ref ch) = roots.cindy_home {
+        rule_candidates.push(("cindy".to_string(), ch.join("AGENTS.md"), false));
+    }
+    if let Some(ref cg) = roots.cindy_global_home {
+        rule_candidates.push(("cindy_global".to_string(), cg.join("AGENTS.md"), false));
+    }
+    for wf in &all_workflows {
+        for (_, proj_dir) in resolve_bound_project_paths(conn, 30, wf) {
+            rule_candidates.push((
+                "project".to_string(),
+                proj_dir
+                    .join(".agent")
+                    .join("rules")
+                    .join("work-platform.md"),
+                true,
+            ));
+        }
+    }
+    let adapters =
+        crate::client_registry::resolve_all_client_adapters(Some(conn), data_root, roots);
+    for ad in &adapters {
+        if let Some(ref rpath) = ad.rule_file_path {
+            rule_candidates.push((
+                ad.id.clone(),
+                rpath.clone(),
+                ad.rule_format == "dedicated_file",
+            ));
+        }
+    }
+
+    let mut seen_paths: HashSet<String> = HashSet::new();
+    let mut writes: Vec<(String, PathBuf, Vec<u8>)> = Vec::new();
+    let mut removals: Vec<(String, PathBuf)> = Vec::new();
+
+    for (cid, path, remove_if_empty) in rule_candidates {
+        let key = normalize_path_key(&strip_verbatim_prefix(&path));
+        if !seen_paths.insert(key) || !is_regular_non_symlink_file(&path) {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let cleaned = remove_managed_block(&raw, ManagedScope::WorkflowRules);
+        if cleaned != raw {
+            if remove_if_empty && cleaned.trim().is_empty() {
+                removals.push((cid, path));
+            } else {
+                writes.push((cid, path, cleaned.into_bytes()));
+            }
+        }
+    }
+
+    let known_slugs: HashSet<String> = all_workflows
+        .iter()
+        .map(|w| w.command_slug.clone())
+        .filter(|s| !s.is_empty() && s != "wf-skill")
+        .collect();
+
+    let mut skill_roots: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(ref g) = roots.gemini_root {
+        skill_roots.push(("antigravity".to_string(), g.join("config").join("skills")));
+    }
+    if let Some(ref c) = roots.codex_home {
+        skill_roots.push(("codex".to_string(), c.join("skills")));
+    }
+    skill_roots.push(("t3".to_string(), t3_root.join("skills")));
+    if let Some(ref ch) = roots.cindy_home {
+        skill_roots.push(("cindy".to_string(), ch.join("skills")));
+    }
+    if let Some(ref cg) = roots.cindy_global_home {
+        skill_roots.push(("cindy_global".to_string(), cg.join("skills")));
+    }
+    for ad in &adapters {
+        if let Some(ref sdir) = ad.skills_dir {
+            skill_roots.push((ad.id.clone(), sdir.clone()));
+        }
+    }
+
+    let mut push_removal = |cid: &str, p: PathBuf| {
+        let key = normalize_path_key(&strip_verbatim_prefix(&p));
+        if seen_paths.insert(key) && is_regular_non_symlink_file(&p) {
+            removals.push((cid.to_string(), p));
+        }
+    };
+
+    for (cid, sroot) in skill_roots {
+        if !sroot.is_dir() {
+            continue;
+        }
+        push_removal(&cid, sroot.join("workflow").join("SKILL.md"));
+        for slug in &known_slugs {
+            push_removal(&cid, sroot.join(slug).join("SKILL.md"));
+        }
+        if let Ok(entries) = std::fs::read_dir(&sroot) {
+            for ent in entries.flatten() {
+                let dpath = ent.path();
+                let Some(dname) = dpath.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !dpath.is_dir() || dname == "wf-skill" || !dname.starts_with("wf-") {
+                    continue;
+                }
+                let smd = dpath.join("SKILL.md");
+                if is_regular_non_symlink_file(&smd)
+                    && file_looks_like_workflow_artifact(
+                        &smd,
+                        &["# Work Flow 专属工作流：", "wf_workflow("],
+                    )
+                {
+                    push_removal(&cid, smd);
+                }
+            }
+        }
+    }
+
+    let mut cmd_roots: Vec<(String, PathBuf)> = Vec::new();
+    if let Some(ref cl) = roots.claude_home {
+        cmd_roots.push(("claude".to_string(), cl.join("commands")));
+    }
+    if let Some(op_dir) = adapters
+        .iter()
+        .find(|a| a.id == "opencode")
+        .and_then(|a| a.skills_dir.as_ref())
+        .and_then(|s| s.parent())
+    {
+        cmd_roots.push(("opencode".to_string(), op_dir.join("commands")));
+    }
+    for (cid, croot) in cmd_roots {
+        if !croot.is_dir() {
+            continue;
+        }
+        push_removal(&cid, croot.join("workflow.md"));
+        for slug in &known_slugs {
+            push_removal(&cid, croot.join(format!("{slug}.md")));
+        }
+        if let Ok(entries) = std::fs::read_dir(&croot) {
+            for ent in entries.flatten() {
+                let fpath = ent.path();
+                let Some(fname) = fpath.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !fname.starts_with("wf-") || fname == "wf-skill.md" || !fname.ends_with(".md") {
+                    continue;
+                }
+                if is_regular_non_symlink_file(&fpath)
+                    && file_looks_like_workflow_artifact(
+                        &fpath,
+                        &["# Work Flow 专属工作流：", "wf_workflow("],
+                    )
+                {
+                    push_removal(&cid, fpath);
+                }
+            }
+        }
+    }
+
+    // Native subagent/workflow artifacts
+    if let Some(ref c) = roots.codex_home {
+        let dir = c.join("agents");
+        if dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if fname.starts_with("wf-")
+                        && fname.ends_with(".toml")
+                        && is_regular_non_symlink_file(&p)
+                        && file_looks_like_workflow_artifact(&p, &["Work Flow 子代理："])
+                    {
+                        push_removal("codex", p);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ref cl) = roots.claude_home {
+        let dir = cl.join("agents");
+        if dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if fname.starts_with("wf-")
+                        && fname.ends_with(".md")
+                        && is_regular_non_symlink_file(&p)
+                        && file_looks_like_workflow_artifact(&p, &["## 工作流协同规则"])
+                    {
+                        push_removal("claude", p);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(ref g) = roots.gemini_root {
+        let dir = g.join("config").join("global_workflows");
+        if dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if fname.starts_with("wf-")
+                        && fname.ends_with(".md")
+                        && is_regular_non_symlink_file(&p)
+                        && file_looks_like_workflow_artifact(&p, &["# Work Flow 专属工作流："])
+                    {
+                        push_removal("antigravity", p);
+                    }
+                }
+            }
+        }
+    }
+    {
+        let dir = t3_root.join("workflows");
+        if dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&dir) {
+                for ent in entries.flatten() {
+                    let p = ent.path();
+                    let Some(fname) = p.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if fname.starts_with("wf-")
+                        && fname.ends_with(".json")
+                        && is_regular_non_symlink_file(&p)
+                        && file_looks_like_workflow_artifact(
+                            &p,
+                            &["\"workflowId\"", "\"executionRules\""],
+                        )
+                    {
+                        push_removal("t3", p);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut backup_id = String::new();
+    let mut backup_specs: Vec<BackupTargetSpec> = Vec::with_capacity(writes.len() + removals.len());
+    for (cid, p, _) in &writes {
+        backup_specs.push(BackupTargetSpec {
+            client: cid.clone(),
+            target_path: p.clone(),
+        });
+    }
+    for (cid, p) in &removals {
+        backup_specs.push(BackupTargetSpec {
+            client: cid.clone(),
+            target_path: p.clone(),
+        });
+    }
+
+    let mut modified_files = Vec::with_capacity(writes.len());
+    let mut removed_files = Vec::with_capacity(removals.len());
+
+    if !backup_specs.is_empty() {
+        backup_id = create_backup_batch(conn, data_root, "workflow_clear_all", &backup_specs)?;
+        let mut applied_count = 0usize;
+        for (_, path, bytes) in &writes {
+            if let Err(err) = atomic_write_bytes(path, bytes) {
+                let _ = rollback_partial_batch(conn, &backup_id, applied_count);
+                return Err(err);
+            }
+            applied_count += 1;
+            modified_files.push(strip_verbatim_prefix(path));
+        }
+        for (_, path) in &removals {
+            if let Err(err) = std::fs::remove_file(path) {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    let _ = rollback_partial_batch(conn, &backup_id, applied_count);
+                    return Err(err.into());
+                }
+            }
+            applied_count += 1;
+            removed_files.push(strip_verbatim_prefix(path));
+        }
+        cleanup_empty_workflow_skill_dirs(&removed_files);
+    }
+
+    crate::db::execute_batch_with_retry(conn, "BEGIN IMMEDIATE;")?;
+    let db_res = (|| -> WpResult<()> {
+        conn.execute("DELETE FROM workflow_sync_batches", [])?;
+        conn.execute("DELETE FROM workflow_project_bindings", [])?;
+        conn.execute("DELETE FROM workflow_subagents", [])?;
+        conn.execute("DELETE FROM workflows", [])?;
+        Ok(())
+    })();
+    match db_res {
+        Ok(()) => {
+            if let Err(err) = conn.execute_batch("COMMIT;") {
+                let _ = conn.execute_batch("ROLLBACK;");
+                return Err(err.into());
+            }
+        }
+        Err(err) => {
+            let _ = conn.execute_batch("ROLLBACK;");
+            return Err(err);
+        }
+    }
+
+    Ok(ClearAllWorkflowsResponse {
+        deleted_workflows,
+        modified_files,
+        removed_files,
+        backup_id,
+    })
 }

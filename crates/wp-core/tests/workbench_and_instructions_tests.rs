@@ -434,6 +434,7 @@ fn live_personal_instructions_preserve_handwritten_agents_md_strip_boilerplate_a
                 ClientSource::T3,
             ],
             strategy: InstructionSyncStrategy::ReplaceUserSection,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(sync_resp.updated.len(), 3);
@@ -474,6 +475,7 @@ fn live_personal_instructions_preserve_handwritten_agents_md_strip_boilerplate_a
             content: Some("补充跨端规范：禁止硬编码密钥。".to_string()),
             target_clients: vec![ClientSource::Antigravity],
             strategy: InstructionSyncStrategy::Append,
+            ..Default::default()
         })
         .unwrap();
     assert!(append_resp.updated[0]
@@ -770,6 +772,13 @@ fn accurate_14d_session_trends_eliminate_fake_today_spikes_and_filter_cindy_by_d
     })
     .unwrap();
     let ga_after = core.global_analytics_enriched(Some(14)).unwrap();
+    assert!(
+        !ga_after
+            .dynamic_client_activity_14d
+            .iter()
+            .any(|c| c.client_id == "cindy" || c.client_id == "cindy_global"),
+        "analytics dynamic_client_activity_14d must exclude legacy cindy by default"
+    );
     let codex_14d = ga_after
         .client_activity_14d
         .iter()

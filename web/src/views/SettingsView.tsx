@@ -58,13 +58,10 @@ function validateGitHubToken(raw: string, tx: (zh: string, en: string) => string
     return tx('请输入 GitHub 个人访问令牌（PAT）', 'Enter a GitHub Personal Access Token');
   }
   if (/\s/.test(tok)) {
-    return tx('令牌不能包含空格或换行', 'Token must not contain whitespace');
+    return tx('令牌格式无效', 'Invalid token format');
   }
   if (tok.length < 20 && !VALID_GH_TOKEN_PREFIX.test(tok)) {
-    return tx(
-      '令牌格式无效，请以 ghp_ 或 github_pat_ 开头',
-      'Invalid token format (expected ghp_ or github_pat_)',
-    );
+    return tx('令牌格式无效', 'Invalid token format');
   }
   return null;
 }
@@ -189,10 +186,7 @@ export function SettingsView({
               if (active) setGhFlow(null);
             }, 900);
           } else if (next.status === 'failed' || next.status === 'expired') {
-            toast.error(
-              next.error ||
-                tx('GitHub 浏览器登录未完成，请重试', 'GitHub browser login did not complete'),
-            );
+            toast.error(next.error || tx('登录未完成', 'Login incomplete'));
           }
         })
         .catch(() => {
@@ -232,10 +226,7 @@ export function SettingsView({
       if (flow.user_code) {
         await navigator.clipboard?.writeText(flow.user_code).catch(() => undefined);
         toast.success(
-          tx(
-            `已复制授权码 ${flow.user_code}，请在浏览器粘贴确认`,
-            `Copied code ${flow.user_code}; confirm in browser`,
-          ),
+          tx(`已复制码 ${flow.user_code}`, `Copied ${flow.user_code}`),
         );
       }
     } catch (err) {
@@ -399,17 +390,9 @@ export function SettingsView({
     <div ref={rootRef} className="space-y-5">
       {/* Compact Header: Connections + Language Toggle */}
       <div className="flex min-h-[40px] flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[#0F172A]">
-            {tx('连接', 'Connections')}
-          </h1>
-          <p className="text-[13px] text-[#64748B]">
-            {tx(
-              '管理 GitHub 仓库关联与远程编译服务器。',
-              'Manage GitHub repository linking and remote build servers.',
-            )}
-          </p>
-        </div>
+        <h1 className="text-[22px] font-semibold leading-tight tracking-[-0.025em] text-[#0F172A]">
+          {tx('连接', 'Connections')}
+        </h1>
 
         <Button
           variant="secondary"
@@ -562,16 +545,8 @@ export function SettingsView({
             className="panel-enter space-y-3 rounded-xl border border-[#BFDBFE] bg-[#F5F9FF] p-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="text-[13px] font-semibold text-[#0F172A]">
-                  {tx('在浏览器粘贴下方授权码并确认', 'Paste this code in your browser to authorize')}
-                </div>
-                <div className="text-[12px] text-[#475569]">
-                  {tx(
-                    '授权完成后将自动绑定账号并匹配本地项目。',
-                    'Work Flow will connect your account and match repositories automatically.',
-                  )}
-                </div>
+              <div className="text-[13px] font-semibold text-[#0F172A]">
+                {tx('粘贴授权码', 'Paste code in browser')}
               </div>
 
               <div className="flex items-center gap-2">
@@ -635,8 +610,8 @@ export function SettingsView({
           <div className="panel-enter space-y-1.5 rounded-xl border border-[#E5E9F0] bg-[#FAFBFD] px-3.5 py-2.5 text-[12.5px]">
             <div className="font-semibold text-[#0F172A] tabular-nums">
               {tx(
-                `新关联 ${ghMatchRes.matched.length} 项 · 已绑定 ${ghMatchRes.already_linked} 项 · 未匹配 ${ghMatchRes.unmatched} 项`,
-                `Linked ${ghMatchRes.matched.length} · Existing ${ghMatchRes.already_linked} · Unmatched ${ghMatchRes.unmatched}`,
+                `新关联 ${ghMatchRes.matched.length} · 已绑 ${ghMatchRes.already_linked}`,
+                `Linked ${ghMatchRes.matched.length} · Bound ${ghMatchRes.already_linked}`,
               )}
             </div>
             {ghMatchRes.matched.length > 0 && (

@@ -237,6 +237,8 @@ pub struct WfSkillOutput {
     pub reason: String,
     #[serde(default)]
     pub matches: Vec<WfSkillMatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

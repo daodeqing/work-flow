@@ -413,6 +413,51 @@ pub struct SimulateSkillTriggerResponse {
     pub ambiguity_warning: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WfSkillClientStatusDto {
+    pub client_id: String,
+    pub name: String,
+    pub detected: bool,
+    pub command_installed: bool,
+    pub mcp_registered: bool,
+    #[serde(default)]
+    pub command_paths: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_config_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WfSkillRouterStatusResponse {
+    pub decisions_configured: bool,
+    pub decisions_model: String,
+    #[serde(default)]
+    pub clients: Vec<WfSkillClientStatusDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct SyncWfSkillRouterRequest {
+    #[serde(default)]
+    pub client_ids: Vec<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub command_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SyncWfSkillRouterResponse {
+    pub dry_run: bool,
+    #[serde(default)]
+    pub backup_id: String,
+    #[serde(default)]
+    pub synced_clients: Vec<String>,
+    #[serde(default)]
+    pub applied_files: Vec<String>,
+    pub status: WfSkillRouterStatusResponse,
 }
 
 // ---------------------------------------------------------------------------

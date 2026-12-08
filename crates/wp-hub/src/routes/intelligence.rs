@@ -365,6 +365,7 @@ pub async fn simulate_skill_trigger(
         .await?;
 
     let (dec_url, dec_model, dec_key_opt) = dec_cfg;
+    let mut fallback_error: Option<String> = None;
     if let Some(ref api_key) = dec_key_opt {
         let candidate_tuples: Vec<(String, String, String)> = candidates
             .iter()
@@ -383,62 +384,69 @@ pub async fn simulate_skill_trigger(
         if let Some(rec) = rec_opt {
             crate::decisions_client::record_usage(&state, rec).await;
         }
-        if let Ok(ranked) = ranked_res {
-            let cand_map: std::collections::HashMap<String, _> = candidates
-                .into_iter()
-                .map(|c| (c.slug.clone(), c))
-                .collect();
-            let mut matches = Vec::new();
-            for (slug, prob, _conf) in ranked.into_iter().take(8) {
-                if prob < 0.25 {
-                    continue;
+        match ranked_res {
+            Ok(ranked) => {
+                let cand_map: std::collections::HashMap<String, _> = candidates
+                    .into_iter()
+                    .map(|c| (c.slug.clone(), c))
+                    .collect();
+                let mut matches = Vec::new();
+                for (slug, prob, _conf) in ranked.into_iter().take(8) {
+                    if prob < 0.25 {
+                        continue;
+                    }
+                    let Some(c) = cand_map.get(&slug) else {
+                        continue;
+                    };
+                    let confidence = if prob >= 0.65 {
+                        "high"
+                    } else if prob >= 0.35 {
+                        "medium"
+                    } else {
+                        "low"
+                    };
+                    let installed_on_client = req
+                        .client
+                        .map(|cl| c.installed_clients.contains(&cl))
+                        .unwrap_or(true);
+                    matches.push(SkillTriggerMatchDto {
+                        slug: c.slug.clone(),
+                        name: c.name.clone(),
+                        score: (prob * 100.0).round() / 100.0,
+                        confidence: confidence.to_string(),
+                        matched_terms: vec!["semantic".to_string()],
+                        installed_on_client,
+                    });
                 }
-                let Some(c) = cand_map.get(&slug) else {
-                    continue;
-                };
-                let confidence = if prob >= 0.65 {
-                    "high"
-                } else if prob >= 0.35 {
-                    "medium"
+                let ambiguity_warning = if matches.len() >= 2
+                    && matches[0].score >= 0.35
+                    && (matches[0].score - matches[1].score).abs() <= 0.10
+                {
+                    Some(format!(
+                        "Close semantic scores between '{}' and '{}'; consider tightening trigger descriptions.",
+                        matches[0].slug, matches[1].slug
+                    ))
                 } else {
-                    "low"
+                    None
                 };
-                let installed_on_client = req
-                    .client
-                    .map(|cl| c.installed_clients.contains(&cl))
-                    .unwrap_or(true);
-                matches.push(SkillTriggerMatchDto {
-                    slug: c.slug.clone(),
-                    name: c.name.clone(),
-                    score: (prob * 100.0).round() / 100.0,
-                    confidence: confidence.to_string(),
-                    matched_terms: vec!["semantic".to_string()],
-                    installed_on_client,
-                });
+                return Ok(Json(SimulateSkillTriggerResponse {
+                    prompt: prompt_trimmed,
+                    matches,
+                    ambiguity_warning,
+                    engine: Some("gemini-decisions".to_string()),
+                    fallback_error: None,
+                }));
             }
-            let ambiguity_warning = if matches.len() >= 2
-                && matches[0].score >= 0.35
-                && (matches[0].score - matches[1].score).abs() <= 0.10
-            {
-                Some(format!(
-                    "Close semantic scores between '{}' and '{}'; consider tightening trigger descriptions.",
-                    matches[0].slug, matches[1].slug
-                ))
-            } else {
-                None
-            };
-            return Ok(Json(SimulateSkillTriggerResponse {
-                prompt: prompt_trimmed,
-                matches,
-                ambiguity_warning,
-                engine: Some("gemini-decisions".to_string()),
-            }));
+            Err(err) => {
+                fallback_error = Some(err);
+            }
         }
     }
 
-    let resp = state
+    let mut resp = state
         .run_core(move |core| core.simulate_skill_trigger(req))
         .await?;
+    resp.fallback_error = fallback_error;
     Ok(Json(resp))
 }
 

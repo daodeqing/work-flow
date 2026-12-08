@@ -50,6 +50,7 @@ import type {
   ProjectHoverTagDto,
   ProjectStatus,
 } from '../types/api';
+import { formatShortPath } from '../utils/path';
 import {
   buildProjectDisambiguationMap,
   sortProjects,
@@ -329,7 +330,7 @@ export function OverviewView({
         await navigator.clipboard?.writeText(pathText).catch(() => undefined);
         toast.info(tx('已复制目录路径', 'Copied folder path'));
       } else {
-        toast.error(tx('该项目未记录本地路径', 'No local path recorded'));
+        toast.error(tx('无本地路径', 'No local path'));
       }
     },
     [tx],
@@ -360,8 +361,8 @@ export function OverviewView({
         closeInspector();
         toast.success(
           tx(
-            `已移除项目追踪「${project.name}」（未删除本地或 GitHub 文件）`,
-            `Untracked "${project.name}" (local and GitHub files untouched)`,
+            `已移除「${project.name}」（不删本地文件）`,
+            `Untracked "${project.name}" (local files untouched)`,
           ),
         );
       } catch (err) {
@@ -446,13 +447,7 @@ export function OverviewView({
             <FolderOpen size={28} />
           </span>
           <div className="wf-overview__onboard-copy">
-            <h2>{tx('把本地项目接入协作总览图', 'Connect your workspace')}</h2>
-            <p>
-              {tx(
-                '扫描本机 AI 编程客户端中的项目，或先连接 GitHub 仓库。',
-                'Discover local projects from your AI coding clients or connect GitHub.',
-              )}
-            </p>
+            <h2>{tx('暂无项目', 'No projects')}</h2>
             <div className="wf-overview__clients">
               <ClientSourceBadge source="antigravity" />
               <ClientSourceBadge source="codex" />
@@ -686,7 +681,7 @@ function QuickInspectorDrawer({
             )}
             {project?.local_path ? (
               <p className="mt-1 truncate font-mono text-[11.5px] text-[#64748B]" title={project.local_path}>
-                {project.local_path}
+                {formatShortPath(project.local_path)}
               </p>
             ) : project?.github_repo ? (
               <p className="mt-1 truncate font-mono text-[11.5px] text-[#64748B]" title={project.github_repo}>
@@ -734,7 +729,7 @@ function QuickInspectorDrawer({
                     disabled={isRemoteOnly}
                     title={
                       isRemoteOnly
-                        ? tx('该项目为远程追踪，尚未克隆到本地', 'Remote-only project (not cloned locally)')
+                        ? tx('未克隆', 'Not cloned')
                         : undefined
                     }
                     leadingIcon={<FolderOpen size={15} />}
@@ -866,8 +861,8 @@ function QuickInspectorDrawer({
                   <div className="rounded-xl border border-[#FECDD3] bg-[#FFF1F2] p-3 space-y-2">
                     <p className="text-[12px] text-[#9F1239]">
                       {tx(
-                        `确认从 Work Flow 移除「${project.name}」的追踪记录吗？不会删除本地代码或 GitHub 仓库。`,
-                        `Remove "${project.name}" from Work Flow? Local files and GitHub repositories are never deleted.`,
+                        `移除「${project.name}」追踪？（不删本地与 GitHub 文件）`,
+                        `Remove "${project.name}" tracking? (local & GitHub files untouched)`,
                       )}
                     </p>
                     <div className="flex items-center gap-2">
@@ -1005,7 +1000,7 @@ function QuickInspectorDrawer({
               {attentionList.length === 0 ? (
                 <div className="space-y-3">
                   <p className="text-[13px] text-[#475569]">
-                    {tx('当前没有停滞或未关闭 Issue 项目，所有项目推进顺畅。', 'No stalled or open-issue projects right now.')}
+                    {tx('无异常', 'No alerts')}
                   </p>
                   <Button
                     variant="secondary"

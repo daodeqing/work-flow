@@ -369,3 +369,14 @@ pub struct DispatchWorkflowSubagentResponse {
     pub output: String,
     pub duration_ms: u64,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ClearAllWorkflowsResponse {
+    pub deleted_workflows: usize,
+    #[serde(default)]
+    pub modified_files: Vec<String>,
+    #[serde(default)]
+    pub removed_files: Vec<String>,
+    #[serde(default)]
+    pub backup_id: String,
+}

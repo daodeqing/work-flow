@@ -829,5 +829,6 @@ pub fn rank_skill_candidates_local(
         matches,
         ambiguity_warning,
         engine: Some("local".to_string()),
+        fallback_error: None,
     }
 }

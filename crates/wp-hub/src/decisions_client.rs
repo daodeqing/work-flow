@@ -17,8 +17,8 @@ use wp_core::dto::relay::{DecisionsCallRecordInput, TestDecisionsResponse};
 
 use crate::state::AppState;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
-const REQUEST_TIMEOUT: Duration = Duration::from_secs(4);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_SKILL_BATCH: usize = 100;
 const MAX_CHOICE_OPTIONS: usize = 250;
@@ -62,7 +62,7 @@ struct UsageMetadataRaw {
 
 #[derive(Debug, Deserialize, Default)]
 struct OpenAiUsageRaw {
-    #[serde(default)]
+    #[serde(default, alias = "total_input_tokens")]
     prompt_tokens: u64,
     #[serde(default)]
     total_tokens: u64,
@@ -782,5 +782,14 @@ mod tests {
         assert_eq!(parsed.limit, Some(1000));
         assert_eq!(parsed.remaining, Some(942));
         assert_eq!(parsed.reset.as_deref(), Some("45"));
+    }
+
+    #[test]
+    fn openai_usage_deserializes_total_input_tokens_alias() {
+        let raw = r#"{"answers":{},"usage":{"total_input_tokens":123,"total_tokens":123}}"#;
+        let parsed: DecisionsApiResponse = serde_json::from_str(raw).unwrap();
+        let usage = parsed.usage.unwrap();
+        assert_eq!(usage.prompt_tokens, 123);
+        assert_eq!(usage.total_tokens, 123);
     }
 }

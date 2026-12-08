@@ -235,7 +235,7 @@ function QuickIdeaDialog({
                       void submitIdea();
                     }
                   }}
-                  placeholder={tx('写下你的灵感… (Ctrl+Enter 保存)', 'Write your idea... (Ctrl+Enter to save)')}
+                  placeholder={tx('记灵感…', 'Capture idea…')}
                   className={fieldClass('content', 'wf-input')}
                 />
               )}
@@ -252,9 +252,9 @@ function QuickIdeaDialog({
                     className="wf-input"
                   >
                     <option value={IDEA_PROJECT_AUTO}>
-                      {tx('✨ 让 Decisions 判断', '✨ Auto (Decisions)')}
+                      {tx('✨ 自动匹配', '✨ Auto-match')}
                     </option>
-                    <option value="">{tx('通用（暂不绑定项目）', 'General (Unlinked)')}</option>
+                    <option value="">{tx('通用', 'General')}</option>
                     {projects.map((p) => (
                       <option key={p.id} value={p.id}>
                         {p.name}

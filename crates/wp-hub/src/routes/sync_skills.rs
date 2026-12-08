@@ -2,6 +2,10 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::Json;
 use wp_core::dto::common::{ClientSource, HubEvent};
+use wp_core::dto::intelligence::{
+    SyncWfSkillRouterRequest, SyncWfSkillRouterResponse, WfSkillRouterStatusResponse,
+};
+use wp_core::dto::mcp::{WfSkillInput, WfSkillOutput};
 use wp_core::dto::sync::{
     CreatePromptPresetRequest, DiscoverSkillsRequest, DiscoverSkillsResponse, GlobalRulesDto,
     ImportSkillsRequest, ImportSkillsResponse, McpActionResponse, McpRegisterRequest,
@@ -10,14 +14,14 @@ use wp_core::dto::sync::{
     UpdatePromptPresetRequest,
 };
 use wp_core::dto::workbench::{
-    BatchDeleteSkillsRequest, BatchDeleteSkillsResponse, ClientInstructionDto,
-    DeleteProjectAgentFileRequest, DeleteProjectAgentFileResponse, DeleteWorkbenchSkillQuery,
-    InstructionsOverviewResponse, ManagedSkillDetailDto, ProjectAgentFileDto,
-    ProjectAgentsOverviewResponse, RestoreSkillBackupRequest, RestoreSkillBackupResponse,
-    SkillBackupDiffResponse, SkillBackupItemDto, SkillWorkbenchDetailQuery,
-    SkillWorkbenchListQuery, SkillWorkbenchListResponse, SkillWorkbenchMutationResponse,
-    SyncInstructionsRequest, SyncInstructionsResponse, SyncWorkbenchSkillRequest,
-    UpdateClientInstructionRequest, UpdateProjectAgentFileRequest, UpsertWorkbenchSkillRequest,
+    BatchDeleteSkillsRequest, BatchDeleteSkillsResponse, DeleteProjectAgentFileRequest,
+    DeleteProjectAgentFileResponse, DeleteWorkbenchSkillQuery, InstructionsOverviewResponse,
+    ManagedSkillDetailDto, ProjectAgentFileDto, ProjectAgentsOverviewResponse,
+    RestoreSkillBackupRequest, RestoreSkillBackupResponse, SkillBackupDiffResponse,
+    SkillBackupItemDto, SkillWorkbenchDetailQuery, SkillWorkbenchListQuery,
+    SkillWorkbenchListResponse, SkillWorkbenchMutationResponse, SyncInstructionsRequest,
+    SyncInstructionsResponse, SyncWorkbenchSkillRequest, UpdateClientInstructionRequest,
+    UpdateProjectAgentFileRequest, UpsertWorkbenchSkillRequest,
 };
 
 #[derive(Debug, Clone, serde::Deserialize, Default)]
@@ -162,16 +166,28 @@ pub async fn update_instruction(
     State(state): State<AppState>,
     Path(client_raw): Path<String>,
     AppJson(req): AppJson<UpdateClientInstructionRequest>,
-) -> Result<Json<ClientInstructionDto>, ApiError> {
-    let client = parse_instruction_client_param(&client_raw)?;
+) -> Result<Json<serde_json::Value>, ApiError> {
+    if let Ok(client) = parse_instruction_client_param(&client_raw) {
+        let dto = state
+            .run_core(move |core| core.update_client_instruction(client, req))
+            .await?;
+        state.emit_event(HubEvent::SyncCompleted {
+            synced_targets: vec![dto.file_path.clone()],
+            drift_count: 0,
+        });
+        let val = serde_json::to_value(dto).map_err(|e| ApiError::internal(e.to_string()))?;
+        return Ok(Json(val));
+    }
+    let cid = client_raw.trim().to_string();
     let dto = state
-        .run_core(move |core| core.update_client_instruction(client, req))
+        .run_core(move |core| core.update_extra_client_instruction(&cid, req))
         .await?;
     state.emit_event(HubEvent::SyncCompleted {
         synced_targets: vec![dto.file_path.clone()],
         drift_count: 0,
     });
-    Ok(Json(dto))
+    let val = serde_json::to_value(dto).map_err(|e| ApiError::internal(e.to_string()))?;
+    Ok(Json(val))
 }
 
 pub async fn sync_instructions(
@@ -181,7 +197,9 @@ pub async fn sync_instructions(
     let resp = state
         .run_core(move |core| core.sync_client_instructions(req))
         .await?;
-    let synced_targets = resp.updated.iter().map(|u| u.file_path.clone()).collect();
+    let mut synced_targets: Vec<String> =
+        resp.updated.iter().map(|u| u.file_path.clone()).collect();
+    synced_targets.extend(resp.extra_updated.iter().map(|u| u.file_path.clone()));
     state.emit_event(HubEvent::SyncCompleted {
         synced_targets,
         drift_count: 0,
@@ -438,5 +456,38 @@ pub async fn execute_skill_install(
         synced_targets: resp.written_paths.clone(),
         drift_count: 0,
     });
+    Ok(Json(resp))
+}
+
+pub async fn route_skill(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<WfSkillInput>,
+) -> Result<Json<WfSkillOutput>, ApiError> {
+    let out = super::mcp_http::exec_wf_skill(&state, req).await?;
+    Ok(Json(out))
+}
+
+pub async fn get_skill_router_status(
+    State(state): State<AppState>,
+) -> Result<Json<WfSkillRouterStatusResponse>, ApiError> {
+    let resp = state
+        .run_core(|core| core.get_wf_skill_router_status())
+        .await?;
+    Ok(Json(resp))
+}
+
+pub async fn sync_skill_router(
+    State(state): State<AppState>,
+    OptionalJson(req): OptionalJson<SyncWfSkillRouterRequest>,
+) -> Result<Json<SyncWfSkillRouterResponse>, ApiError> {
+    let resp = state
+        .run_core(move |core| core.sync_wf_skill_router(req))
+        .await?;
+    if !resp.dry_run && !resp.applied_files.is_empty() {
+        state.emit_event(HubEvent::SyncCompleted {
+            synced_targets: resp.applied_files.clone(),
+            drift_count: 0,
+        });
+    }
     Ok(Json(resp))
 }

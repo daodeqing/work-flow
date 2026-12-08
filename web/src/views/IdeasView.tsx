@@ -28,7 +28,6 @@ import { ApiClientError, hubApi } from '../api/client';
 import { IdeaStatusBadge } from '../components/StatusBadge';
 import { Button, IconButton, MorphButton } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
-import { FormField } from '../components/ui/FormField';
 import { ViewSkeleton } from '../components/ui/Skeleton';
 import { useCardStagger } from '../components/ui/motion';
 import { useFieldShake } from '../hooks/useFieldShake';
@@ -109,6 +108,7 @@ export function IdeasView({
   const [draftSaved, setDraftSaved] = useState(() => Boolean(draftOnMount?.content));
   const [addStatus, setAddStatus] = useState<'idle' | 'loading' | 'success'>('idle');
   const [reclassifyingIds, setReclassifyingIds] = useState<Set<string>>(() => new Set());
+  const [incubatingIds, setIncubatingIds] = useState<Set<string>>(() => new Set());
 
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -302,9 +302,7 @@ export function IdeasView({
 
   const pillProjects = useMemo(() => {
     const withIdeas = projects.filter((p) => (projectPillCounts.byProject.get(p.id) ?? 0) > 0);
-    const others = projects.filter((p) => (projectPillCounts.byProject.get(p.id) ?? 0) === 0);
-    const combined = [...withIdeas, ...others.slice(0, Math.max(0, 6 - withIdeas.length))];
-    return combined.sort(
+    return withIdeas.sort(
       (a, b) =>
         (projectPillCounts.byProject.get(b.id) ?? 0) -
         (projectPillCounts.byProject.get(a.id) ?? 0),
@@ -379,7 +377,7 @@ export function IdeasView({
     if (addStatus === 'loading') return;
     const trimmed = content.trim();
     if (!trimmed) {
-      const msg = tx('请先写下你的灵感内容', 'Please enter your idea');
+      const msg = tx('请输入内容', 'Enter content');
       triggerError('content', msg);
       captureInputRef.current?.focus();
       return;
@@ -521,6 +519,35 @@ export function IdeasView({
     }
   };
 
+  const handleIncubate = async (idea: IdeaDto) => {
+    if (idea.id.startsWith('temp-') || incubatingIds.has(idea.id)) return;
+    setIncubatingIds((prev) => {
+      const next = new Set(prev);
+      next.add(idea.id);
+      return next;
+    });
+    try {
+      const res = await hubApi.incubateIdea(idea.id, {});
+      if (!mountedRef.current) return;
+      updateIdeasState((prev) =>
+        prev.map((item) => (item.id === idea.id ? res.idea : item)),
+      );
+      toast.success(tx(`已孵化「${res.project.name}」`, `Incubated "${res.project.name}"`));
+      onRefreshProjects();
+    } catch (err) {
+      if (!mountedRef.current) return;
+      toast.error(err instanceof Error ? err.message : tx('孵化失败', 'Incubation failed'));
+    } finally {
+      if (mountedRef.current) {
+        setIncubatingIds((prev) => {
+          const next = new Set(prev);
+          next.delete(idea.id);
+          return next;
+        });
+      }
+    }
+  };
+
   // Optimistic project rebind (or Decisions auto-classification) with rollback on error
   const handleRebindProject = async (idea: IdeaDto, nextProjectId: string) => {
     if (idea.id.startsWith('temp-')) return;
@@ -541,10 +568,10 @@ export function IdeasView({
         toast.success(
           updated.project_name
             ? tx(
-                `Decisions 已归类到「${updated.project_name}」`,
-                `Decisions matched "${updated.project_name}"`,
+                `已归类「${updated.project_name}」`,
+                `Matched "${updated.project_name}"`,
               )
-            : tx('Decisions 未找到高置信度项目，保持通用', 'No high-confidence match; kept as General'),
+            : tx('未匹配，保持通用', 'No match; kept General'),
         );
         onRefreshProjects();
       } catch (err) {
@@ -722,29 +749,32 @@ export function IdeasView({
         </div>
       </div>
 
-      {/* Local-first quick capture composer */}
+      {/* Compact single-row quick capture composer */}
       <form
         noValidate
         data-testid="ideas-quick-capture"
         onSubmit={handleCreate}
-        className="surface-card space-y-3 rounded-2xl p-4 sm:p-5"
+        className="surface-card rounded-2xl p-3 sm:px-4"
       >
-        <FormField label={tx('灵感内容', 'Idea')} error={errorMessage('content')}>
-          {(attrs) => (
+        <div className="flex flex-wrap items-start gap-2.5">
+          <div className="min-w-[220px] flex-1">
             <textarea
-              {...attrs}
               ref={captureInputRef}
+              id="idea-content-input"
               data-testid="idea-content-input"
-              rows={2}
+              aria-label={tx('灵感', 'Idea')}
+              rows={1}
               value={content}
               onChange={(e) => {
                 setContent(e.target.value);
                 clearError('content');
+                e.currentTarget.style.height = 'auto';
+                e.currentTarget.style.height = `${Math.min(160, e.currentTarget.scrollHeight)}px`;
               }}
               onKeyDown={(e) => {
                 if (
-                  (e.ctrlKey || e.metaKey) &&
                   e.key === 'Enter' &&
+                  (!e.shiftKey || e.ctrlKey || e.metaKey) &&
                   addStatus !== 'loading' &&
                   !e.nativeEvent.isComposing
                 ) {
@@ -752,191 +782,187 @@ export function IdeasView({
                   e.currentTarget.form?.requestSubmit();
                 }
               }}
-              placeholder={tx(
-                '写下你的灵感… (Ctrl+Enter 提交，按 / 快速搜索)',
-                'Write your idea... (Ctrl+Enter to add, / to search)',
-              )}
-              className={fieldClass('content', 'wf-input')}
+              placeholder={tx('记灵感…', 'Add idea…')}
+              className={fieldClass('content', 'wf-input resize-none overflow-y-auto')}
             />
-          )}
-        </FormField>
+            {errorMessage('content') && (
+              <p className="mt-1 text-[12px] text-[#BE123C]">{errorMessage('content')}</p>
+            )}
+          </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
-            <div className="wf-field-icon w-full sm:max-w-xs">
-              <FolderKanban />
-              <select
-                data-testid="idea-project-select"
-                aria-label={tx('关联项目', 'Project')}
-                value={selectedProjectId}
-                onChange={(e) => setSelectedProjectId(e.target.value)}
-                className="wf-input"
-              >
-                <option value={IDEA_PROJECT_AUTO}>
-                  {tx('✨ 让 Decisions 判断', '✨ Auto (Decisions)')}
+          <div className="wf-field-icon w-44 sm:w-48">
+            <FolderKanban />
+            <select
+              data-testid="idea-project-select"
+              aria-label={tx('关联项目', 'Project')}
+              value={selectedProjectId}
+              onChange={(e) => setSelectedProjectId(e.target.value)}
+              className="wf-input"
+            >
+              <option value={IDEA_PROJECT_AUTO}>
+                {tx('✨ 自动匹配', '✨ Auto match')}
+              </option>
+              <option value="">{tx('通用', 'General')}</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
                 </option>
-                <option value="">{tx('通用（不绑定具体项目）', 'General (Unlinked)')}</option>
-                {projects.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-            {draftSaved && (
-              <span
-                data-testid="idea-draft-saved-badge"
-                className="rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[11.5px] font-medium text-[#64748B]"
-              >
-                {tx('草稿已保存', 'Draft saved')}
-              </span>
-            )}
+              ))}
+            </select>
           </div>
 
-          <div className="flex items-center gap-2">
-            {(content.length > 0 || selectedProjectId !== IDEA_PROJECT_AUTO) && (
-              <Button
-                type="button"
-                data-testid="idea-clear-draft-btn"
-                variant="ghost"
-                size="sm"
-                onClick={handleClearDraft}
-              >
-                {tx('清空', 'Clear')}
-              </Button>
-            )}
-            <MorphButton
-              type="submit"
-              data-testid="idea-submit-btn"
-              variant="primary"
-              size="md"
-              status={addStatus}
-              disabled={addStatus === 'loading'}
-              idleLabel={tx('记灵感', 'Add Idea')}
-              loadingLabel={tx('保存中…', 'Saving...')}
-              successLabel={tx('已记录', 'Saved')}
-              idleIcon={<Plus className="h-3.5 w-3.5" />}
-            />
-          </div>
+          {draftSaved && (
+            <span
+              data-testid="idea-draft-saved-badge"
+              className="self-center rounded-full border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-medium text-[#64748B]"
+            >
+              {tx('草稿', 'Draft')}
+            </span>
+          )}
+
+          {(content.length > 0 || selectedProjectId !== IDEA_PROJECT_AUTO) && (
+            <Button
+              type="button"
+              data-testid="idea-clear-draft-btn"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                handleClearDraft();
+                if (captureInputRef.current) captureInputRef.current.style.height = 'auto';
+              }}
+            >
+              {tx('清空', 'Clear')}
+            </Button>
+          )}
+          <MorphButton
+            type="submit"
+            data-testid="idea-submit-btn"
+            variant="primary"
+            size="md"
+            status={addStatus}
+            disabled={addStatus === 'loading'}
+            idleLabel={tx('记灵感', 'Add')}
+            loadingLabel={tx('保存中…', 'Saving...')}
+            successLabel={tx('已记录', 'Saved')}
+            idleIcon={<Plus className="h-3.5 w-3.5" />}
+          />
         </div>
       </form>
 
-      {/* Project Filter Pills */}
-      <div
-        data-testid="idea-project-filter"
-        role="group"
-        aria-label={tx('按项目筛选', 'Filter by project')}
-        className="flex flex-wrap items-center gap-2"
-      >
-        <Button
-          variant="secondary"
-          size="xs"
-          leadingIcon={<Sparkles />}
-          aria-pressed={projectFilter === 'all'}
-          onClick={() => setProjectFilter('all')}
-        >
-          <span>{tx('全部', 'All')}</span>
-          <span className="tabular-nums">{ideas.length}</span>
-        </Button>
-
-        <Button
-          variant="secondary"
-          size="xs"
-          leadingIcon={<Lightbulb />}
-          aria-pressed={projectFilter === 'general'}
-          title={tx('暂未关联具体项目的通用灵感', 'Ideas not yet linked to a specific project')}
-          onClick={() => setProjectFilter('general')}
-        >
-          <span>{tx('通用', 'General')}</span>
-          <span className="tabular-nums">{projectPillCounts.generalCount}</span>
-        </Button>
-
-        {pillProjects.slice(0, 8).map((p) => {
-          const count = projectPillCounts.byProject.get(p.id) ?? 0;
-          const active = projectFilter === p.id;
-          return (
-            <Button
-              key={p.id}
-              variant="secondary"
-              size="xs"
-              title={p.name}
-              aria-pressed={active}
-              onClick={() => setProjectFilter(active ? 'all' : p.id)}
-            >
-              <span className="max-w-[130px] truncate">{p.name}</span>
-              <span className="tabular-nums">{count}</span>
-            </Button>
-          );
-        })}
-      </div>
-
-      {/* Search & Status Filter */}
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="flex min-w-0 w-full items-center gap-1.5 sm:max-w-xs">
-          <div className="wf-field-icon min-w-0 flex-1">
-            <Search />
-            <input
-              ref={searchInputRef}
-              type="text"
-              role="searchbox"
-              data-testid="idea-search-input"
-              aria-label={tx('搜索灵感', 'Search ideas')}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={tx('搜索灵感… (按 / 聚焦)', 'Search ideas... (press /)')}
-              className="wf-input"
-            />
-          </div>
-          {search && (
-            <IconButton
-              label={tx('清除搜索', 'Clear search')}
-              icon={<X />}
-              size="md"
-              variant="secondary"
-              onClick={() => {
-                setSearch('');
-                searchInputRef.current?.focus();
-              }}
-            />
-          )}
-        </div>
+      {/* Merged Project Pills + Search + Status Filter */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div
+          data-testid="idea-project-filter"
           role="group"
-          aria-label={tx('状态筛选', 'Status filter')}
-          className="flex flex-wrap items-center gap-1 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+          aria-label={tx('按项目筛选', 'Filter by project')}
+          className="flex flex-wrap items-center gap-1.5"
         >
-          {filterKeys.map((key) => (
+          <Button
+            variant="secondary"
+            size="xs"
+            leadingIcon={<Sparkles />}
+            aria-pressed={projectFilter === 'all'}
+            onClick={() => setProjectFilter('all')}
+          >
+            <span>{tx('全部', 'All')}</span>
+            <span className="tabular-nums">{ideas.length}</span>
+          </Button>
+
+          {(projectPillCounts.generalCount > 0 || projectFilter === 'general') && (
             <Button
-              key={key}
+              variant="secondary"
               size="xs"
-              variant="ghost"
-              aria-pressed={statusFilter === key}
-              onClick={() => setStatusFilter(key)}
+              leadingIcon={<Lightbulb />}
+              aria-pressed={projectFilter === 'general'}
+              title={tx('通用', 'General')}
+              onClick={() => setProjectFilter('general')}
             >
-              {key === 'all' ? tx('全部', 'All') : ideaStatusLabel(key)}
+              <span>{tx('通用', 'General')}</span>
+              <span className="tabular-nums">{projectPillCounts.generalCount}</span>
             </Button>
-          ))}
+          )}
+
+          {pillProjects.slice(0, 8).map((p) => {
+            const count = projectPillCounts.byProject.get(p.id) ?? 0;
+            const active = projectFilter === p.id;
+            return (
+              <Button
+                key={p.id}
+                variant="secondary"
+                size="xs"
+                title={p.name}
+                aria-pressed={active}
+                onClick={() => setProjectFilter(active ? 'all' : p.id)}
+              >
+                <span className="max-w-[130px] truncate">{p.name}</span>
+                <span className="tabular-nums">{count}</span>
+              </Button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 w-44 sm:w-52 items-center gap-1">
+            <div className="wf-field-icon min-w-0 flex-1">
+              <Search />
+              <input
+                ref={searchInputRef}
+                type="text"
+                role="searchbox"
+                data-testid="idea-search-input"
+                aria-label={tx('搜索', 'Search')}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={tx('搜索…', 'Search…')}
+                className="wf-input"
+              />
+            </div>
+            {search && (
+              <IconButton
+                label={tx('清除', 'Clear')}
+                icon={<X />}
+                size="md"
+                variant="secondary"
+                onClick={() => {
+                  setSearch('');
+                  searchInputRef.current?.focus();
+                }}
+              />
+            )}
+          </div>
+          <div
+            role="group"
+            aria-label={tx('状态筛选', 'Status filter')}
+            className="flex flex-wrap items-center gap-1 rounded-xl border border-[#E3E8F0] bg-[#F1F4F9] p-1"
+          >
+            {filterKeys.map((key) => (
+              <Button
+                key={key}
+                size="xs"
+                variant="ghost"
+                aria-pressed={statusFilter === key}
+                onClick={() => setStatusFilter(key)}
+              >
+                {key === 'all' ? tx('全部', 'All') : ideaStatusLabel(key)}
+              </Button>
+            ))}
+          </div>
         </div>
       </div>
 
       {/* Idea List */}
       <div ref={listRef} className="grid grid-cols-1 items-start gap-3 2xl:grid-cols-2">
         {filtered.length === 0 ? (
-          <div className="surface-card col-span-full flex flex-col items-center rounded-2xl pb-5">
+          <div className="surface-card col-span-full flex flex-col items-center rounded-2xl py-4">
             <EmptyState
               icon={<Lightbulb size={18} />}
               title={
                 ideas.length
-                  ? tx('暂无匹配的灵感', 'No matching ideas')
-                  : tx('还没有灵感', 'No ideas yet')
-              }
-              description={
-                ideas.length
-                  ? tx('试试其他关键词或重置筛选条件。', 'Try another keyword or reset filters.')
-                  : tx('在上方写下第一条灵感，支持草稿自动保存。', 'Capture your first idea above with automatic draft saving.')
+                  ? tx('无匹配', 'No matches')
+                  : tx('暂无灵感', 'No ideas')
               }
             />
-            {hasActiveFilter ? (
+            {hasActiveFilter && (
               <Button
                 variant="secondary"
                 size="sm"
@@ -946,16 +972,7 @@ export function IdeasView({
                   setProjectFilter('all');
                 }}
               >
-                {tx('重置筛选', 'Reset Filters')}
-              </Button>
-            ) : (
-              <Button
-                variant="primary"
-                size="sm"
-                leadingIcon={<Plus className="h-3.5 w-3.5" />}
-                onClick={() => captureInputRef.current?.focus()}
-              >
-                {tx('记灵感', 'Add Idea')}
+                {tx('重置', 'Reset')}
               </Button>
             )}
           </div>
@@ -1000,20 +1017,16 @@ export function IdeasView({
                         </span>
                       </h2>
 
-                      {linkedName ? (
+                      {linkedName && (
                         <span
                           title={linkedName}
                           className="inline-flex max-w-[160px] items-center gap-1 truncate rounded-full border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-0.5 text-[12px] font-semibold text-[#1D4ED8]"
                         >
                           {linkedName}
                         </span>
-                      ) : (
-                        <span className="inline-flex items-center rounded-full border border-[#E3E8F0] bg-[#F8FAFC] px-2.5 py-0.5 text-[12px] font-medium text-[#475569]">
-                          {tx('通用', 'General')}
-                        </span>
                       )}
 
-                      <IdeaStatusBadge status={idea.status} />
+                      {idea.status !== 'inbox' && <IdeaStatusBadge status={idea.status} />}
                     </div>
 
                     {showBody &&
@@ -1132,20 +1145,34 @@ export function IdeasView({
                       disabled={isTemp || reclassifyingIds.has(idea.id)}
                       value={idea.project_id ?? ''}
                       onChange={(e) => void handleRebindProject(idea, e.target.value)}
-                      className="wf-input w-full sm:w-44"
+                      className="wf-input w-full sm:w-40"
                     >
                       <option value={IDEA_PROJECT_AUTO}>
                         {reclassifyingIds.has(idea.id)
-                          ? tx('✨ Decisions 判别中…', '✨ Matching…')
-                          : tx('✨ 让 Decisions 判断', '✨ Auto (Decisions)')}
+                          ? tx('✨ 匹配中…', '✨ Matching…')
+                          : tx('✨ 自动匹配', '✨ Auto match')}
                       </option>
-                      <option value="">{tx('通用（不绑定）', 'General (Unlinked)')}</option>
+                      <option value="">{tx('通用', 'General')}</option>
                       {projects.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
                         </option>
                       ))}
                     </select>
+
+                    {idea.status !== 'incubated' && (
+                      <Button
+                        variant="secondary"
+                        size="xs"
+                        disabled={isTemp || incubatingIds.has(idea.id)}
+                        loading={incubatingIds.has(idea.id)}
+                        data-testid={`idea-incubate-${idea.id}`}
+                        leadingIcon={<Sparkles className="h-3 w-3" />}
+                        onClick={() => void handleIncubate(idea)}
+                      >
+                        {tx('孵化', 'Incubate')}
+                      </Button>
+                    )}
 
                     <Button
                       variant="secondary"

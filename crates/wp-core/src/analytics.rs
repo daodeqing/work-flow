@@ -747,7 +747,11 @@ pub fn global_analytics_with_roots(
     }
 
     for (cid, &sessions) in &dynamic_14d_sessions {
-        if cid == "manual" || seen_dynamic_ids.contains(cid) {
+        if cid == "manual"
+            || cid == "cindy"
+            || cid == "cindy_global"
+            || seen_dynamic_ids.contains(cid)
+        {
             continue;
         }
         seen_dynamic_ids.insert(cid.clone());
