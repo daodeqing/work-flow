@@ -6561,3 +6561,234 @@ async fn decisions_api_mock_powers_wf_skill_idea_matching_workflow_route_and_fal
 
     mock_srv.abort();
 }
+
+#[tokio::test]
+async fn achievements_recent_swr_ttl_and_force_refresh_sync_github_prs() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use wp_core::dto::common::{HubEvent, ProjectStatus};
+    use wp_core::dto::github::{GitHubPrSummaryDto, GitHubRepoItemDto, GitHubRepoSnapshotDto};
+    use wp_core::dto::projects::{CreateProjectRequest, UpdateProjectRequest};
+
+    let fetch_count = Arc::new(AtomicUsize::new(0));
+    let return_open_pr = Arc::new(AtomicBool::new(false));
+
+    let mock_router = axum::Router::new()
+        .route(
+            "/repos/mock-octo/swr-repo",
+            axum::routing::get({
+                let fetch_count = Arc::clone(&fetch_count);
+                move || {
+                    fetch_count.fetch_add(1, Ordering::SeqCst);
+                    async {
+                        axum::Json(json!({
+                            "full_name": "mock-octo/swr-repo",
+                            "name": "swr-repo",
+                            "owner": { "login": "mock-octo" },
+                            "html_url": "https://github.com/mock-octo/swr-repo",
+                            "description": "SWR cache test repo",
+                            "default_branch": "main",
+                            "private": false,
+                            "stargazers_count": 3,
+                            "forks_count": 0,
+                            "open_issues_count": 0,
+                            "language": "Rust",
+                            "pushed_at": "2026-12-09T01:00:00Z"
+                        }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/repos/mock-octo/swr-repo/pulls",
+            axum::routing::get({
+                let return_open_pr = Arc::clone(&return_open_pr);
+                move || {
+                    let has_open = return_open_pr.load(Ordering::SeqCst);
+                    async move {
+                        if has_open {
+                            axum::Json(json!([
+                                {
+                                    "number": 99,
+                                    "title": "feat: fresh open PR",
+                                    "state": "open",
+                                    "draft": false,
+                                    "merged_at": null,
+                                    "html_url": "https://github.com/mock-octo/swr-repo/pull/99",
+                                    "user": { "login": "mock-octo" },
+                                    "head": { "ref": "feat/fresh" },
+                                    "base": { "ref": "main" },
+                                    "labels": [],
+                                    "created_at": "2026-12-09T01:00:00Z",
+                                    "updated_at": "2026-12-09T01:05:00Z"
+                                }
+                            ]))
+                        } else {
+                            axum::Json(json!([]))
+                        }
+                    }
+                }
+            }),
+        )
+        .route(
+            "/repos/mock-octo/swr-repo/issues",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/mock-octo/swr-repo/milestones",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/mock-octo/swr-repo/actions/runs",
+            axum::routing::get(|| async { axum::Json(json!({ "workflow_runs": [] })) }),
+        )
+        .route(
+            "/repos/mock-octo/swr-repo/releases",
+            axum::routing::get(|| async { axum::Json(json!([])) }),
+        )
+        .route(
+            "/repos/mock-octo/swr-repo/branches",
+            axum::routing::get(|| async { axum::Json(json!([{ "name": "main" }])) }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = listener.local_addr().unwrap();
+    let mock_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_router).await;
+    });
+
+    let _env_lock = GITHUB_ENV_LOCK.lock().await;
+    let _g_api = ScopedEnvVar::set("WP_GITHUB_API_BASE", format!("http://{mock_addr}"));
+    let _g_ttl = ScopedEnvVar::set("WP_GITHUB_CACHE_TTL_SECS", "300");
+    let _g_cd = ScopedEnvVar::set("WP_GITHUB_MANUAL_COOLDOWN_SECS", "0");
+
+    let tmp = TempDir::new().unwrap();
+    let (roots, _, _, _, _, _) = isolated_roots(tmp.path());
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    core.save_github_account("ghp_test1234567890abcd", "mock-octo")
+        .unwrap();
+    let proj = core
+        .create_project(CreateProjectRequest {
+            name: "swr-repo".to_string(),
+            slug: Some("swr-repo".to_string()),
+            description: None,
+            status: Some(ProjectStatus::InProgress),
+            next_action: None,
+            local_path: None,
+            quick_commands: vec![],
+        })
+        .unwrap();
+    core.update_project(
+        &proj.id,
+        UpdateProjectRequest {
+            github_repo: Some(Some("mock-octo/swr-repo".to_string())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Seed stale cached snapshot (10 minutes old) showing 1 open PR
+    let stale_ts = (chrono::Utc::now() - chrono::Duration::minutes(10)).to_rfc3339();
+    core.save_github_repo_snapshot(&GitHubRepoSnapshotDto {
+        repo: GitHubRepoItemDto {
+            full_name: "mock-octo/swr-repo".to_string(),
+            name: "swr-repo".to_string(),
+            owner: "mock-octo".to_string(),
+            html_url: "https://github.com/mock-octo/swr-repo".to_string(),
+            description: None,
+            default_branch: "main".to_string(),
+            private: false,
+            stargazers_count: 3,
+            forks_count: 0,
+            open_issues_count: 0,
+            language: Some("Rust".to_string()),
+            pushed_at: Some(stale_ts.clone()),
+        },
+        branches_count: 1,
+        prs: vec![GitHubPrSummaryDto {
+            number: 31,
+            title: "stale open PR".to_string(),
+            state: "open".to_string(),
+            draft: false,
+            merged: false,
+            merged_at: None,
+            html_url: "https://github.com/mock-octo/swr-repo/pull/31".to_string(),
+            user_login: Some("mock-octo".to_string()),
+            head_ref: Some("develop".to_string()),
+            base_ref: Some("main".to_string()),
+            labels: vec![],
+            created_at: stale_ts.clone(),
+            updated_at: stale_ts.clone(),
+        }],
+        open_prs_count: 1,
+        merged_prs_count: 0,
+        issues: vec![],
+        open_issues_count: 0,
+        closed_issues_count: 0,
+        milestones: vec![],
+        ci_runs: vec![],
+        releases: vec![],
+        fetched_at: stale_ts,
+    })
+    .unwrap();
+
+    let state = AppState::new(core, None, true);
+    let mut rx = state.events.subscribe();
+    let app = build_router(state);
+
+    // 1. Non-blocking SWR read immediately returns stale cache (open_prs_count == 1)
+    let (st1, p1) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/achievements/recent?days=14&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(st1, StatusCode::OK);
+    assert_eq!(p1["stats"]["open_prs_count"], 1);
+
+    // Background sync refreshes cache and emits HubEvent::ProjectUpdated
+    let ev = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match rx.recv().await {
+                Ok(HubEvent::ProjectUpdated { project_id, .. }) if project_id == proj.id => {
+                    return true;
+                }
+                Ok(_) => continue,
+                Err(_) => return false,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert!(ev);
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+
+    // Next read sees updated cache (0 open PRs) and does not re-fetch while within TTL
+    let (st2, p2) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/achievements/recent?days=14&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(p2["stats"]["open_prs_count"], 0);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 1);
+
+    // 2. Flip mock server to 1 open PR and hit ?refresh=true -> synchronously returns 1 on first call
+    return_open_pr.store(true, Ordering::SeqCst);
+    let (st3, p3) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/achievements/recent?days=14&limit=10&refresh=true",
+        None,
+    )
+    .await;
+    assert_eq!(st3, StatusCode::OK);
+    assert_eq!(p3["stats"]["open_prs_count"], 1);
+    assert_eq!(fetch_count.load(Ordering::SeqCst), 2);
+
+    mock_srv.abort();
+}

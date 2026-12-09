@@ -1418,6 +1418,13 @@ mod core_facade {
             crate::github::get_cached_github_repo_snapshot(&conn, owner_repo)
         }
 
+        pub fn list_linked_github_project_sync_targets(
+            &self,
+        ) -> WpResult<Vec<crate::github::LinkedGitHubProjectSyncTarget>> {
+            let conn = self.conn()?;
+            crate::github::list_linked_github_project_sync_targets(&conn)
+        }
+
         pub fn auto_match_projects_to_github(
             &self,
             repos: &[GitHubRepoItemDto],

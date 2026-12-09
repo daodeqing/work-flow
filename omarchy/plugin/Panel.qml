@@ -353,9 +353,12 @@ Panel {
     }
   }
 
-  function refreshAll() {
+  function refreshAll(forceGitHub) {
     if (loading) return
     loading = true
+    var pulseUrl = forceGitHub === true
+      ? "/api/v1/achievements/recent?days=14&limit=18&refresh=true"
+      : "/api/v1/achievements/recent?days=14&limit=18"
     httpJson("GET", "/api/v1/projects", null, function(err, projects) {
       if (err || !projects) {
         hubOnline = false
@@ -375,7 +378,7 @@ Panel {
         rebuildFlowGraph(projects, latestPulse)
         loading = false
       }
-      httpJson("GET", "/api/v1/achievements/recent?days=14&limit=18", null, function(_pErr, pulse) {
+      httpJson("GET", pulseUrl, null, function(_pErr, pulse) {
         latestPulse = pulse || null
         finishOne()
       })
@@ -2159,7 +2162,7 @@ Panel {
           MouseArea {
             anchors.fill: parent
             cursorShape: Qt.PointingHandCursor
-            onClicked: root.refreshAll()
+            onClicked: root.refreshAll(true)
           }
         }
       }

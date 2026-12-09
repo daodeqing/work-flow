@@ -258,9 +258,19 @@ pub async fn global_shipped_pulse(
     AppQuery(q): AppQuery<RecentAchievementsQuery>,
 ) -> Result<Json<GlobalShippedPulseDto>, ApiError> {
     let refresh = q.refresh.unwrap_or(false);
+    if refresh {
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            crate::routes::github::sync_linked_github_snapshots(&state, true),
+        )
+        .await;
+    }
     let pulse = state
         .run_core(move |core| core.get_global_shipped_pulse_with_refresh(q.days, q.limit, refresh))
         .await?;
+    if !refresh {
+        crate::routes::github::maybe_spawn_stale_github_snapshot_sync(state.clone());
+    }
     Ok(Json(pulse))
 }
 
@@ -300,6 +310,13 @@ pub async fn project_progress(
                 }
             }
         }
+    } else if initial.github_snapshot.as_ref().is_some_and(|s| {
+        crate::routes::github::is_snapshot_stale(
+            Some(&s.fetched_at),
+            crate::routes::github::github_snapshot_ttl_secs(),
+        )
+    }) {
+        crate::routes::github::maybe_spawn_stale_github_snapshot_sync(state.clone());
     }
 
     Ok(Json(initial))

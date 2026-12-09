@@ -18,6 +18,9 @@ use crate::watcher::WatcherController;
 
 pub const GH_CLI_PROBE_CACHE_TTL: Duration = Duration::from_secs(120);
 pub const HABITS_CACHE_TTL: Duration = Duration::from_secs(60);
+pub const DEFAULT_GITHUB_SNAPSHOT_TTL_SECS: u64 = 300;
+pub const GITHUB_AUTO_SYNC_COOLDOWN: Duration = Duration::from_secs(60);
+pub const DEFAULT_GITHUB_MANUAL_SYNC_COOLDOWN_SECS: u64 = 5;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GhCliProbeResult {
@@ -64,6 +67,9 @@ pub struct AppState {
     pub github_client: GitHubHttpClient,
     pub github_oauth_flows: Arc<Mutex<HashMap<String, OAuthFlowRecord>>>,
     pub gh_cli_probe_cache: Arc<Mutex<Option<GhCliProbeCacheEntry>>>,
+    pub github_sync_lock: Arc<AsyncMutex<()>>,
+    pub github_last_auto_sync: Arc<Mutex<Option<Instant>>>,
+    pub github_last_manual_sync: Arc<Mutex<Option<Instant>>>,
     pub habits_cache: Arc<Mutex<HashMap<Option<u32>, HabitsCacheEntry>>>,
     pub relay_client: RelayHttpClient,
     pub decisions_client: DecisionsHttpClient,
@@ -89,6 +95,9 @@ impl AppState {
             github_client: GitHubHttpClient::new(),
             github_oauth_flows: Arc::new(Mutex::new(HashMap::new())),
             gh_cli_probe_cache: Arc::new(Mutex::new(None)),
+            github_sync_lock: Arc::new(AsyncMutex::new(())),
+            github_last_auto_sync: Arc::new(Mutex::new(None)),
+            github_last_manual_sync: Arc::new(Mutex::new(None)),
             habits_cache: Arc::new(Mutex::new(HashMap::new())),
             relay_client: RelayHttpClient::new(),
             decisions_client: DecisionsHttpClient::new(),
