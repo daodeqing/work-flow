@@ -1,10 +1,11 @@
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::extract::{Path, State};
 use axum::Json;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Semaphore};
@@ -17,12 +18,15 @@ use wp_core::dto::github::{
     ImportGitHubReposResponse, SaveGitHubTokenRequest, StartGitHubOAuthRequest,
 };
 use wp_core::dto::progress::ProjectProgressDetailDto;
-use wp_core::github::validate_github_repo_slug;
+use wp_core::github::{validate_github_repo_slug, LinkedGitHubProjectSyncTarget};
 
 use crate::cli::is_truthy_env;
 use crate::error::{ApiError, AppJson, AppQuery, OptionalJson};
 use crate::github_client::DeviceTokenPollOutcome;
-use crate::state::{AppState, OAuthFlowRecord};
+use crate::state::{
+    AppState, OAuthFlowRecord, DEFAULT_GITHUB_MANUAL_SYNC_COOLDOWN_SECS,
+    DEFAULT_GITHUB_SNAPSHOT_TTL_SECS, GITHUB_AUTO_SYNC_COOLDOWN,
+};
 use crate::sys;
 
 const OAUTH_FLOW_TTL: Duration = Duration::from_secs(15 * 60);
@@ -1176,6 +1180,196 @@ pub async fn dispatch_actions_workflow(
         .dispatch_workflow(&token, &slug, wf, git_ref, inputs)
         .await?;
     Ok(Json(out))
+}
+
+pub fn github_snapshot_ttl_secs() -> u64 {
+    std::env::var("WP_GITHUB_CACHE_TTL_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_GITHUB_SNAPSHOT_TTL_SECS)
+}
+
+fn github_manual_cooldown() -> Duration {
+    let secs = std::env::var("WP_GITHUB_MANUAL_COOLDOWN_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_GITHUB_MANUAL_SYNC_COOLDOWN_SECS);
+    Duration::from_secs(secs)
+}
+
+pub fn is_snapshot_stale(fetched_at: Option<&str>, ttl_secs: u64) -> bool {
+    let Some(raw) = fetched_at.map(str::trim).filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    let Ok(parsed) = DateTime::parse_from_rfc3339(raw) else {
+        return true;
+    };
+    let age = Utc::now().signed_duration_since(parsed.with_timezone(&Utc));
+    age >= chrono::Duration::seconds(ttl_secs as i64)
+}
+
+fn cooldown_active(slot: &std::sync::Mutex<Option<Instant>>, window: Duration) -> bool {
+    if window.is_zero() {
+        return false;
+    }
+    slot.lock()
+        .ok()
+        .and_then(|g| *g)
+        .is_some_and(|t| t.elapsed() < window)
+}
+
+pub async fn sync_linked_github_snapshots(state: &AppState, force: bool) -> usize {
+    let ttl_secs = github_snapshot_ttl_secs();
+    if !force && ttl_secs == 0 {
+        return 0;
+    }
+    if !force && cooldown_active(&state.github_last_auto_sync, GITHUB_AUTO_SYNC_COOLDOWN) {
+        return 0;
+    }
+    if force && cooldown_active(&state.github_last_manual_sync, github_manual_cooldown()) {
+        return 0;
+    }
+
+    let request_started_at = Utc::now();
+    let _guard = if force {
+        state.github_sync_lock.lock().await
+    } else {
+        let Ok(g) = state.github_sync_lock.try_lock() else {
+            return 0;
+        };
+        g
+    };
+
+    if force && cooldown_active(&state.github_last_manual_sync, github_manual_cooldown()) {
+        return 0;
+    }
+
+    let Ok(Some(token)) = state
+        .run_core(|core| core.get_github_token_internal())
+        .await
+    else {
+        return 0;
+    };
+
+    let Ok(targets) = state
+        .run_core(|core| core.list_linked_github_project_sync_targets())
+        .await
+    else {
+        return 0;
+    };
+
+    let max_repos = if force { 16 } else { 12 };
+    let mut seen_repos = HashSet::new();
+    let mut repos_to_sync = Vec::new();
+    let mut projects_by_repo: HashMap<String, Vec<LinkedGitHubProjectSyncTarget>> = HashMap::new();
+
+    for target in targets {
+        let key = target.github_repo.to_ascii_lowercase();
+        let should_sync = if force {
+            let refreshed_while_waiting = target
+                .cached_fetched_at
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s.trim()).ok())
+                .is_some_and(|ts| ts.with_timezone(&Utc) >= request_started_at);
+            !refreshed_while_waiting
+        } else {
+            is_snapshot_stale(target.cached_fetched_at.as_deref(), ttl_secs)
+        };
+        if !should_sync {
+            continue;
+        }
+        projects_by_repo
+            .entry(key.clone())
+            .or_default()
+            .push(target.clone());
+        if seen_repos.insert(key) && repos_to_sync.len() < max_repos {
+            repos_to_sync.push(target.github_repo);
+        }
+    }
+
+    if repos_to_sync.is_empty() {
+        return 0;
+    }
+
+    if force {
+        if let Ok(mut slot) = state.github_last_manual_sync.lock() {
+            *slot = Some(Instant::now());
+        }
+    } else if let Ok(mut slot) = state.github_last_auto_sync.lock() {
+        *slot = Some(Instant::now());
+    }
+
+    let sem = Arc::new(Semaphore::new(4));
+    let mut handles = Vec::with_capacity(repos_to_sync.len());
+    for repo_slug in repos_to_sync {
+        let cli = state.github_client.clone();
+        let st = state.clone();
+        let tok = token.clone();
+        let permit_sem = Arc::clone(&sem);
+        handles.push(tokio::spawn(async move {
+            let Ok(_permit) = permit_sem.acquire().await else {
+                return None;
+            };
+            match cli.fetch_repo_snapshot(&tok, &repo_slug).await {
+                Ok(snap) => {
+                    let key = repo_slug.to_ascii_lowercase();
+                    if let Err(err) = st
+                        .run_core(move |core| core.save_github_repo_snapshot(&snap))
+                        .await
+                    {
+                        eprintln!(
+                            "wp-hub warning: failed to save GitHub snapshot for {repo_slug}: {err}"
+                        );
+                        return None;
+                    }
+                    Some(key)
+                }
+                Err(err) => {
+                    eprintln!(
+                        "wp-hub warning: failed to fetch GitHub snapshot for {repo_slug}: {err}"
+                    );
+                    None
+                }
+            }
+        }));
+    }
+
+    let mut refreshed_count = 0usize;
+    for handle in handles {
+        if let Ok(Some(repo_key)) = handle.await {
+            refreshed_count += 1;
+            if let Some(linked) = projects_by_repo.get(&repo_key) {
+                for proj in linked {
+                    state.emit_event(HubEvent::ProjectUpdated {
+                        project_id: proj.project_id.clone(),
+                        slug: proj.slug.clone(),
+                        status: proj.status,
+                    });
+                }
+            }
+        }
+    }
+
+    refreshed_count
+}
+
+pub fn maybe_spawn_stale_github_snapshot_sync(state: AppState) {
+    if github_snapshot_ttl_secs() == 0 {
+        return;
+    }
+    if cooldown_active(&state.github_last_auto_sync, GITHUB_AUTO_SYNC_COOLDOWN) {
+        return;
+    }
+    if state.github_sync_lock.try_lock().is_err() {
+        return;
+    }
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(
+            Duration::from_secs(25),
+            sync_linked_github_snapshots(&state, false),
+        )
+        .await;
+    });
 }
 
 #[cfg(test)]

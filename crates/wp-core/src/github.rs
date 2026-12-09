@@ -206,6 +206,40 @@ pub fn get_cached_github_repo_snapshot(
     Ok(json.and_then(|s| serde_json::from_str(&s).ok()))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkedGitHubProjectSyncTarget {
+    pub project_id: String,
+    pub slug: String,
+    pub status: ProjectStatus,
+    pub github_repo: String,
+    pub cached_fetched_at: Option<String>,
+}
+
+pub fn list_linked_github_project_sync_targets(
+    conn: &Connection,
+) -> WpResult<Vec<LinkedGitHubProjectSyncTarget>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.slug, p.status, p.github_repo, c.fetched_at
+         FROM projects p
+         LEFT JOIN github_repo_cache c
+           ON c.repo_full_name = lower(trim(p.github_repo))
+         WHERE p.github_repo IS NOT NULL AND trim(p.github_repo) != ''
+         ORDER BY p.updated_at DESC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        let status_str: String = row.get(2)?;
+        let raw_repo: String = row.get(3)?;
+        Ok(LinkedGitHubProjectSyncTarget {
+            project_id: row.get(0)?,
+            slug: row.get(1)?,
+            status: ProjectStatus::from_db_str(&status_str).unwrap_or(ProjectStatus::InProgress),
+            github_repo: raw_repo.trim().to_string(),
+            cached_fetched_at: row.get(4)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
 pub fn normalize_match_key(raw: &str) -> String {
     let mut s = raw.trim().to_ascii_lowercase();
     for suffix in ["-main", "-master", "_main", "_master"] {
@@ -678,5 +712,92 @@ mod tests {
         .unwrap();
         assert!(resp2.imported.is_empty());
         assert_eq!(resp2.skipped.len(), 1);
+    }
+
+    #[test]
+    fn list_linked_github_project_sync_targets_returns_linked_with_cache_timestamp() {
+        use crate::dto::github::ImportGitHubRepoItem;
+
+        let tmp = TempDir::new().unwrap();
+        let data_root = tmp.path().join("data");
+        let conn = open_connection(&data_root.join("hub.db")).unwrap();
+
+        let r1 = sample_repo("daodeqing/repo-a");
+        let r2 = sample_repo("daodeqing/repo-b");
+        save_github_repos_catalog(&conn, &[r1.clone(), r2]).unwrap();
+
+        let imported = import_github_repos(
+            &conn,
+            &data_root,
+            7,
+            ImportGitHubReposRequest {
+                items: vec![
+                    ImportGitHubRepoItem {
+                        full_name: "daodeqing/repo-a".to_string(),
+                        name: None,
+                        status: None,
+                        description: None,
+                    },
+                    ImportGitHubRepoItem {
+                        full_name: "daodeqing/repo-b".to_string(),
+                        name: None,
+                        status: None,
+                        description: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+        assert_eq!(imported.imported.len(), 2);
+
+        // Unlinked local project should not appear in sync targets
+        create_project(
+            &conn,
+            &data_root,
+            7,
+            CreateProjectRequest {
+                name: "unlinked-local".to_string(),
+                slug: None,
+                description: None,
+                status: None,
+                next_action: None,
+                local_path: None,
+                quick_commands: vec![],
+            },
+        )
+        .unwrap();
+
+        // Seed cached snapshot only for repo-a
+        save_github_repo_snapshot(
+            &conn,
+            &GitHubRepoSnapshotDto {
+                repo: r1,
+                branches_count: 1,
+                prs: vec![],
+                open_prs_count: 0,
+                merged_prs_count: 0,
+                issues: vec![],
+                open_issues_count: 0,
+                closed_issues_count: 0,
+                milestones: vec![],
+                ci_runs: vec![],
+                releases: vec![],
+                fetched_at: "2026-12-09T01:00:00Z".to_string(),
+            },
+        )
+        .unwrap();
+
+        let targets = list_linked_github_project_sync_targets(&conn).unwrap();
+        assert_eq!(targets.len(), 2);
+        let a = targets
+            .iter()
+            .find(|t| t.github_repo == "daodeqing/repo-a")
+            .unwrap();
+        let b = targets
+            .iter()
+            .find(|t| t.github_repo == "daodeqing/repo-b")
+            .unwrap();
+        assert_eq!(a.cached_fetched_at.as_deref(), Some("2026-12-09T01:00:00Z"));
+        assert_eq!(b.cached_fetched_at, None);
     }
 }
