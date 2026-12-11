@@ -26,6 +26,11 @@ import { formatShortPath } from '../../../utils/path';
 const CustomClientPathModal = lazy(() =>
   import('./CustomClientPathModal').then((m) => ({ default: m.CustomClientPathModal })),
 );
+const CodexSubagentSettingsModal = lazy(() =>
+  import('./CodexSubagentSettingsModal').then((m) => ({
+    default: m.CodexSubagentSettingsModal,
+  })),
+);
 
 interface WorkflowBindSyncLaunchPanelProps {
   workflowId: string | null;
@@ -162,6 +167,7 @@ export function WorkflowBindSyncLaunchPanel({
   );
   const [showUndetected, setShowUndetected] = useState(false);
   const [clientModalOpen, setClientModalOpen] = useState(false);
+  const [codexSettingsOpen, setCodexSettingsOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<CustomClientEntry | null>(null);
   const [editingBuiltinId, setEditingBuiltinId] = useState<string | null>(null);
   const [editingBuiltinName, setEditingBuiltinName] = useState<string | null>(null);
@@ -447,14 +453,27 @@ export function WorkflowBindSyncLaunchPanel({
                       </span>
                     )}
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => openEditClientModal(cand.id, cand.name, cand.isCustom)}
-                    title={tx('配置 / 覆写该端路径', 'Configure / override client paths')}
-                    className="cursor-pointer rounded p-1 text-[#64748B] hover:bg-white hover:text-[#2563EB]"
-                  >
-                    <Edit3 className="h-3 w-3" />
-                  </button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {cand.id.toLowerCase() === 'codex' && (
+                      <button
+                        type="button"
+                        data-testid="codex-subagent-settings-btn"
+                        onClick={() => setCodexSettingsOpen(true)}
+                        title={tx('Codex 子代理全局设置', 'Codex subagent settings')}
+                        className="cursor-pointer rounded border border-[#DCE4F0] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
+                      >
+                        {tx('子代理设置', 'Subagents')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openEditClientModal(cand.id, cand.name, cand.isCustom)}
+                      title={tx('配置 / 覆写该端路径', 'Configure / override client paths')}
+                      className="cursor-pointer rounded p-1 text-[#64748B] hover:bg-white hover:text-[#2563EB]"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
               </div>
             );
@@ -734,6 +753,18 @@ export function WorkflowBindSyncLaunchPanel({
             overrideBuiltinId={editingBuiltinId}
             overrideBuiltinName={editingBuiltinName}
             onClose={() => setClientModalOpen(false)}
+            onSaved={() => {
+              onClientsChanged?.();
+            }}
+          />
+        </Suspense>
+      )}
+      {codexSettingsOpen && (
+        <Suspense fallback={null}>
+          <CodexSubagentSettingsModal
+            open={codexSettingsOpen}
+            discoveredClients={discoveredClients}
+            onClose={() => setCodexSettingsOpen(false)}
             onSaved={() => {
               onClientsChanged?.();
             }}

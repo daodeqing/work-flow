@@ -2193,6 +2193,29 @@ mod core_facade {
             crate::sync::workflow::clear_all_workflows(&conn, &self.data_root, &resolved)
         }
 
+        pub fn get_codex_subagent_settings(
+            &self,
+        ) -> WpResult<crate::dto::workflows::CodexSubagentSettingsDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            crate::sync::codex_agents::read_codex_subagent_settings(&resolved)
+        }
+
+        pub fn update_codex_subagent_settings(
+            &self,
+            req: crate::dto::workflows::UpdateCodexSubagentSettingsRequest,
+        ) -> WpResult<crate::dto::workflows::CodexSubagentSettingsDto> {
+            let cfg = self.config()?;
+            let resolved = self.effective_client_roots(&cfg);
+            let conn = self.conn()?;
+            crate::sync::codex_agents::update_codex_subagent_settings(
+                &conn,
+                &self.data_root,
+                &resolved,
+                req,
+            )
+        }
+
         pub fn build_workflow_launch_prompt(
             &self,
             workflow_id: &str,
