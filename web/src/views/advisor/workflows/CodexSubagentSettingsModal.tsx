@@ -194,7 +194,7 @@ export function CodexSubagentSettingsModal({
               disabled={loading || saving}
               onClick={() => setEnabled((v) => !v)}
               className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                enabled ? 'bg-[#0F172A]' : 'bg-[#CBD5E1]'
+                enabled ? 'bg-[#2563EB]' : 'bg-[#64748B]/45'
               }`}
             >
               <span
@@ -282,7 +282,7 @@ export function CodexSubagentSettingsModal({
               disabled={loading || saving}
               onClick={() => setInterruptMessage((v) => !v)}
               className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
-                interruptMessage ? 'bg-[#0F172A]' : 'bg-[#CBD5E1]'
+                interruptMessage ? 'bg-[#2563EB]' : 'bg-[#64748B]/45'
               }`}
             >
               <span
