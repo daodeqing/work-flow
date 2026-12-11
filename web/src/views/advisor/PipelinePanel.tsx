@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { advisorApi } from '../../api/advisor';
 import { subscribeWorkflowSse, workflowsApi } from '../../api/workflows';
@@ -36,6 +36,12 @@ import {
   type WorkflowProjectSummary,
 } from './workflows/workflowHelpers';
 import { WorkflowListSidebar } from './workflows/WorkflowListSidebar';
+
+const CodexSubagentSettingsModal = lazy(() =>
+  import('./workflows/CodexSubagentSettingsModal').then((m) => ({
+    default: m.CodexSubagentSettingsModal,
+  })),
+);
 
 export interface PipelinePanelProps {
   projects: WorkflowProjectSummary[];
@@ -120,6 +126,7 @@ export function PipelinePanel({
   const [deleting, setDeleting] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [clearingAll, setClearingAll] = useState(false);
+  const [codexSettingsOpen, setCodexSettingsOpen] = useState(false);
 
   const activeIdRef = useRef<string | null>(activeWorkflowId);
   const isCreatingRef = useRef(isCreatingNew);
@@ -778,6 +785,7 @@ export function PipelinePanel({
               onClientsChanged={() => {
                 void loadAll(draft.id);
               }}
+              onOpenCodexSubagentSettings={() => setCodexSettingsOpen(true)}
               onWorkflowSynced={handleWorkflowSynced}
               onNotice={notify}
             />
@@ -814,9 +822,22 @@ export function PipelinePanel({
             onDelete={() => void handleDelete()}
             onResetBuiltin={() => void handleResetBuiltin()}
             onRefresh={() => void handleManualRefresh()}
+            onOpenCodexSubagentSettings={() => setCodexSettingsOpen(true)}
           />
         </div>
       </div>
+      {codexSettingsOpen && (
+        <Suspense fallback={null}>
+          <CodexSubagentSettingsModal
+            open={codexSettingsOpen}
+            discoveredClients={discoveredClients}
+            onClose={() => setCodexSettingsOpen(false)}
+            onSaved={() => {
+              void loadAll(draft.id);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

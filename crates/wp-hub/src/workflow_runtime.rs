@@ -282,6 +282,61 @@ pub async fn verify_workflow(
         }
     }
 
+    // 6. Codex-specific `[agents]` global switch & role registration in config.toml
+    if wf.planner.client_id.eq_ignore_ascii_case("codex") && !wf.subagents.is_empty() {
+        let codex_cfg_res = state
+            .run_core(|core| core.get_codex_subagent_settings())
+            .await;
+        match codex_cfg_res {
+            Ok(settings) => {
+                let expected_roles: Vec<String> = wf
+                    .subagents
+                    .iter()
+                    .map(|sub| wp_core::sync::codex_agents::codex_subagent_role_name(&wf, sub))
+                    .collect();
+                let missing_roles: Vec<String> = expected_roles
+                    .iter()
+                    .filter(|r| {
+                        !settings
+                            .registered_roles
+                            .iter()
+                            .any(|reg| reg.name == **r && reg.file_exists)
+                    })
+                    .cloned()
+                    .collect();
+                let codex_ok = settings.enabled && missing_roles.is_empty();
+                let detail = if !settings.enabled {
+                    "~/.codex/config.toml 中 [agents].enabled = false，请在「Codex 子代理设置」中启用".to_string()
+                } else if !missing_roles.is_empty() {
+                    format!(
+                        "以下角色尚未在 config.toml 注册或缺少 .toml 文件：{}",
+                        missing_roles.join(", ")
+                    )
+                } else {
+                    format!(
+                        "已启用（最大并发 {}）且全部 {} 个角色已注册至 config.toml",
+                        settings.max_concurrent_threads_per_session,
+                        expected_roles.len()
+                    )
+                };
+                checks.push(WorkflowVerifyCheckDto {
+                    key: "codex_agents_config".to_string(),
+                    label: "Codex config.toml 子代理注册".to_string(),
+                    ok: codex_ok,
+                    detail,
+                });
+            }
+            Err(err) => {
+                checks.push(WorkflowVerifyCheckDto {
+                    key: "codex_agents_config".to_string(),
+                    label: "Codex config.toml 子代理注册".to_string(),
+                    ok: false,
+                    detail: format!("读取 Codex 子代理设置失败：{err}"),
+                });
+            }
+        }
+    }
+
     let ok = checks.iter().all(|c| c.ok);
     Ok(WorkflowVerifyResponse {
         ok,
