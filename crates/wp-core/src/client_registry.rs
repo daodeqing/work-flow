@@ -898,25 +898,23 @@ pub fn resolve_all_client_adapters(
                     }
                 }
             }
-            "goose" => {
-                if roots.use_system_defaults {
-                    let mut cands = Vec::new();
-                    for cd in &cfg_dirs {
-                        cands.push(cd.join("goose"));
-                    }
-                    let (base, insp) = first_existing_or_primary(cands);
-                    inspected.extend(insp);
-                    if let Some(ref b) = base {
-                        rule_file_path = Some(b.join("AGENTS.md"));
-                        skills_dir = Some(b.join("skills"));
-                        if b.is_dir() {
-                            detected = true;
-                        }
-                    }
-                    binary_path = find_bin_in_path(&["goose"], &[], true);
-                    if binary_path.is_some() {
+            "goose" if roots.use_system_defaults => {
+                let mut cands = Vec::new();
+                for cd in &cfg_dirs {
+                    cands.push(cd.join("goose"));
+                }
+                let (base, insp) = first_existing_or_primary(cands);
+                inspected.extend(insp);
+                if let Some(ref b) = base {
+                    rule_file_path = Some(b.join("AGENTS.md"));
+                    skills_dir = Some(b.join("skills"));
+                    if b.is_dir() {
                         detected = true;
                     }
+                }
+                binary_path = find_bin_in_path(&["goose"], &[], true);
+                if binary_path.is_some() {
+                    detected = true;
                 }
             }
             _ => {}

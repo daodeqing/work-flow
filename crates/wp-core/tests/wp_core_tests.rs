@@ -3837,14 +3837,28 @@ fn regression_t5_gap07_gap08_gap09_gap10_gap11_core_edge_cases() {
     }
 
     // T5-GAP-10: 2-pass multi-month slim_and_archive preserves cumulative count & archive files
+    let now = chrono::Utc::now();
+    let old1 = now - chrono::Duration::days(95);
+    let old2 = now - chrono::Duration::days(60);
+    let recent1 = now - chrono::Duration::days(5);
+    let recent2 = now - chrono::Duration::days(1);
+    let m1 = old1.format("%Y-%m").to_string();
+    let m2 = old2.format("%Y-%m").to_string();
+    let m3 = recent1.format("%Y-%m").to_string();
     let status_path = data_dir.join("projects").join("t5-edge").join("STATUS.md");
     std::fs::write(
         &status_path,
-        "# Status\n\n## Recent Handoffs\n\n\
-         ### [2026-09-01T10:00:00Z] codex\n- Sept entry\n\n\
-         ### [2026-10-05T10:00:00Z] codex\n- Oct entry\n\n\
-         ### [2026-11-20T10:00:00Z] codex\n- Nov kept entry\n\n\
-         ### [2026-11-25T10:00:00Z] codex\n- Nov newest entry\n",
+        format!(
+            "# Status\n\n## Recent Handoffs\n\n\
+             ### [{}] codex\n- Oldest entry\n\n\
+             ### [{}] codex\n- Older entry\n\n\
+             ### [{}] codex\n- Recent kept entry\n\n\
+             ### [{}] codex\n- Newest entry\n",
+            old1.format("%Y-%m-%dT10:00:00Z"),
+            old2.format("%Y-%m-%dT10:00:00Z"),
+            recent1.format("%Y-%m-%dT10:00:00Z"),
+            recent2.format("%Y-%m-%dT10:00:00Z"),
+        ),
     )
     .unwrap();
     let slim1 = core
@@ -3861,11 +3875,11 @@ fn regression_t5_gap07_gap08_gap09_gap10_gap11_core_edge_cases() {
     let after1 = std::fs::read_to_string(&status_path).unwrap();
     assert!(after1.contains("count=\"2\""), "after1:\n{after1}");
     assert!(
-        after1.contains("STATUS_archive_2026-09.md"),
+        after1.contains(&format!("STATUS_archive_{m1}.md")),
         "after1:\n{after1}"
     );
     assert!(
-        after1.contains("STATUS_archive_2026-10.md"),
+        after1.contains(&format!("STATUS_archive_{m2}.md")),
         "after1:\n{after1}"
     );
 
@@ -3883,15 +3897,15 @@ fn regression_t5_gap07_gap08_gap09_gap10_gap11_core_edge_cases() {
     let after2 = std::fs::read_to_string(&status_path).unwrap();
     assert!(after2.contains("count=\"3\""), "after2:\n{after2}");
     assert!(
-        after2.contains("STATUS_archive_2026-09.md"),
+        after2.contains(&format!("STATUS_archive_{m1}.md")),
         "after2:\n{after2}"
     );
     assert!(
-        after2.contains("STATUS_archive_2026-10.md"),
+        after2.contains(&format!("STATUS_archive_{m2}.md")),
         "after2:\n{after2}"
     );
     assert!(
-        after2.contains("STATUS_archive_2026-11.md"),
+        after2.contains(&format!("STATUS_archive_{m3}.md")),
         "after2:\n{after2}"
     );
 

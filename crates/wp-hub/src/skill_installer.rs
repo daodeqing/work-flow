@@ -779,6 +779,73 @@ fn extract_skills_from_file_list(
     Ok(out)
 }
 
+fn open_local_file_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    opts.open(path)
+}
+
+fn read_local_regular_file_bounded(
+    path: &Path,
+    remaining_budget: usize,
+) -> Result<Option<Vec<u8>>, ApiError> {
+    let mut file = match open_local_file_no_follow(path) {
+        Ok(file) => file,
+        Err(_) => return Ok(None),
+    };
+    let Ok(fd_meta) = file.metadata() else {
+        return Ok(None);
+    };
+    let ft = fd_meta.file_type();
+    if ft.is_symlink() || !ft.is_file() {
+        return Ok(None);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if fd_meta.nlink() > 1 {
+            return Ok(None);
+        }
+    }
+
+    let declared_len = usize::try_from(fd_meta.len()).unwrap_or(usize::MAX);
+    if declared_len > MAX_SINGLE_FILE_BYTES {
+        return Ok(None);
+    }
+    if declared_len > remaining_budget {
+        return Err(ApiError::validation(
+            "local skill folder exceeds 20 MiB total size limit",
+        ));
+    }
+
+    let per_entry_cap = remaining_budget.min(MAX_SINGLE_FILE_BYTES);
+    let mut bytes = Vec::with_capacity(declared_len.min(per_entry_cap));
+    let mut limited = (&mut file).take((per_entry_cap + 1) as u64);
+    if limited.read_to_end(&mut bytes).is_err() {
+        return Ok(None);
+    }
+    if bytes.len() > remaining_budget {
+        return Err(ApiError::validation(
+            "local skill folder exceeds 20 MiB total size limit",
+        ));
+    }
+    if bytes.len() > MAX_SINGLE_FILE_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(bytes))
+}
+
 fn collect_local_dir_files(
     root: &Path,
     dir: &Path,
@@ -812,26 +879,15 @@ fn collect_local_dir_files(
                 continue;
             }
             collect_local_dir_files(root, &path, depth + 1, total_bytes, out)?;
-        } else if meta.is_file() {
-            let declared_len = usize::try_from(meta.len()).unwrap_or(usize::MAX);
-            if declared_len > MAX_SINGLE_FILE_BYTES {
-                continue;
-            }
-            if total_bytes.saturating_add(declared_len) > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
-                return Err(ApiError::validation(
-                    "local skill folder exceeds 20 MiB total size limit",
-                ));
-            }
+        } else {
             let Ok(rel) = path.strip_prefix(root) else {
                 continue;
             };
             let Some(clean) = sanitize_zip_entry_rel(&rel.to_string_lossy()) else {
                 continue;
             };
-            if let Ok(bytes) = std::fs::read(&path) {
-                if bytes.len() > MAX_SINGLE_FILE_BYTES {
-                    continue;
-                }
+            let remaining_budget = MAX_ARCHIVE_UNCOMPRESSED_BYTES.saturating_sub(*total_bytes);
+            if let Some(bytes) = read_local_regular_file_bounded(&path, remaining_budget)? {
                 let next_total = total_bytes.saturating_add(bytes.len());
                 if next_total > MAX_ARCHIVE_UNCOMPRESSED_BYTES {
                     return Err(ApiError::validation(
@@ -1426,6 +1482,47 @@ mod tests {
         let err_big =
             extract_skills_from_zip_bytes(&cursor_big.into_inner(), None, "big").unwrap_err();
         assert_eq!(err_big.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+    }
+
+    #[test]
+    fn read_local_regular_file_bounded_enforces_budget_and_rejects_links() {
+        let tmp = TempDir::new().unwrap();
+        let regular = tmp.path().join("SKILL.md");
+        std::fs::write(&regular, b"0123456789").unwrap();
+
+        // Within remaining budget succeeds
+        let ok = read_local_regular_file_bounded(&regular, 10)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok, b"0123456789");
+
+        // Exceeding remaining budget fails with 422 before buffering unbounded content
+        let err = read_local_regular_file_bounded(&regular, 5).unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::UNPROCESSABLE_ENTITY);
+
+        // Directory (non-regular file) is rejected
+        let subdir = tmp.path().join("subdir");
+        std::fs::create_dir_all(&subdir).unwrap();
+        assert!(read_local_regular_file_bounded(&subdir, 1024)
+            .unwrap()
+            .is_none());
+
+        #[cfg(unix)]
+        {
+            // Symlink is rejected via O_NOFOLLOW on the open FD
+            let symlink = tmp.path().join("link.md");
+            std::os::unix::fs::symlink(&regular, &symlink).unwrap();
+            assert!(read_local_regular_file_bounded(&symlink, 1024)
+                .unwrap()
+                .is_none());
+
+            // Hardlink (nlink > 1) is rejected on the open FD
+            let hardlink = tmp.path().join("hard.md");
+            std::fs::hard_link(&regular, &hardlink).unwrap();
+            assert!(read_local_regular_file_bounded(&hardlink, 1024)
+                .unwrap()
+                .is_none());
+        }
     }
 
     #[test]
