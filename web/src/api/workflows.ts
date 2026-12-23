@@ -2,6 +2,7 @@ import { requestJson, resolveHubBaseUrl } from './client';
 import type {
   ClearAllWorkflowsResponse,
   CloneWorkflowRequest,
+  CodexSubagentSettingsDto,
   CreateWorkflowRequest,
   CustomClientEntry,
   CustomModelEntry,
@@ -10,6 +11,7 @@ import type {
   RegistryUpdatedEventData,
   SyncWorkflowRequest,
   SyncWorkflowResponse,
+  UpdateCodexSubagentSettingsRequest,
   UpdateWorkflowRequest,
   UpsertCustomClientRequest,
   WorkflowConfig,
@@ -123,6 +125,15 @@ export const workflowsApi = {
   deleteCustomClient: (id: string) =>
     requestJson<void>(`/api/v1/registry/clients/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+    }),
+
+  // Codex Native Subagent Settings (~/.codex/config.toml [agents])
+  getCodexSubagentSettings: () =>
+    requestJson<CodexSubagentSettingsDto>('/api/v1/clients/codex/subagent-settings'),
+  updateCodexSubagentSettings: (body: UpdateCodexSubagentSettingsRequest) =>
+    requestJson<CodexSubagentSettingsDto>('/api/v1/clients/codex/subagent-settings', {
+      method: 'PUT',
+      body: JSON.stringify(body),
     }),
 };
 

@@ -380,3 +380,51 @@ pub struct ClearAllWorkflowsResponse {
     #[serde(default)]
     pub backup_id: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexRegisteredAgentRoleDto {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub config_file: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub reasoning_effort: String,
+    #[serde(default)]
+    pub sandbox_mode: String,
+    #[serde(default)]
+    pub managed_by_workflow: bool,
+    #[serde(default)]
+    pub file_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CodexSubagentSettingsDto {
+    pub config_path: String,
+    pub config_exists: bool,
+    pub enabled: bool,
+    pub max_concurrent_threads_per_session: usize,
+    #[serde(default)]
+    pub default_subagent_model: String,
+    #[serde(default)]
+    pub default_subagent_reasoning_effort: String,
+    pub interrupt_message: bool,
+    #[serde(default)]
+    pub registered_roles: Vec<CodexRegisteredAgentRoleDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UpdateCodexSubagentSettingsRequest {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub max_concurrent_threads_per_session: Option<usize>,
+    #[serde(default)]
+    pub default_subagent_model: Option<String>,
+    #[serde(default)]
+    pub default_subagent_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub interrupt_message: Option<bool>,
+}

@@ -66,6 +66,7 @@ interface WorkflowEditorFormProps {
   onDelete: () => void;
   onResetBuiltin: () => void;
   onRefresh: () => void;
+  onOpenCodexSubagentSettings?: () => void;
 }
 
 export function WorkflowEditorForm({
@@ -96,6 +97,7 @@ export function WorkflowEditorForm({
   onDelete,
   onResetBuiltin,
   onRefresh,
+  onOpenCodexSubagentSettings,
 }: WorkflowEditorFormProps) {
   const { tx, clientLabel } = useI18n();
 
@@ -883,6 +885,17 @@ export function WorkflowEditorForm({
                   : tx('全部展开', 'Expand All')}
               </Button>
             )}
+            {draft.planner.client_id.trim().toLowerCase() === 'codex' &&
+              onOpenCodexSubagentSettings && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  data-testid="editor-codex-subagent-settings-btn"
+                  onClick={onOpenCodexSubagentSettings}
+                >
+                  {tx('Codex 子代理设置', 'Codex Subagents')}
+                </Button>
+              )}
             <Button
               size="xs"
               variant="secondary"

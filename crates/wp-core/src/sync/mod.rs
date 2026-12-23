@@ -1,4 +1,5 @@
 pub mod backup;
+pub mod codex_agents;
 pub mod managed_block;
 pub mod mcp;
 pub mod workflow;

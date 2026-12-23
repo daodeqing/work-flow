@@ -2507,3 +2507,133 @@ fn sync_wf_skill_router_guards_self_recursion_and_clear_all_preserves_wf_skill_a
     assert!(gemini_root.join("config").join("mcp_config.json").is_file());
     assert!(codex_home.join("config.toml").is_file());
 }
+
+#[test]
+fn codex_sync_registers_ascii_roles_in_config_toml_and_cleans_on_clear_all() {
+    let tmp = TempDir::new().unwrap();
+    let codex_home = tmp.path().join(".codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::write(
+        codex_home.join("config.toml"),
+        "# Keep comment\n[agents]\nmax_threads = 4\n\n[agents.user_helper]\ndescription = \"Custom\"\nconfig_file = \"agents/user_helper.toml\"\n",
+    )
+    .unwrap();
+
+    let roots = ClientRootsConfig {
+        use_system_defaults: false,
+        codex_home: Some(codex_home.to_string_lossy().into_owned()),
+        ..ClientRootsConfig::isolated_empty()
+    };
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+
+    let wf = core
+        .create_workflow(CreateWorkflowRequest {
+            name: "中文全栈开发流程".to_string(),
+            description: "测试中文名称自动转 ASCII 角色".to_string(),
+            planner: WorkflowPlannerConfig {
+                client_id: "codex".to_string(),
+                model_id: "gpt-5.4".to_string(),
+                reasoning_effort: "high".to_string(),
+                custom_params: String::new(),
+                responsibility: "统筹任务".to_string(),
+            },
+            subagents: vec![
+                WorkflowSubagentInput {
+                    id: None,
+                    sort_order: Some(1),
+                    name: "只读审核".to_string(),
+                    responsibility: "只读检查".to_string(),
+                    is_readonly: true,
+                    client_id: "codex".to_string(),
+                    model_id: "gpt-5.4".to_string(),
+                    reasoning_effort: "xhigh".to_string(),
+                    custom_params: String::new(),
+                },
+                WorkflowSubagentInput {
+                    id: None,
+                    sort_order: Some(2),
+                    name: "代码实现".to_string(),
+                    responsibility: "写代码".to_string(),
+                    is_readonly: false,
+                    client_id: "codex".to_string(),
+                    model_id: "gpt-5.4".to_string(),
+                    reasoning_effort: "high".to_string(),
+                    custom_params: String::new(),
+                },
+            ],
+            execution_rules: "先审查后合并".to_string(),
+            bound_project_ids: Vec::new(),
+        })
+        .unwrap();
+
+    let sync_res = core
+        .sync_workflow(
+            &wf.id,
+            SyncWorkflowRequest {
+                client_ids: vec!["codex".to_string()],
+                dry_run: false,
+                register_mcp: Some(true),
+                command_path: Some("/usr/local/bin/wp-mcp".to_string()),
+            },
+        )
+        .unwrap();
+    assert_eq!(sync_res.clients.len(), 1);
+    assert_eq!(sync_res.clients[0].native_agent_paths.len(), 2);
+
+    let role1 = wp_core::sync::codex_agents::codex_subagent_role_name(&wf, &wf.subagents[0]);
+    let role2 = wp_core::sync::codex_agents::codex_subagent_role_name(&wf, &wf.subagents[1]);
+    assert!(role1.is_ascii());
+    assert!(role2.is_ascii());
+    assert!(codex_home
+        .join("agents")
+        .join(format!("{role1}.toml"))
+        .is_file());
+    assert!(codex_home
+        .join("agents")
+        .join(format!("{role2}.toml"))
+        .is_file());
+
+    let cfg_text = std::fs::read_to_string(codex_home.join("config.toml")).unwrap();
+    assert!(cfg_text.contains("# Keep comment"));
+    assert!(cfg_text.contains("[agents.user_helper]"));
+    assert!(cfg_text.contains(&format!("[agents.{role1}]")));
+    assert!(cfg_text.contains(&format!("config_file = \"agents/{role1}.toml\"")));
+    assert!(cfg_text.contains(&format!("[agents.{role2}]")));
+    assert!(cfg_text.contains("[mcp_servers.work-platform]"));
+
+    let settings = core.get_codex_subagent_settings().unwrap();
+    assert!(settings.enabled);
+    assert_eq!(settings.max_concurrent_threads_per_session, 4);
+    assert!(settings
+        .registered_roles
+        .iter()
+        .any(|r| r.name == role1 && r.sandbox_mode == "read-only" && r.file_exists));
+    assert!(settings
+        .registered_roles
+        .iter()
+        .any(|r| r.name == role2 && r.sandbox_mode == "workspace-write" && r.file_exists));
+
+    // Update global settings via WpCore
+    let updated = core
+        .update_codex_subagent_settings(
+            wp_core::dto::workflows::UpdateCodexSubagentSettingsRequest {
+                enabled: Some(true),
+                max_concurrent_threads_per_session: Some(10),
+                default_subagent_model: Some("gpt-5.4-mini".to_string()),
+                default_subagent_reasoning_effort: Some("medium".to_string()),
+                interrupt_message: Some(false),
+            },
+        )
+        .unwrap();
+    assert_eq!(updated.max_concurrent_threads_per_session, 10);
+    assert_eq!(updated.default_subagent_model, "gpt-5.4-mini");
+    assert_eq!(updated.default_subagent_reasoning_effort, "medium");
+    assert!(!updated.interrupt_message);
+
+    // Clear all workflows removes managed `[agents.wf-*]` but keeps `user_helper`
+    core.clear_all_workflows().unwrap();
+    let cfg_after = std::fs::read_to_string(codex_home.join("config.toml")).unwrap();
+    assert!(cfg_after.contains("[agents.user_helper]"));
+    assert!(!cfg_after.contains(&role1));
+    assert!(!cfg_after.contains(&role2));
+}

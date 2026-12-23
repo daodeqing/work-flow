@@ -306,6 +306,11 @@ pub fn api_v1_router() -> Router<AppState> {
             get(workflows::discover_clients),
         )
         .route(
+            "/clients/codex/subagent-settings",
+            get(workflows::get_codex_subagent_settings)
+                .put(workflows::update_codex_subagent_settings),
+        )
+        .route(
             "/workflows",
             get(workflows::list_workflows).post(workflows::create_workflow),
         )

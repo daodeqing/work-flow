@@ -292,6 +292,36 @@ export interface ClearAllWorkflowsResponse {
   backup_id: string;
 }
 
+export interface CodexRegisteredAgentRoleDto {
+  name: string;
+  description: string;
+  config_file: string;
+  model: string;
+  reasoning_effort: string;
+  sandbox_mode: string;
+  managed_by_workflow: boolean;
+  file_exists: boolean;
+}
+
+export interface CodexSubagentSettingsDto {
+  config_path: string;
+  config_exists: boolean;
+  enabled: boolean;
+  max_concurrent_threads_per_session: number;
+  default_subagent_model: string;
+  default_subagent_reasoning_effort: string;
+  interrupt_message: boolean;
+  registered_roles: CodexRegisteredAgentRoleDto[];
+}
+
+export interface UpdateCodexSubagentSettingsRequest {
+  enabled?: boolean;
+  max_concurrent_threads_per_session?: number;
+  default_subagent_model?: string;
+  default_subagent_reasoning_effort?: string;
+  interrupt_message?: boolean;
+}
+
 export interface WorkflowLaunchClientRequest {
   clientId: string;
   projectId?: string | null;

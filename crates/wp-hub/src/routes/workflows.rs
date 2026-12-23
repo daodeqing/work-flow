@@ -5,10 +5,11 @@ use serde::Deserialize;
 use wp_core::dto::common::HubEvent;
 use wp_core::dto::sync::{SyncRollbackRequest, SyncRollbackResponse};
 use wp_core::dto::workflows::{
-    ClearAllWorkflowsResponse, CloneWorkflowRequest, CreateWorkflowRequest, CustomClientEntry,
-    CustomModelEntry, DispatchWorkflowSubagentRequest, DispatchWorkflowSubagentResponse,
-    GenerateWorkflowLaunchPromptRequest, SetWorkflowProjectsRequest, SyncWorkflowRequest,
-    SyncWorkflowResponse, UpdateWorkflowRequest, UpsertCustomClientRequest,
+    ClearAllWorkflowsResponse, CloneWorkflowRequest, CodexSubagentSettingsDto,
+    CreateWorkflowRequest, CustomClientEntry, CustomModelEntry, DispatchWorkflowSubagentRequest,
+    DispatchWorkflowSubagentResponse, GenerateWorkflowLaunchPromptRequest,
+    SetWorkflowProjectsRequest, SyncWorkflowRequest, SyncWorkflowResponse,
+    UpdateCodexSubagentSettingsRequest, UpdateWorkflowRequest, UpsertCustomClientRequest,
     UpsertCustomModelRequest, WorkflowConfig, WorkflowDiscoveredClientDto,
     WorkflowLaunchPromptResponse, WorkflowVerifyResponse,
 };
@@ -365,4 +366,30 @@ pub async fn clear_all_workflows(
         action: "cleared_all".to_string(),
     });
     Ok(Json(resp))
+}
+
+pub async fn get_codex_subagent_settings(
+    State(state): State<AppState>,
+) -> Result<Json<CodexSubagentSettingsDto>, ApiError> {
+    let settings = state
+        .run_core(|core| core.get_codex_subagent_settings())
+        .await?;
+    Ok(Json(settings))
+}
+
+pub async fn update_codex_subagent_settings(
+    State(state): State<AppState>,
+    AppJson(req): AppJson<UpdateCodexSubagentSettingsRequest>,
+) -> Result<Json<CodexSubagentSettingsDto>, ApiError> {
+    let settings = state
+        .run_core(move |core| core.update_codex_subagent_settings(req))
+        .await?;
+    state.emit_event(HubEvent::SyncCompleted {
+        synced_targets: vec![settings.config_path.clone()],
+        drift_count: 0,
+    });
+    state.emit_event(HubEvent::RegistryUpdated {
+        kind: "clients".to_string(),
+    });
+    Ok(Json(settings))
 }

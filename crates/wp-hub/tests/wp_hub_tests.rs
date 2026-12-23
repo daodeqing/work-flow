@@ -6792,3 +6792,125 @@ async fn achievements_recent_swr_ttl_and_force_refresh_sync_github_prs() {
 
     mock_srv.abort();
 }
+
+#[tokio::test]
+async fn codex_subagent_settings_rest_api_and_verify_check() {
+    let tmp = TempDir::new().unwrap();
+    let codex_home = tmp.path().join(".codex");
+    std::fs::create_dir_all(&codex_home).unwrap();
+    std::fs::write(codex_home.join("config.toml"), "model = \"gpt-5.4\"\n").unwrap();
+
+    let roots = ClientRootsConfig {
+        use_system_defaults: false,
+        codex_home: Some(codex_home.to_string_lossy().into_owned()),
+        ..ClientRootsConfig::isolated_empty()
+    };
+    let core = WpCore::open_with_roots(tmp.path().join("data"), roots).unwrap();
+    let state = AppState::new(core, None, true);
+    let app = build_router(state);
+
+    // 1. GET default settings
+    let (st, initial) = send_req(
+        &app,
+        Method::GET,
+        "/api/v1/clients/codex/subagent-settings",
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(initial["enabled"], true);
+    assert_eq!(initial["max_concurrent_threads_per_session"], 6);
+
+    // 2. PUT updated settings
+    let (st2, updated) = send_req(
+        &app,
+        Method::PUT,
+        "/api/v1/clients/codex/subagent-settings",
+        Some(json!({
+            "enabled": true,
+            "max_concurrent_threads_per_session": 10,
+            "default_subagent_model": "gpt-5.4",
+            "default_subagent_reasoning_effort": "high",
+            "interrupt_message": true
+        })),
+    )
+    .await;
+    assert_eq!(st2, StatusCode::OK);
+    assert_eq!(updated["max_concurrent_threads_per_session"], 10);
+    assert_eq!(updated["default_subagent_model"], "gpt-5.4");
+    assert_eq!(updated["default_subagent_reasoning_effort"], "high");
+
+    // 3. Create Codex workflow, sync, and verify `codex_agents_config` check passes
+    let (st_wf, wf_val) = send_req(
+        &app,
+        Method::POST,
+        "/api/v1/workflows",
+        Some(json!({
+            "name": "Codex Native Subagents",
+            "planner": { "client_id": "codex", "model_id": "gpt-5.4", "reasoning_effort": "high" },
+            "subagents": [
+                {
+                    "name": "Reviewer",
+                    "responsibility": "Read-only audit",
+                    "is_readonly": true,
+                    "client_id": "codex",
+                    "model_id": "gpt-5.4",
+                    "reasoning_effort": "xhigh"
+                }
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(st_wf, StatusCode::CREATED);
+    let wf_id = wf_val["id"].as_str().unwrap();
+
+    let (st_sync, _) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{wf_id}/sync"),
+        Some(json!({ "client_ids": ["codex"], "dry_run": false, "register_mcp": true })),
+    )
+    .await;
+    assert_eq!(st_sync, StatusCode::OK);
+
+    let (st_ver, ver_val) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{wf_id}/verify"),
+        None,
+    )
+    .await;
+    assert_eq!(st_ver, StatusCode::OK);
+    let checks = ver_val["checks"].as_array().unwrap();
+    let codex_chk = checks
+        .iter()
+        .find(|c| c["key"] == "codex_agents_config")
+        .expect("codex_agents_config check must exist");
+    assert_eq!(codex_chk["ok"], true);
+
+    // 4. Disable subagents -> verify check reports ok=false
+    let (st_dis, _) = send_req(
+        &app,
+        Method::PUT,
+        "/api/v1/clients/codex/subagent-settings",
+        Some(json!({ "enabled": false })),
+    )
+    .await;
+    assert_eq!(st_dis, StatusCode::OK);
+
+    let (st_ver2, ver_val2) = send_req(
+        &app,
+        Method::POST,
+        &format!("/api/v1/workflows/{wf_id}/verify"),
+        None,
+    )
+    .await;
+    assert_eq!(st_ver2, StatusCode::OK);
+    let codex_chk2 = ver_val2["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["key"] == "codex_agents_config")
+        .unwrap();
+    assert_eq!(codex_chk2["ok"], false);
+}

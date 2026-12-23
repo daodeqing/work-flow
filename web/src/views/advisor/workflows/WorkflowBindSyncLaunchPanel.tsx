@@ -36,6 +36,7 @@ interface WorkflowBindSyncLaunchPanelProps {
   discoveredClients: WorkflowDiscoveredClientDto[];
   customClients?: CustomClientEntry[];
   onClientsChanged?: () => void;
+  onOpenCodexSubagentSettings?: () => void;
   onWorkflowSynced: (syncedClients: string[]) => void;
   onNotice: (msg: string) => void;
 }
@@ -49,6 +50,7 @@ export function WorkflowBindSyncLaunchPanel({
   discoveredClients,
   customClients = [],
   onClientsChanged,
+  onOpenCodexSubagentSettings,
   onWorkflowSynced,
   onNotice,
 }: WorkflowBindSyncLaunchPanelProps) {
@@ -447,14 +449,27 @@ export function WorkflowBindSyncLaunchPanel({
                       </span>
                     )}
                   </label>
-                  <button
-                    type="button"
-                    onClick={() => openEditClientModal(cand.id, cand.name, cand.isCustom)}
-                    title={tx('配置 / 覆写该端路径', 'Configure / override client paths')}
-                    className="cursor-pointer rounded p-1 text-[#64748B] hover:bg-white hover:text-[#2563EB]"
-                  >
-                    <Edit3 className="h-3 w-3" />
-                  </button>
+                  <div className="flex items-center gap-0.5 shrink-0">
+                    {cand.id.toLowerCase() === 'codex' && onOpenCodexSubagentSettings && (
+                      <button
+                        type="button"
+                        data-testid="codex-subagent-settings-btn"
+                        onClick={onOpenCodexSubagentSettings}
+                        title={tx('Codex 子代理全局设置', 'Codex subagent settings')}
+                        className="cursor-pointer rounded border border-[#DCE4F0] bg-white px-1.5 py-0.5 text-[10px] font-medium text-[#334155] hover:border-[#2563EB] hover:text-[#2563EB]"
+                      >
+                        {tx('子代理设置', 'Subagents')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openEditClientModal(cand.id, cand.name, cand.isCustom)}
+                      title={tx('配置 / 覆写该端路径', 'Configure / override client paths')}
+                      className="cursor-pointer rounded p-1 text-[#64748B] hover:bg-white hover:text-[#2563EB]"
+                    >
+                      <Edit3 className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
               </div>
             );

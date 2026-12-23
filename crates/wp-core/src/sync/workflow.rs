@@ -20,6 +20,10 @@ use crate::skill_workbench::effective_t3_root;
 use crate::sync::backup::{
     create_backup_batch, rollback_batch_with_id, rollback_partial_batch, BackupTargetSpec,
 };
+use crate::sync::codex_agents::{
+    codex_subagent_role_name, codex_workflow_role_prefix, remove_managed_codex_agent_roles,
+    render_codex_config_with_agents, CodexAgentRoleRegistration,
+};
 use crate::sync::managed_block::{
     enforce_antigravity_cap, is_antigravity_rule_path, is_xdt_managed_marker_file,
     remove_managed_block, upsert_managed_block, validate_no_managed_markers, ManagedScope,
@@ -129,6 +133,7 @@ struct RuleTargetSpec {
 struct McpTargetSpec {
     target_path: PathBuf,
     format: WorkflowMcpFormat,
+    codex_agents_sync: Option<(String, Vec<CodexAgentRoleRegistration>, bool)>,
 }
 
 struct SlashCommandTargetSpec {
@@ -341,15 +346,28 @@ pub fn sync_workflow(
         let (mcp_target_path, mcp_status) = if let Some(mcp) = mcp_spec {
             validate_writable_target(&mcp.target_path, "MCP config")?;
             let existing_bytes = read_existing_bytes(&mcp.target_path)?;
-            let rendered = match mcp.format {
-                WorkflowMcpFormat::Json => {
-                    render_json_mcp_config(existing_bytes.as_deref(), &command, &args)?
-                }
-                WorkflowMcpFormat::Toml => {
-                    render_toml_mcp_config(existing_bytes.as_deref(), &command, &args)?
-                }
-                WorkflowMcpFormat::OpenCodeJson => {
-                    render_opencode_mcp_config(existing_bytes.as_deref(), &command, &args)?
+            let mut mcp_actually_registered = true;
+            let rendered = if let Some((wf_prefix, roles, reg_mcp)) = mcp.codex_agents_sync {
+                mcp_actually_registered = reg_mcp;
+                render_codex_config_with_agents(
+                    existing_bytes.as_deref(),
+                    reg_mcp,
+                    &command,
+                    &args,
+                    &wf_prefix,
+                    &roles,
+                )?
+            } else {
+                match mcp.format {
+                    WorkflowMcpFormat::Json => {
+                        render_json_mcp_config(existing_bytes.as_deref(), &command, &args)?
+                    }
+                    WorkflowMcpFormat::Toml => {
+                        render_toml_mcp_config(existing_bytes.as_deref(), &command, &args)?
+                    }
+                    WorkflowMcpFormat::OpenCodeJson => {
+                        render_opencode_mcp_config(existing_bytes.as_deref(), &command, &args)?
+                    }
                 }
             };
             let new_bytes = rendered.into_bytes();
@@ -368,7 +386,9 @@ pub fn sync_workflow(
             )?;
             (
                 Some(strip_verbatim_prefix(&mcp.target_path)),
-                Some(if req.dry_run {
+                Some(if !mcp_actually_registered {
+                    "skipped".to_string()
+                } else if req.dry_run {
                     if changed {
                         "preview".to_string()
                     } else {
@@ -764,9 +784,14 @@ fn render_workflow_rules_body(
             } else {
                 sub.reasoning_effort.trim()
             };
+            let role_hint = if wf.planner.client_id.eq_ignore_ascii_case("codex") {
+                format!(" | Codex 角色：`{}`", codex_subagent_role_name(wf, sub))
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "{}. **{}** {} | `{}` / `{}` / `{}`",
-                sub.sort_order, sub.name, mode_tag, sub.client_id, s_model, s_effort
+                "{}. **{}** {} | `{}` / `{}` / `{}`{}",
+                sub.sort_order, sub.name, mode_tag, sub.client_id, s_model, s_effort, role_hint
             ));
             if !sub.custom_params.trim().is_empty() {
                 lines.push(format!("   - 参数：`{}`", sub.custom_params.trim()));
@@ -1038,9 +1063,14 @@ fn render_single_workflow_command(
             } else {
                 sub.reasoning_effort.trim()
             };
+            let role_hint = if wf.planner.client_id.eq_ignore_ascii_case("codex") {
+                format!(" | Codex 角色：`{}`", codex_subagent_role_name(wf, sub))
+            } else {
+                String::new()
+            };
             lines.push(format!(
-                "{}. **{}** {} | `{}` / `{}` / `{}`",
-                sub.sort_order, sub.name, mode_tag, sub.client_id, s_model, s_effort
+                "{}. **{}** {} | `{}` / `{}` / `{}`{}",
+                sub.sort_order, sub.name, mode_tag, sub.client_id, s_model, s_effort, role_hint
             ));
             if !sub.custom_params.trim().is_empty() {
                 lines.push(format!("   - 参数：`{}`", sub.custom_params.trim()));
@@ -1091,70 +1121,76 @@ fn first_line_summary(raw: &str, max_chars: usize, fallback: &str) -> String {
     }
 }
 
-fn build_codex_native_agents(codex_home: &Path, wf: &WorkflowConfig) -> Vec<NativeAgentTargetSpec> {
+fn build_codex_native_agents(
+    codex_home: &Path,
+    wf: &WorkflowConfig,
+) -> (Vec<NativeAgentTargetSpec>, Vec<CodexAgentRoleRegistration>) {
     let agents_dir = codex_home.join("agents");
-    wf.subagents
-        .iter()
-        .map(|sub| {
-            let agent_name = subagent_native_name(wf, sub);
-            let mut tbl = toml::map::Map::new();
-            tbl.insert("name".to_string(), toml::Value::String(agent_name.clone()));
+    let mut specs = Vec::with_capacity(wf.subagents.len());
+    let mut registrations = Vec::with_capacity(wf.subagents.len());
+    for sub in &wf.subagents {
+        let agent_name = codex_subagent_role_name(wf, sub);
+        let desc = first_line_summary(&sub.responsibility, 180, &sub.name);
+        let mut tbl = toml::map::Map::new();
+        tbl.insert("name".to_string(), toml::Value::String(agent_name.clone()));
+        tbl.insert("description".to_string(), toml::Value::String(desc.clone()));
+        if !sub.model_id.trim().is_empty() {
             tbl.insert(
-                "description".to_string(),
-                toml::Value::String(first_line_summary(&sub.responsibility, 180, &sub.name)),
+                "model".to_string(),
+                toml::Value::String(sub.model_id.trim().to_string()),
             );
-            if !sub.model_id.trim().is_empty() {
-                tbl.insert(
-                    "model".to_string(),
-                    toml::Value::String(sub.model_id.trim().to_string()),
-                );
-            }
-            if !sub.reasoning_effort.trim().is_empty() {
-                tbl.insert(
-                    "model_reasoning_effort".to_string(),
-                    toml::Value::String(sub.reasoning_effort.trim().to_string()),
-                );
-            }
+        }
+        if !sub.reasoning_effort.trim().is_empty() {
             tbl.insert(
-                "sandbox_mode".to_string(),
-                toml::Value::String(if sub.is_readonly {
-                    "read-only".to_string()
-                } else {
-                    "workspace-write".to_string()
-                }),
+                "model_reasoning_effort".to_string(),
+                toml::Value::String(sub.reasoning_effort.trim().to_string()),
             );
-            let mut instr = format!(
-                "Work Flow 子代理：{}\n所属工作流：{} ({})\n权限模式：{}\n",
-                sub.name,
-                wf.name,
-                wf.id,
-                if sub.is_readonly {
-                    "只读检查（严禁修改代码）"
-                } else {
-                    "可写实施"
-                }
-            );
-            if !sub.responsibility.trim().is_empty() {
-                instr.push_str("\n具体职责：\n");
-                instr.push_str(sub.responsibility.trim());
-                instr.push('\n');
+        }
+        tbl.insert(
+            "sandbox_mode".to_string(),
+            toml::Value::String(if sub.is_readonly {
+                "read-only".to_string()
+            } else {
+                "workspace-write".to_string()
+            }),
+        );
+        let mut instr = format!(
+            "Work Flow 子代理：{}\n所属工作流：{} ({})\n权限模式：{}\n",
+            sub.name,
+            wf.name,
+            wf.id,
+            if sub.is_readonly {
+                "只读检查（严禁修改代码）"
+            } else {
+                "可写实施"
             }
-            if !wf.execution_rules.trim().is_empty() {
-                instr.push_str("\n工作流协同规则：\n");
-                instr.push_str(wf.execution_rules.trim());
-                instr.push('\n');
-            }
-            tbl.insert(
-                "developer_instructions".to_string(),
-                toml::Value::String(instr),
-            );
-            let content = toml::to_string_pretty(&toml::Value::Table(tbl)).unwrap_or_default();
-            NativeAgentTargetSpec {
-                target_path: agents_dir.join(format!("{agent_name}.toml")),
-                content,
-            }
-        })
-        .collect()
+        );
+        if !sub.responsibility.trim().is_empty() {
+            instr.push_str("\n具体职责：\n");
+            instr.push_str(sub.responsibility.trim());
+            instr.push('\n');
+        }
+        if !wf.execution_rules.trim().is_empty() {
+            instr.push_str("\n工作流协同规则：\n");
+            instr.push_str(wf.execution_rules.trim());
+            instr.push('\n');
+        }
+        tbl.insert(
+            "developer_instructions".to_string(),
+            toml::Value::String(instr),
+        );
+        let content = toml::to_string_pretty(&toml::Value::Table(tbl)).unwrap_or_default();
+        specs.push(NativeAgentTargetSpec {
+            target_path: agents_dir.join(format!("{agent_name}.toml")),
+            content,
+        });
+        registrations.push(CodexAgentRoleRegistration {
+            config_file: format!("agents/{agent_name}.toml"),
+            name: agent_name,
+            description: desc,
+        });
+    }
+    (specs, registrations)
 }
 
 fn build_claude_native_agents(
@@ -1540,6 +1576,7 @@ fn apply_custom_overrides_to_specs(
             *mcp = Some(McpTargetSpec {
                 target_path: mcp_path,
                 format: fmt,
+                codex_agents_sync: None,
             });
         }
     }
@@ -1605,6 +1642,7 @@ fn resolve_client_targets(
                     Some(McpTargetSpec {
                         target_path: gemini_root.join("config").join("mcp_config.json"),
                         format: WorkflowMcpFormat::Json,
+                        codex_agents_sync: None,
                     })
                 } else {
                     None
@@ -1662,10 +1700,13 @@ fn resolve_client_targets(
                     target_path: codex_home.join("AGENTS.md"),
                     format: RuleSyncFormat::MarkdownManaged,
                 }];
-                let mut mcp = if register_mcp {
+                let (native_agents, codex_roles) = build_codex_native_agents(codex_home, wf);
+                let wf_role_prefix = codex_workflow_role_prefix(wf);
+                let mut mcp = if register_mcp || !codex_roles.is_empty() {
                     Some(McpTargetSpec {
                         target_path: codex_home.join("config.toml"),
                         format: WorkflowMcpFormat::Toml,
+                        codex_agents_sync: Some((wf_role_prefix, codex_roles, register_mcp)),
                     })
                 } else {
                     None
@@ -1677,7 +1718,6 @@ fn resolve_client_targets(
                     "codex",
                     mcp_command,
                 );
-                let native_agents = build_codex_native_agents(codex_home, wf);
                 if let Some(ref ov) = builtin_ov {
                     apply_custom_overrides_to_specs(
                         ov,
@@ -1731,6 +1771,7 @@ fn resolve_client_targets(
                     Some(McpTargetSpec {
                         target_path: json_path.clone(),
                         format: WorkflowMcpFormat::Json,
+                        codex_agents_sync: None,
                     })
                 } else {
                     None
@@ -1824,6 +1865,7 @@ fn resolve_client_targets(
                 Some(McpTargetSpec {
                     target_path: cindy_home.join("config.toml"),
                     format: WorkflowMcpFormat::Toml,
+                    codex_agents_sync: None,
                 })
             } else {
                 None
@@ -1849,6 +1891,7 @@ fn resolve_client_targets(
                 Some(McpTargetSpec {
                     target_path: cindy_global.join("config.toml"),
                     format: WorkflowMcpFormat::Toml,
+                    codex_agents_sync: None,
                 })
             } else {
                 None
@@ -1915,6 +1958,7 @@ fn resolve_client_targets(
                         McpTargetSpec {
                             target_path: mpath,
                             format: fmt,
+                            codex_agents_sync: None,
                         }
                     })
                 } else {
@@ -2638,6 +2682,14 @@ pub fn clear_all_workflows(
                     {
                         push_removal("codex", p);
                     }
+                }
+            }
+        }
+        let cfg_path = c.join("config.toml");
+        if is_regular_non_symlink_file(&cfg_path) {
+            if let Ok(raw) = std::fs::read(&cfg_path) {
+                if let Ok(Some(cleaned)) = remove_managed_codex_agent_roles(&raw) {
+                    writes.push(("codex".to_string(), cfg_path, cleaned.into_bytes()));
                 }
             }
         }
